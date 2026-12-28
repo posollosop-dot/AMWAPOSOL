@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ПОСОЛОСОП × AMWAPOSOL — две реальности</title>
+<meta name="description" content="ПОСОЛОСОП — тёмная сторона. AMWAPOSOL — божественная сторона. Один проект, две противоположные музыкальные вселенные.">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23070708'/%3E%3Crect x='22' y='8' width='6' height='48' fill='%23ff2a1e'/%3E%3Crect x='36' y='8' width='6' height='48' fill='%23d4af37'/%3E%3Cpolygon points='32,14 42,32 32,50 22,32' fill='%23f5f0e6'/%3E%3C/svg%3E">
+<link rel="apple-touch-icon" sizes="180x180" href="/assets/img/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="192x192" href="/assets/img/icon-192.png">
+<link rel="icon" type="image/png" sizes="512x512" href="/assets/img/icon-512.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body data-world="posolosop">
+<canvas id="stage" aria-hidden="true"></canvas>
+<div class="stage-veil" aria-hidden="true"></div>
+
+<!-- вход во вселенную -->
+<div id="gate" role="dialog" aria-label="Выбор мира">
+  <button class="gate-half gate-dark" id="gate-pos" type="button">
+    <span class="gate-name">ПОСОЛОСОП</span>
+    <span class="gate-sub">Войти во тьму</span>
+    <span class="gate-mean">Мрак · Хаос · Тяжесть · Разрушение · Underground</span>
+  </button>
+  <div class="gate-center">
+    <svg class="gate-sigil" viewBox="0 0 120 120" aria-hidden="true">
+      <rect x="34" y="8" width="7" height="104" fill="#ff2a1e"/>
+      <rect x="79" y="8" width="7" height="104" fill="#d4af37"/>
+      <polygon points="60,14 82,60 60,106 38,60" fill="none" stroke="#f5f0e6" stroke-width="3"/>
+      <circle cx="60" cy="60" r="5" fill="#f5f0e6"/>
+    </svg>
+    <div class="gate-title">ПОСОЛОСОП <span>×</span> AMWAPOSOL</div>
+    <div class="gate-hint">Две стороны одной вселенной — выберите, в какую войти</div>
+  </div>
+  <button class="gate-half gate-light" id="gate-amw" type="button">
+    <span class="gate-name">AMWAPOSOL</span>
+    <span class="gate-sub">Войти в свет</span>
+    <span class="gate-mean">Божество · Свет · Вечность · Возвышенность · Созидание</span>
+  </button>
+</div>
+
+<header class="topbar">
+  <button class="brand" id="brand-home" aria-label="На главный экран">
+    <svg class="brand-sigil" viewBox="0 0 120 120" aria-hidden="true">
+      <rect x="34" y="8" width="7" height="104" fill="#ff2a1e"/>
+      <rect x="79" y="8" width="7" height="104" fill="#d4af37"/>
+      <polygon points="60,14 82,60 60,106 38,60" fill="none" stroke="currentColor" stroke-width="4"/>
+    </svg>
+    <span class="brand-name">ПОСОЛОСОП <span class="brand-x">×</span> AMWAPOSOL</span>
+  </button>
+  <nav class="topnav" aria-label="Основные секции">
+    <button type="button" data-sec="universe">Вселенная</button>
+    <button type="button" data-sec="music">Музыка</button>
+    <button type="button" data-sec="world">Мир · Контакт</button>
+  </nav>
+  <div class="topbar-right">
+    <div class="world-switch" role="group" aria-label="Переключение мира">
+      <button type="button" id="sw-pos" data-world-set="posolosop">Тьма</button>
+      <button type="button" id="sw-amw" data-world-set="amwaposol">Свет</button>
+    </div>
+    <button class="icon-btn" id="fx-btn" type="button" aria-label="Настройки эффектов" title="Настройки эффектов">✦</button>
+    <button class="icon-btn" id="cabinet-btn" type="button" aria-label="Кабинет владельца" title="Кабинет владельца">⚙</button>
+  </div>
+</header>
+
+<main class="hero" id="hero">
+  <div class="hero-inner">
+    <svg class="hero-sigil" viewBox="0 0 120 120" aria-hidden="true">
+      <rect x="34" y="8" width="7" height="104" fill="#ff2a1e"/>
+      <rect x="79" y="8" width="7" height="104" fill="#d4af37"/>
+      <polygon points="60,14 82,60 60,106 38,60" fill="none" stroke="currentColor" stroke-width="2.5"/>
+      <circle cx="60" cy="60" r="4" fill="currentColor"/>
+    </svg>
+    <h1 class="hero-name" id="world-name">ПОСОЛОСОП</h1>
+    <p class="hero-tag" id="world-tag">Мрак · Хаос · Тяжесть · Разрушение · Underground</p>
+    <p class="hero-lead" id="world-lead">Тёмная сторона вселенной. Кроваво-красный свет, чёрная глянцевая органика и плотный дым.</p>
+    <div class="portals">
+      <button class="portal" type="button" data-sec="universe"><span class="portal-num">01</span><span class="portal-name">Вселенная</span><span class="portal-sub">образ мира и новости</span></button>
+      <button class="portal" type="button" data-sec="music"><span class="portal-num">02</span><span class="portal-name">Музыка</span><span class="portal-sub">релизы и плеер</span></button>
+      <button class="portal" type="button" data-sec="world"><span class="portal-num">03</span><span class="portal-name">Мир · Контакт</span><span class="portal-sub">фото, видео, соцсети, связь</span></button>
+    </div>
+    <div class="now-strip" id="now-strip"></div>
+  </div>
+</main>
+
+<footer class="stage-foot">
+  <span id="foot-note">ПОСОЛОСОП × AMWAPOSOL</span>
+  <span class="foot-sep">·</span>
+  <button type="button" data-sec="music" id="foot-music">перейти к музыке</button>
+</footer>
+
+<section id="view-cabinet" hidden></section>
+<div id="modal-root"></div>
+<div id="player-root"></div>
+<div id="toast" role="status"></div>
+
+<script src="js/seed-data.js"></script>
+<script src="js/core.js"></script>
+<script src="js/stage.js"></script>
+<script src="js/site.js"></script>
+<script src="js/admin.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
