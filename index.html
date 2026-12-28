@@ -49,9 +49,9 @@
     <span class="brand-name">ПОСОЛОСОП <span class="brand-x">×</span> AMWAPOSOL</span>
   </button>
   <nav class="topnav" aria-label="Основные секции">
-    <button type="button" data-sec="universe">Вселенная</button>
+    <button type="button" data-gallery>Галерея</button>
     <button type="button" data-sec="music">Музыка</button>
-    <button type="button" data-sec="world">Мир · Контакт</button>
+    <button type="button" data-sec="about">О проекте</button>
   </nav>
   <div class="topbar-right">
     <div class="world-switch" role="group" aria-label="Переключение мира">
@@ -75,9 +75,9 @@
     <p class="hero-tag" id="world-tag">Мрак · Хаос · Тяжесть · Разрушение · Underground</p>
     <p class="hero-lead" id="world-lead">Тёмная сторона вселенной. Кроваво-красный свет, чёрная глянцевая органика и плотный дым.</p>
     <div class="portals">
-      <button class="portal" type="button" data-sec="universe"><span class="portal-num">01</span><span class="portal-name">Вселенная</span><span class="portal-sub">образ мира и новости</span></button>
+      <button class="portal" type="button" data-gallery><span class="portal-num">01</span><span class="portal-name">Галерея</span><span class="portal-sub">прогулка между мирами</span></button>
       <button class="portal" type="button" data-sec="music"><span class="portal-num">02</span><span class="portal-name">Музыка</span><span class="portal-sub">релизы и плеер</span></button>
-      <button class="portal" type="button" data-sec="world"><span class="portal-num">03</span><span class="portal-name">Мир · Контакт</span><span class="portal-sub">фото, видео, соцсети, связь</span></button>
+      <button class="portal" type="button" data-sec="about"><span class="portal-num">03</span><span class="portal-name">О проекте</span><span class="portal-sub">миры, контакты, соцсети</span></button>
     </div>
     <div class="now-strip" id="now-strip"></div>
   </div>
@@ -89,6 +89,34 @@
   <button type="button" data-sec="music" id="foot-music">перейти к музыке</button>
 </footer>
 
+<!-- галерея между двумя мирами -->
+<section id="gallery-view" hidden aria-label="Галерея">
+  <canvas id="gal-canvas"></canvas>
+  <div class="gal-topbar">
+    <button class="btn ghost sm" id="gal-close" type="button">← Выйти из галереи</button>
+    <div class="gal-title">AMWAPOSOL <span>· галерея между двумя мирами</span></div>
+    <div class="gal-controls">
+      <select class="f-select gal-quality" id="gal-quality" aria-label="Качество графики">
+        <option value="full">Качество: полное</option>
+        <option value="lite">Качество: облегчённое</option>
+      </select>
+      <button class="btn ghost sm" id="gal-tour" type="button">▶ Автопрогулка</button>
+      <button class="btn ghost sm" id="gal-help" type="button" title="Управление">?</button>
+      <button class="btn ghost sm" data-goto="music" type="button">Музыка</button>
+      <button class="btn ghost sm" data-sec="about" type="button">О проекте</button>
+    </div>
+  </div>
+  <div id="gal-focus" aria-live="polite"></div>
+  <div id="gal-zone"></div>
+  <div id="gal-hint">
+    <b>Прогулка по галерее</b>
+    <span>Компьютер: <b>W A S D</b> или стрелки — движение, мышь — осмотр, колесо — ближе/дальше, клик по работе — открыть трек.</span>
+    <span>Телефон: джойстик слева — движение, свайп — осмотр, касание работы — открыть.</span>
+    <span>Идите вперёд: тень останется позади, но её следы встретятся и в светлом зале.</span>
+  </div>
+  <div id="gal-joy" aria-label="Виртуальный джойстик"><div id="gal-joy-knob"></div></div>
+</section>
+
 <section id="view-cabinet" hidden></section>
 <div id="modal-root"></div>
 <div id="player-root"></div>
@@ -98,6 +126,7 @@
 <script src="js/core.js"></script>
 <script src="js/stage.js"></script>
 <script src="js/site.js"></script>
+<script src="js/gallery.js"></script>
 <script src="js/admin.js"></script>
 <script src="js/app.js"></script>
 </body>

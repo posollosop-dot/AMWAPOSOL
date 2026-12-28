@@ -23,6 +23,8 @@
 | `amwaposol/covers/avatar.jpg` (≈ shared/sc-amwaposol-avatar.jpg) | аватар 500×500 | amwaposol/shared | SoundCloud soundcloud.com/wwtwg0liukwn («Посол Данил», SaintP) | официальный аватар профиля |
 | `shared/sc-posolosop-avatar.jpg` | аватар 500×500 | shared | SoundCloud soundcloud.com/posolosop («Посол Данил») | архивный профиль, репосты |
 
+| `shared/reference-gallery.jpg` | изображение 779×531 | shared | референс владельца (нарисованная галерея) | экспонат «настроение зала» в зоне Перехода; не является релизом |
+
 ## Атрибуция музыки (важно)
 
 - **Apple Music / Shazam**: артист «ПосоЛосоП», 33 сингла (ноя 2022 — янв 2023), лейбл AMWA.

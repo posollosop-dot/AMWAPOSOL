@@ -505,6 +505,26 @@
     },
   };
 
+  /* ---------------- О ПРОЕКТЕ ---------------- */
+  function openAbout(param, seg, fromClick) {
+    const tx = (settings().texts || {});
+    const c = settings().contacts || {};
+    const body =
+      '<div class="lead"><p><b>AMWAPOSOL — галерея между двумя мирами.</b> Это не сайт религиозной тематики и не история добра и зла: это пространство перехода из мира, где существует тень, — в пространство, где тени уже нет, но память о прежнем мире остаётся.</p></div>' +
+      '<div class="f-grid" style="margin-top:16px">' +
+      '<div class="cab-card" style="margin:0"><span class="badge red">REALITY 01</span><h3 style="font-family:var(--font-black);letter-spacing:.08em;margin:10px 0 8px">ПОСОЛОСОП</h3><div class="lead">' + paras(tx.posText || 'Мрак, хаос, тяжесть, разрушение, underground.', '') + '</div></div>' +
+      '<div class="cab-card" style="margin:0"><span class="badge gold">REALITY 02</span><h3 style="font-family:var(--font-black);letter-spacing:.08em;margin:10px 0 8px">AMWAPOSOL</h3><div class="lead">' + paras(tx.amwText || 'Божество, свет, вечность, возвышенность, созидание — как состояние пространства, а не религиозный образ.', '') + '</div></div>' +
+      '</div>' +
+      '<div class="share-row">' +
+      '<button class="btn primary" data-gallery>Войти в галерею</button>' +
+      '<button class="btn ghost" data-sec="universe">Вселенная проекта</button>' +
+      '<button class="btn ghost" data-goto="socials">Соцсети и платформы</button>' +
+      '<button class="btn ghost" data-goto="contact">Написать</button>' +
+      '<button class="btn ghost" data-goto="collab">Сотрудничество</button></div>' +
+      '<div class="h-sec">Контакты</div>' + worldContactsHTML();
+    RR.Modal.open({ id: 'about', seg: seg || 'about', tier: 'large', title: 'О проекте', content: body });
+  }
+
   /* ---------------- маршруты и делегирование ---------------- */
   RR.Route['universe'] = (p, seg, opts) => openUniverse(p, seg, opts && opts.fromClick);
   RR.Route['music'] = (p, seg, opts) => openMusic(p, seg, opts && opts.fromClick);
@@ -517,6 +537,7 @@
   RR.Route['contact'] = (p, seg, opts) => openContactForm('contact', seg, opts && opts.fromClick);
   RR.Route['collab'] = (p, seg, opts) => openContactForm('collab', seg, opts && opts.fromClick);
   RR.Route['effects'] = (p, seg, opts) => openFxSettings(p, seg, opts && opts.fromClick);
+  RR.Route['about'] = (p, seg, opts) => openAbout(p, seg, opts && opts.fromClick);
   RR.Route['track'] = (p, seg, opts) => {
     const i = String(p || '').lastIndexOf('_');
     if (i > 0) openTrack(p.slice(0, i), Number(p.slice(i + 1)) || 0, seg, opts && opts.fromClick);
