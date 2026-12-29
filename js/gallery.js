@@ -541,6 +541,19 @@
   function makeSurfaceTextures(maxAniso) {
     const darkCv = paintSurface('#2b1d20', ['rgba(6,2,4,A)', 'rgba(84,18,22,A)', 'rgba(160,120,110,A)', 'rgba(30,10,12,A)'], 0.5, 11);
     const lightCv = paintSurface('#e6dbc3', ['rgba(255,252,240,A)', 'rgba(168,148,112,A)', 'rgba(120,90,64,A)', 'rgba(196,180,150,A)'], 0.28, 29);
+    { // мелкое зерно и короткие поперечные риски поверх — ломают «дощатые» горизонтальные штрихи пола
+      const lg = lightCv.getContext('2d');
+      for (let i = 0; i < 9000; i++) {
+        lg.fillStyle = Math.random() < 0.5 ? 'rgba(90,70,50,' + (0.04 + Math.random() * 0.09).toFixed(3) + ')' : 'rgba(255,250,235,' + (0.04 + Math.random() * 0.09).toFixed(3) + ')';
+        lg.fillRect(Math.random() * 512, Math.random() * 512, 1 + Math.random() * 2, 1 + Math.random() * 2);
+      }
+      lg.lineWidth = 1;
+      for (let i = 0; i < 700; i++) {
+        const x = Math.random() * 512, y = Math.random() * 512;
+        lg.strokeStyle = 'rgba(96,76,54,' + (0.05 + Math.random() * 0.08).toFixed(3) + ')';
+        lg.beginPath(); lg.moveTo(x, y); lg.lineTo(x + (Math.random() - 0.5) * 6, y + 4 + Math.random() * 10); lg.stroke();
+      }
+    }
     const heightCv = paintSurface('#808080', ['rgba(0,0,0,A)', 'rgba(255,255,255,A)', 'rgba(70,70,70,A)', 'rgba(200,200,200,A)'], 0.6, 47);
     const roughCv = paintSurface('#b0b0b0', ['rgba(60,60,60,A)', 'rgba(230,230,230,A)', 'rgba(120,120,120,A)'], 0.15, 71);
     surfDark = canvasTex(darkCv, true, maxAniso);
@@ -657,7 +670,7 @@
     });
     // красная дорожка-ось маршрута: к свету переходит в золотую
     const rpos = [], rcol = [], ruv = [], ridx = [];
-    const cDark = new THREE.Color(0x6e141c), cLight = new THREE.Color(0xb99c5e), cWetRed = new THREE.Color(0x5a1019);
+    const cDark = new THREE.Color(0x6e141c), cLight = new THREE.Color(0xb99c5e), cWetRed = new THREE.Color(0xa81c2a);
     secs.forEach((e, k) => {
       const c = _c1 ? _c1.copy(cDark).lerp(cLight, zoneFactor(e.z)) : new THREE.Color().copy(cDark).lerp(cLight, zoneFactor(e.z));
       const cfR = cityFactor(e.z); if (cfR > 0) c.lerp(cWetRed, cfR * 0.82); // в городе ковёр остаётся тёмно-красным и ведёт к сцене
@@ -683,7 +696,7 @@
     // продолжение ковра от конца оболочки (z=158) прямо до подиума сцены (z=162,8)
     {
       const epos = [], ecol = [], euv = [], eidx = [];
-      const cRun = new THREE.Color(0x5a1019);
+      const cRun = new THREE.Color(0xb01e2c);
       let erow = 0;
       for (let ez = 156; ez <= 162.81; ez += 1.7) {
         const es = sectionAt(ez);
@@ -773,7 +786,7 @@
       for (let k = 0; k < 6; k++) {
         const zz = z0 + k * (2.2 + srand() * 1.4);
         const sec = sectionAt(zz);
-        pts.push(new THREE.Vector3(sec.cx + side * (sec.hw - 0.5 - srand() * 0.9), 0.4 + (k % 2 ? 1.7 : 0.5) + srand() * 1.2, zz));
+        pts.push(new THREE.Vector3(sec.cx + side * (sec.hw - 0.18 - srand() * 0.3), 0.55 + Math.sin(k * 1.3 + i * 1.7) * 0.22 + srand() * 0.18, zz));
       }
       const tube = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 40, 0.05 + srand() * 0.05, 6), tendrilMat);
       group.add(tube);
@@ -788,14 +801,7 @@
       p.scale.set(1.6 + srand() * 2.2, 1.1 + srand() * 1.8, 1);
       group.add(p);
     }
-    for (let i = 0; i < 4; i++) {
-      const z = 96 + srand() * 48, sec = sectionAt(z);
-      const p = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), patchMat);
-      p.position.set(sec.cx + (srand() - 0.5) * 4, 0.045, z);
-      p.rotation.set(-Math.PI / 2, 0, srand() * 3);
-      p.scale.set(2.2 + srand() * 2, 1.6 + srand() * 1.6, 1);
-      group.add(p);
-    }
+    // напольные «пятна памяти» убраны по визуальной приёмке: читались как тёмные пятна на асфальте
     // финальный портал и входное кольцо
     const endSec = sectionAt(150);
     const ringMat = new THREE.MeshStandardMaterial({ color: 0xcaa64a, emissive: 0x8a6d2a, emissiveIntensity: 0.8, metalness: 0.9, roughness: 0.3, envMapIntensity: 1.2 });
@@ -1058,7 +1064,7 @@
       pale: new THREE.MeshStandardMaterial({ color: 0xddd0b2, roughness: 0.85, metalness: 0.0, envMapIntensity: 0.4 }),
     };
     const frameProfiles = { dark: { r: 0.05, d: 0.16 }, gold: { r: 0.035, d: 0.12 }, pale: { r: 0.12, d: 0.1 } };
-    const stripColors = { posolosop: 0xd43a2e, amwaposol: 0xd8b25a, shared: 0xcfc4a8 };
+    const stripColors = { posolosop: 0x9c2f24, amwaposol: 0xa8843c, shared: 0x8d8474 };
     exhibits.forEach((ex, idx) => {
       const sec = sectionAt(ex.z);
       const narrow = window.innerWidth < 760;
@@ -1142,11 +1148,11 @@
       });
       ex.material = mat;
       const display = new THREE.Mesh(new THREE.PlaneGeometry(ex.w, ex.h), mat);
-      display.position.z = 0.045;
+      display.position.z = 0.08;
       display.userData.exhibit = ex;
       group.add(display);
-      const strip = new THREE.Mesh(new THREE.PlaneGeometry(ex.w, 0.07), new THREE.MeshBasicMaterial({ color: stripColors[ex.world] || 0xcccccc }));
-      strip.position.set(0, -(ex.h / 2 + 0.09), 0.02);
+      const strip = new THREE.Mesh(new THREE.PlaneGeometry(ex.w, 0.05), new THREE.MeshStandardMaterial({ color: stripColors[ex.world] || 0xcccccc, roughness: 0.55, metalness: 0.3, envMapIntensity: 0.5 }));
+      strip.position.set(0, -(ex.h / 2 + 0.028), 0.06);
       group.add(strip);
       const mounts = [];
       const mountGeo = new THREE.CylinderGeometry(0.035, 0.035, 0.55, 6);
@@ -1169,15 +1175,17 @@
       if (ex.overlay > 0) {
         overlayMesh = new THREE.Mesh(new THREE.PlaneGeometry(ex.w, ex.h),
           new THREE.MeshBasicMaterial({ color: 0x180a0c, alphaMap: memoryTex, transparent: true, opacity: ex.overlay * 0.9, depthWrite: false }));
-        overlayMesh.position.z = 0.06;
+        overlayMesh.position.z = 0.095;
         overlayMesh.renderOrder = 3;
         group.add(overlayMesh);
       }
+      const fins = [];
       if (ex.frame === 'gold') {
         [-1, 1].forEach(s2 => {
           const fin = new THREE.Mesh(new THREE.BoxGeometry(0.12, ex.h + 0.5, 0.1), frameMats.gold);
           fin.position.set(s2 * (ex.w / 2 + 0.28), 0, 0.02);
           group.add(fin);
+          fins.push(fin);
         });
       }
       scene.add(group);
@@ -1187,7 +1195,7 @@
       ex.basePos = group.position.clone();
       ex.inward = group.getWorldDirection(new THREE.Vector3());
       ex.topLocal = new THREE.Vector3(0, ex.h / 2 + 0.32, 0);
-      ex.parts = { display: display, strip: strip, mounts: mounts, rods: rods, overlay: overlayMesh };
+      ex.parts = { display: display, strip: strip, mounts: mounts, rods: rods, overlay: overlayMesh, fins: fins };
       displayMeshes.push(display);
       // Честные пропорции: изображение вписывается в проём рамы без растяжения и обрезки.
       const fitToImage = (imgW, imgH) => {
@@ -1197,7 +1205,18 @@
         if (dh > innerH) { dh = innerH; dw = innerH * ar; }
         display.scale.set(dw / ex.w, dh / ex.h, 1);
         if (overlayMesh) overlayMesh.scale.set(dw / ex.w, dh / ex.h, 1);
+        let frameH = ex.h;
+        if (!isCity) {
+          // рама перестраивается точно под пропорции картины: равномерное паспарту 0,10 м и борт 0,15 м со всех сторон
+          const newW = dw + 0.5, newH = dh + 0.5;
+          if (frame.geometry && frame.geometry.dispose) frame.geometry.dispose();
+          frame.geometry = makeFrameGeometry(newW, newH, prof.r, prof.d);
+          if (board) board.scale.set((dw + 0.32) / Math.max(0.01, ex.w - 0.08), (dh + 0.32) / Math.max(0.01, ex.h - 0.08), 1);
+          fins.forEach(f => { f.position.x = Math.sign(f.position.x || 1) * (newW / 2 + 0.1); f.scale.y = (newH + 0.5) / (ex.h + 0.5); });
+          frameH = newH;
+        }
         strip.scale.x = dw / ex.w;
+        strip.position.y = -(frameH / 2 + 0.028);
         mounts.forEach(m => {
           m.position.x = Math.sign(m.position.x || 1) * Math.max(0.2, Math.min(ex.w / 2 - 0.35, dw * 0.32));
           m.position.y = Math.sign(m.position.y || 1) * Math.max(0.2, Math.min(ex.h / 2 - 0.3, dh * 0.32));
@@ -1375,7 +1394,7 @@
     if (distColDark && distColLight) un.uColor.value.copy(distColDark).lerp(distColLight, f);
     un.uFlowAmp.value = lerp(1.0, 0.55, f);
     un.uSpread.value = lerp(1.0, 0.7, f);
-    un.uAlpha.value = lerp(0.8, 0.34, f) * (0.35 + 0.65 * rv);
+    un.uAlpha.value = lerp(0.8, 0.26, f) * (0.35 + 0.65 * rv);
     un.uSize.value = lerp(30, 36, f);
     const spd = mode === 'scroll' ? Math.abs(speedS) : (freeVel ? freeVel.length() : 0);
     un.uDissolve.value = clamp(0.16 + audioLevelSm * 0.25 + clamp(spd * 0.03, 0, 0.22), 0, 1) * (0.5 + 0.5 * rv);
@@ -2131,13 +2150,13 @@
         const aoCv2 = makeCanvas(64, 64);
         const ag2 = aoCv2.getContext('2d');
         const rg2 = ag2.createRadialGradient(32, 32, 2, 32, 32, 30);
-        rg2.addColorStop(0, 'rgba(0,0,0,0.55)');
-        rg2.addColorStop(0.7, 'rgba(0,0,0,0.28)');
+        rg2.addColorStop(0, 'rgba(0,0,0,0.34)');
+        rg2.addColorStop(0.7, 'rgba(0,0,0,0.14)');
         rg2.addColorStop(1, 'rgba(0,0,0,0)');
         ag2.fillStyle = rg2;
         ag2.fillRect(0, 0, 64, 64);
         const aoTexC = canvasTex(aoCv2, false, 4);
-        const aoMeshC = new THREE.InstancedMesh(new THREE.CircleGeometry(0.42, 14),
+        const aoMeshC = new THREE.InstancedMesh(new THREE.CircleGeometry(0.36, 14),
           new THREE.MeshBasicMaterial({ map: aoTexC, transparent: true, depthWrite: false }), Math.max(1, persons.length));
         const dAO = new THREE.Object3D();
         persons.forEach((p, i) => {
@@ -2351,6 +2370,7 @@
       rgeo2.setIndex(ridx2);
       rgeo2.computeVertexNormals();
       const roadMesh = new THREE.Mesh(rgeo2, new THREE.MeshStandardMaterial(Object.assign({}, asphaltMapsC, {
+        map: cityTex('asphalt_color_clean.jpg', true, maxAniso),
         color: 0xffffff, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.9, side: THREE.DoubleSide,
         normalScale: new THREE.Vector2(1.5, 1.5),
         polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
@@ -2710,21 +2730,7 @@
         dummy.updateMatrix(); manh.setMatrixAt(i, dummy.matrix);
       }
       cityGroup.add(manh);
-      const leaf = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.26, 0.17),
-        new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1 }), 140);
-      const col = new THREE.Color();
-      for (let i = 0; i < 140; i++) {
-        const z = 82 + srand() * 74, s = sectionAt(z);
-        const side = srand() < 0.5 ? -1 : 1;
-        dummy.position.set(s.cx + side * (7.3 + srand() * 1.6), 0.058, z);
-        dummy.rotation.set(-Math.PI / 2, 0, srand() * Math.PI * 2);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix(); leaf.setMatrixAt(i, dummy.matrix);
-        col.setHex([0x4a3a26, 0x5a4a33, 0x3c3a34, 0x6b5a3a][Math.floor(srand() * 4)]);
-        leaf.setColorAt(i, col);
-      }
-      if (leaf.instanceColor) leaf.instanceColor.needsUpdate = true;
-      cityGroup.add(leaf);
+      // листья убраны по визуальной приёмке: читались пунктирными дугами-артефактами у бордюров
     })();
     /* трамвайные рельсы на одном отрезке */
     (function rails() {
