@@ -1947,6 +1947,7 @@
   }
   let crowdPersons = [], crowdMeshes = [], performerHead = null, crowdAO = null, crowdPoster = null;
   let soulMat = null, soulPoints = null; // патч31: эфирная толпа частиц
+  let flameMat = null, flamePoints = null; // патч43: языковое пламя толпы (instanced billboard)
   let shellMat = null, ghostMesh = null, glowMesh = null;
   let crowdMistTexs = []; // патч35: текстуры красного тумана у ног толпы // патч32: призрачная Fresnel-оболочка + свет под ногами
   function buildFinale(maxAniso) {
@@ -2841,9 +2842,7 @@
             sSize.push(0.021 * (0.8 + srand() * 0.6)); sSeed.push(srand() * 100);
             sWalk.push(p.walk ? 1 : 0, p.walk ? wRange * Math.sign(p.walk) : 0, p.walk ? Math.abs(p.walk) : 0, 0);
           };
-          pushSpark((srand() - 0.5) * 0.05 * p.sXZ, 1.80 * p.sY, (srand() - 0.5) * 0.05 * p.sXZ); // патч42: пламя над макушкой
-          const shSide = sideR !== 0 ? sideR : (srand() < 0.5 ? -1 : 1);
-          pushSpark(shSide * (0.15 + srand() * 0.06) * p.sXZ, (1.50 + srand() * 0.04) * p.sY, (srand() - 0.5) * 0.06 * p.sXZ); // патч42: пламя над плечом
+          if (srand() < 0.8) pushSpark((srand() - 0.5) * 0.05 * p.sXZ, 1.82 * p.sY, (srand() - 0.5) * 0.05 * p.sXZ); // патч43: редкие угольки; язык пламени — система ниже
         });
         const mkA = (arr, item) => new THREE.Float32BufferAttribute(new Float32Array(arr), item);
         const sGeo = new THREE.BufferGeometry();
@@ -2919,6 +2918,93 @@
         soulPoints.frustumCulled = false;
         soulPoints.renderOrder = 6;
         cityGroup.add(soulPoints);
+        try { // патч43: пламя — instanced billboard-языки на голову и плечо каждой фигуры (искры 0.02 м были невидны глазу)
+          const fPos = [], fSeed = [], fKind = [], fFig = [], fWalk = [];
+          persons.forEach(p => {
+            const ox = p.x, oy = p.baseY || 0, oz = p.z;
+            const fx = Math.sin(p.ry), fz = Math.cos(p.ry), rx = Math.cos(p.ry), rz = -Math.sin(p.ry);
+            const sideR = p.v === 2 ? 1 : (p.v === 3 ? -1 : 0);
+            const wRange = p.walk ? ((p.zMax || p.z) - (p.zMin || p.z)) / 2 : 0;
+            const pushF = (lx, ly, lz, kind) => {
+              fPos.push(ox + rx * lx + fx * lz, oy + ly, oz + rz * lx + fz * lz);
+              fSeed.push(srand() * 100); fKind.push(kind);
+              fFig.push(p.sY || 1, p.sp || 1, p.ph || 0);
+              fWalk.push(p.walk ? 1 : 0, p.walk ? wRange * Math.sign(p.walk) : 0, p.walk ? Math.abs(p.walk) : 0, 0);
+            };
+            pushF((srand() - 0.5) * 0.04 * p.sXZ, 1.82 * p.sY, (srand() - 0.5) * 0.04 * p.sXZ, 0); // над макушкой
+            const shSide = sideR !== 0 ? sideR : (srand() < 0.5 ? -1 : 1);
+            pushF(shSide * (0.17 + srand() * 0.05) * p.sXZ, 1.50 * p.sY, (srand() - 0.5) * 0.05 * p.sXZ, 1); // над плечом
+          });
+          const planeF = new THREE.PlaneGeometry(1, 1);
+          const fGeo = new THREE.InstancedBufferGeometry();
+          fGeo.index = planeF.index;
+          fGeo.setAttribute('position', planeF.attributes.position);
+          fGeo.setAttribute('uv', planeF.attributes.uv);
+          fGeo.setAttribute('iPos', new THREE.InstancedBufferAttribute(new Float32Array(fPos), 3));
+          fGeo.setAttribute('iSeed', new THREE.InstancedBufferAttribute(new Float32Array(fSeed), 1));
+          fGeo.setAttribute('iKind', new THREE.InstancedBufferAttribute(new Float32Array(fKind), 1));
+          fGeo.setAttribute('iFig', new THREE.InstancedBufferAttribute(new Float32Array(fFig), 3));
+          fGeo.setAttribute('iWalk', new THREE.InstancedBufferAttribute(new Float32Array(fWalk), 4));
+          fGeo.instanceCount = Math.floor(fPos.length / 3);
+          flameMat = new THREE.ShaderMaterial({
+            uniforms: { uTime: { value: 0 }, uKick: { value: 0 }, uSnare: { value: 0 }, uBeatPhase: { value: 0 } },
+            vertexShader: `
+              attribute vec3 iPos; attribute vec3 iFig; attribute vec4 iWalk;
+              attribute float iSeed; attribute float iKind;
+              uniform float uTime, uKick, uSnare, uBeatPhase;
+              varying vec2 vUv; varying float vSeed; varying float vKind; varying float vFade; varying float vFlick;
+              void main(){
+                vUv = uv;
+                vec3 center = iPos;
+                float ph = iFig.z; float sp = iFig.y;
+                center.z += iWalk.x * sin(uTime * 0.5 * iWalk.z + ph * 2.7) * iWalk.y;
+                center.y += iWalk.x * abs(sin(uTime * 2.4 * sp + ph)) * 0.035;
+                float kickWave = uKick * (0.7 + 0.3 * sin(uBeatPhase * 2.0 - (167.0 - center.z) * 0.45));
+                center.y += -kickWave * 0.24 + uSnare * 0.12; // синхрон с приседом/рывком тела — пламя не отрывается
+                center.x += sin(uTime * sp + ph) * 0.015;
+                float flick = 0.82 + 0.18 * sin(uTime * 11.0 + iSeed * 17.0) + 0.10 * sin(uTime * 23.0 + iSeed * 29.0) + 0.06 * sin(uTime * 37.0 + iSeed * 7.0);
+                float wdt = mix(0.27, 0.22, iKind) * iFig.x * (0.88 + 0.20 * flick + uKick * 0.35);
+                float hgt = mix(0.52, 0.42, iKind) * iFig.x * (0.78 + 0.38 * flick + uKick * 0.30 + uSnare * 0.12);
+                vec3 toCam = cameraPosition - center; toCam.y = 0.0; toCam = normalize(toCam);
+                vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), toCam));
+                float up01 = position.y + 0.5;
+                float lean = sin(uTime * 7.0 + iSeed * 13.0 + up01 * 6.0) * 0.035 * up01;
+                vec3 wp = center + right * (position.x * wdt + lean) + vec3(0.0, up01 * hgt - 0.05 * iFig.x, 0.0);
+                float camd = length(cameraPosition - center);
+                vFade = 1.0 - smoothstep(30.0, 42.0, camd);
+                vSeed = iSeed; vKind = iKind; vFlick = flick;
+                gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+              }`,
+            fragmentShader: `
+              uniform float uTime;
+              varying vec2 vUv; varying float vSeed; varying float vKind; varying float vFade; varying float vFlick;
+              void main(){
+                if (vFade <= 0.001) discard;
+                float x = vUv.x - 0.5;
+                float wob = sin(uTime * 9.0 + vSeed * 21.0 + vUv.y * 7.0) * 0.05 * vUv.y;
+                float width = mix(0.30, 0.015, pow(vUv.y, 1.35));
+                float d = abs(x - wob) / max(width, 0.002);
+                float body = smoothstep(1.0, 0.12, d);
+                if (body <= 0.001) discard;
+                float core = smoothstep(0.55, 0.0, length(vec2(x * 1.7, (vUv.y - 0.16) * 1.2)));
+                vec3 colCore = vec3(2.6, 1.85, 0.80);
+                vec3 colMid = vec3(2.35, 0.98, 0.22);
+                vec3 colTip = vec3(1.9, 0.42, 0.07);
+                vec3 col = mix(colCore, colMid, smoothstep(0.04, 0.45, vUv.y));
+                col = mix(col, colTip, smoothstep(0.45, 0.95, vUv.y));
+                float vert = smoothstep(1.0, 0.72, vUv.y);
+                float a = body * vert * (0.45 + 0.55 * core) * vFade * vFlick;
+                gl_FragColor = vec4(col * a * 1.5, a);
+                #include <tonemapping_fragment>
+                #include <colorspace_fragment>
+              }`,
+            transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+          });
+          flamePoints = new THREE.Mesh(fGeo, flameMat);
+          flamePoints.frustumCulled = false;
+          flamePoints.renderOrder = 7;
+          cityGroup.add(flamePoints);
+        } catch (e) { flamePoints = null; } // патч43: пламя не должно ронять сцену
       }
 // патч35: стелющийся красный туман на уровне колен вдоль левой и правой толпы (скрывает контакт ног с асфальтом)
       try {
@@ -3268,6 +3354,7 @@ function updateCrowd() {
         soulMat.uniforms.uScale.value = dbhS / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)));
       }
     }
+    if (flameMat && flameMat.uniforms) { flameMat.uniforms.uTime.value = t; flameMat.uniforms.uKick.value = beatBass; flameMat.uniforms.uSnare.value = beatSnare; flameMat.uniforms.uBeatPhase.value = beatPhase; } // патч43
     if (crowdMistTexs && crowdMistTexs.length) { for (let i = 0; i < crowdMistTexs.length; i++) { const mt = crowdMistTexs[i]; if (mt && mt.offset) mt.offset.x = ((t * 0.008 * (i % 2 ? 1 : -1)) % 1 + 1) % 1; } } // патч35: медленный дрейф тумана
     if (shellMat && shellMat.uniforms) {
       shellMat.uniforms.uTime.value = t;
@@ -5158,7 +5245,7 @@ function updateBeatAudio(dt) {
         grain: postMat ? postMat.uniforms.uGrain.value : -1, bloom: postMat && postMat.uniforms.uBloom ? postMat.uniforms.uBloom.value : -1,
         reveal: postMat ? postMat.uniforms.uReveal.value : -1,
         loadedTex: exhibits.filter(e => e.loaded).length,
-        dither: distTotal, distMax: +distMaxInfl.toFixed(3), distOn: !!distObj, cityOn: !!cityGroup, pile: pileTotal, crowd: crowdTotal, souls: (soulPoints && soulPoints.geometry && soulPoints.geometry.attributes && soulPoints.geometry.attributes.position) ? soulPoints.geometry.attributes.position.count : 0, beatBass: +beatBass.toFixed(3), beatSnare: +beatSnare.toFixed(3), beatCount: beatCounter, beatMid: +beatMid.toFixed(3), beatSrc: beatSrcName, shells: crowdTotal, glowOn: !!glowMesh, shellErr: (typeof window !== 'undefined' && window.__shellErr32) || null, cathedralOn: !!cathedralGroup, performerOn: !!performerGrp, mistOn: !!mistMat, planarOn: !!(waterMat && waterMat.uniforms.uUseRefl && waterMat.uniforms.uUseRefl.value > 0.5), // патч39: debug + beat-поля выше
+        dither: distTotal, distMax: +distMaxInfl.toFixed(3), distOn: !!distObj, cityOn: !!cityGroup, pile: pileTotal, crowd: crowdTotal, souls: (soulPoints && soulPoints.geometry && soulPoints.geometry.attributes && soulPoints.geometry.attributes.position) ? soulPoints.geometry.attributes.position.count : 0, flames: (flamePoints && flamePoints.geometry && flamePoints.geometry.attributes && flamePoints.geometry.attributes.iPos) ? flamePoints.geometry.attributes.iPos.count : 0, beatBass: +beatBass.toFixed(3), beatSnare: +beatSnare.toFixed(3), beatCount: beatCounter, beatMid: +beatMid.toFixed(3), beatSrc: beatSrcName, shells: crowdTotal, glowOn: !!glowMesh, shellErr: (typeof window !== 'undefined' && window.__shellErr32) || null, cathedralOn: !!cathedralGroup, performerOn: !!performerGrp, mistOn: !!mistMat, planarOn: !!(waterMat && waterMat.uniforms.uUseRefl && waterMat.uniforms.uUseRefl.value > 0.5), // патч39: debug + beat-поля выше
         camPos: camera ? [camera.position.x, camera.position.y, camera.position.z] : null,
         ex0: (exhibits[0] && exhibits[0].group) ? [exhibits[0].group.position.x, exhibits[0].group.position.y, exhibits[0].group.position.z] : null,
       };
