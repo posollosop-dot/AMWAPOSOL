@@ -3484,7 +3484,7 @@
           const shPos61 = new THREE.Vector3(); shL61.getWorldPosition(shPos61);
           const elbowT61 = new THREE.Vector3().copy(shPos61).addScaledVector(A61.fwd, 0.10).addScaledVector(A61.up, -0.30).addScaledVector(A61.rgt, -0.02); // локоть: чуть вперёд и вниз от груди
           aim61(shL61, B61.forearmL, elbowT61, 1.5);
-          aim61(B61.forearmL, B61.handL, mouth61, 2.35); // патч62: предплечье на рот, сгиб в локте не глубже ~135°
+          aim61(B61.forearmL, B61.handL, mouth61, 2.2); // патч62: предплечье на рот, сгиб в локте не глубже ~135°
           aim61(B61.handL, null, mouth61, 1.2); // кисть с микрофоном — к рту
         }
         const shR61 = B61.shoulderR;
@@ -3582,7 +3582,7 @@ objectNormal = normalize(objectNormal);`)
                   const sw61 = o57.geometry && o57.geometry.attributes && o57.geometry.attributes.skinWeight;
                   if (sw61) { const arr61 = sw61.array; for (let wi61 = 0; wi61 < arr61.length; wi61++) { if (arr61[wi61] < 0.05) arr61[wi61] = 0; } for (let wi61 = 0; wi61 < arr61.length; wi61 += 4) { let sm61 = arr61[wi61] + arr61[wi61 + 1] + arr61[wi61 + 2] + arr61[wi61 + 3]; if (sm61 <= 0) { arr61[wi61] = 1; sm61 = 1; } arr61[wi61] /= sm61; arr61[wi61 + 1] /= sm61; arr61[wi61 + 2] /= sm61; arr61[wi61 + 3] /= sm61; } sw61.needsUpdate = true; }
                   o57.normalizeSkinWeights();
-                  if (o57.skeleton) o57.skeleton.calculateInverses();
+                  model57.updateMatrixWorld(true); if (o57.skeleton) o57.skeleton.calculateInverses(); // патч63: свежие матрицы перед пересчётом инверсов
                 } catch (e) {} }
                 if (o57.isMesh) { o57.castShadow = true; const m57 = o57.material; if (m57) { m57.envMapIntensity = 0.7; m57.flatShading = false; m57.transparent = false; m57.alphaTest = 0; m57.side = THREE.FrontSide; m57.depthWrite = true; if (m57.normalScale) m57.normalScale.set(0.75, 0.75); [m57.map, m57.metalnessMap, m57.roughnessMap, m57.normalMap].forEach(t57 => { if (t57) { t57.wrapS = THREE.ClampToEdgeWrapping; t57.wrapT = THREE.ClampToEdgeWrapping; t57.needsUpdate = true; } }); m57.needsUpdate = true; } }
               });
