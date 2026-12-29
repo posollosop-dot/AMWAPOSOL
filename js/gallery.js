@@ -687,11 +687,11 @@
     });
     // красная дорожка-ось маршрута: к свету переходит в золотую
     const rpos = [], rcol = [], ruv = [], ridx = [];
-    const cDark = new THREE.Color(0x6e141c), cLight = new THREE.Color(0xb99c5e), cWetRed = new THREE.Color(0xa81c2a);
+    const cDark = new THREE.Color(0x7e1a22), cLight = new THREE.Color(0xb99c5e), cWetRed = new THREE.Color(0xc22433);
     secs.forEach((e, k) => {
       const c = _c1 ? _c1.copy(cDark).lerp(cLight, zoneFactor(e.z)) : new THREE.Color().copy(cDark).lerp(cLight, zoneFactor(e.z));
-      const cfR = cityFactor(e.z); if (cfR > 0) c.lerp(cWetRed, cfR * 0.82); // в городе ковёр остаётся тёмно-красным и ведёт к сцене
-      const ryY = e.z < 80 ? 0.03 : 0.06; // в городе полотно выше асфальта (0,045): иначе дорожка уходит под дорогу
+      const cfR = cityFactor(e.z); if (cfR > 0) c.lerp(cWetRed, cfR * 0.96); // в городе ковёр остаётся тёмно-красным и ведёт к сцене
+      const ryY = e.z < 80 ? 0.03 : 0.09; // в городе полотно заметно выше асфальта (0,045): малый зазор на дальней дистанции рвёт дорожку z-fighting'ом
       rpos.push(e.s.cx - 1.7, ryY, e.z, e.s.cx + 1.7, ryY, e.z);
       rcol.push(c.r, c.g, c.b, c.r, c.g, c.b);
       ruv.push(0, e.z * 0.2, 1, e.z * 0.2);
@@ -706,19 +706,19 @@
     const carpetCv = paintSurface('#c9a6a8', ['rgba(150,52,58,A)', 'rgba(70,18,24,A)', 'rgba(190,120,124,A)', 'rgba(110,34,40,A)'], 0.3, 733);
     const carpetTex = canvasTex(carpetCv, true, 8);
     carpetTex.wrapS = carpetTex.wrapT = THREE.RepeatWrapping;
-    if (carpetTex.repeat && carpetTex.repeat.set) carpetTex.repeat.set(2, 8);
-    const runnerMat = new THREE.MeshStandardMaterial({ vertexColors: true, map: carpetTex, bumpMap: carpetTex, bumpScale: 0.35, roughness: 0.94, metalness: 0.0, envMapIntensity: 0.3, side: THREE.DoubleSide });
+    if (carpetTex.repeat && carpetTex.repeat.set) carpetTex.repeat.set(2, 1); // UV уже идёт по длине (z*0.2): без ×8 тайлинг не даёт полос на крупном плане
+    const runnerMat = new THREE.MeshStandardMaterial({ vertexColors: true, map: carpetTex, bumpMap: carpetTex, bumpScale: 0.15, roughness: 0.94, metalness: 0.0, envMapIntensity: 0.5, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
     const runner = new THREE.Mesh(rgeo, runnerMat);
     runner.receiveShadow = true;
     scene.add(runner);
     // продолжение ковра от конца оболочки (z=158) прямо до подиума сцены (z=162,8)
     {
       const epos = [], ecol = [], euv = [], eidx = [];
-      const cRun = new THREE.Color(0xb01e2c);
+      const cRun = new THREE.Color(0xc22433);
       let erow = 0;
       for (let ez = 156; ez <= 162.81; ez += 1.7) {
         const es = sectionAt(ez);
-        epos.push(es.cx - 1.7, 0.07, ez, es.cx + 1.7, 0.07, ez);
+        epos.push(es.cx - 1.7, 0.09, ez, es.cx + 1.7, 0.09, ez);
         ecol.push(cRun.r, cRun.g, cRun.b, cRun.r, cRun.g, cRun.b);
         euv.push(0, ez * 0.2, 1, ez * 0.2);
         if (erow > 0) { const ea = (erow - 1) * 2; eidx.push(ea, ea + 2, ea + 1, ea + 1, ea + 2, ea + 3); }
@@ -820,15 +820,7 @@
       group.add(p);
     }
     // напольные «пятна памяти» убраны по визуальной приёмке: читались как тёмные пятна на асфальте
-    // финальный портал и входное кольцо
-    const endSec = sectionAt(150);
-    const ringMat = new THREE.MeshStandardMaterial({ color: 0xcaa64a, emissive: 0x8a6d2a, emissiveIntensity: 0.8, metalness: 0.9, roughness: 0.3, envMapIntensity: 1.2 });
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(2.7, 0.09, 12, 64), ringMat);
-    ring.position.set(endSec.cx, 3.4, 150);
-    group.add(ring);
-    const disc = new THREE.Mesh(new THREE.CircleGeometry(2.55, 48), new THREE.MeshBasicMaterial({ color: 0xf3e8cf, transparent: true, opacity: 0.13, side: THREE.DoubleSide, depthWrite: false }));
-    disc.position.copy(ring.position);
-    group.add(disc);
+    // кольцо-портал перед финалом убрано по визуальной приёмке: перекрывало обзор сцены целиком
     const startRing = new THREE.Mesh(new THREE.TorusGeometry(2.2, 0.07, 10, 48), new THREE.MeshStandardMaterial({ color: 0x5a141c, emissive: 0x3d0a10, emissiveIntensity: 0.7, metalness: 0.6, roughness: 0.4 }));
     const stSec = sectionAt(-4);
     startRing.position.set(stSec.cx, 3.1, -4);
@@ -1478,8 +1470,8 @@
           return mix(mix(hash(i), hash(i+vec2(1.0,0.0)), f.x), mix(hash(i+vec2(0.0,1.0)), hash(i+vec2(1.0,1.0)), f.x), f.y); }
         void main(){
           float h = clamp(vDir.y, -0.08, 1.0);
-          vec3 zen = mix(vec3(0.012, 0.006, 0.012), vec3(0.016, 0.024, 0.050), uCity);
-          vec3 hor = mix(vec3(0.035, 0.012, 0.02), uHorizon * 0.55, uCity);
+          vec3 zen = mix(vec3(0.010, 0.005, 0.010), vec3(0.004, 0.007, 0.018), uCity);
+          vec3 hor = mix(vec3(0.035, 0.012, 0.02), uHorizon * 0.16, uCity);
           vec3 col = mix(hor, zen, pow(max(h, 0.0), 0.62));
           vec2 cp = vDir.xz / (abs(vDir.y) + 0.28);
           float cl = noise(cp*1.4 + uTime*0.004)*0.6 + noise(cp*3.4 - uTime*0.006)*0.4;
@@ -1496,19 +1488,24 @@
           // ночной космос города: звёзды, Млечный Путь, планеты и луна с прорисовкой на высоте
           if (uCity > 0.01 && vDir.y > 0.015) {
             float nightF = uCity * smoothstep(0.015, 0.22, vDir.y);
-            vec2 sp = vec2(atan(vDir.z, vDir.x) * 14.0, vDir.y * 22.0);
+            vec2 sp = vec2(atan(vDir.z, vDir.x) * 20.0, vDir.y * 30.0);
             vec2 cell = floor(sp);
             float sh = hash(cell);
-            float star = smoothstep(0.992, 1.0, sh) * (0.6 + 0.4 * sin(uTime * (1.0 + sh * 3.0) + sh * 40.0));
+            float star = smoothstep(0.984, 1.0, sh) * (0.65 + 0.35 * sin(uTime * (1.0 + sh * 3.0) + sh * 40.0));
             vec2 f2 = fract(sp) - 0.5;
             star *= smoothstep(0.5, 0.05, length(f2));
-            col += vec3(0.9, 0.95, 1.1) * star * nightF * 1.6;
+            vec3 starTint = mix(vec3(0.75, 0.85, 1.15), vec3(1.1, 0.95, 0.8), fract(sh * 7.31));
+            col += starTint * star * nightF * 2.3;
             vec3 bandN = normalize(vec3(0.62, 0.25, -0.74));
             float band = exp(-pow(dot(vDir, bandN) * 3.2, 2.0));
             float mw = noise(cp * 2.6 + 7.0) * 0.6 + noise(cp * 6.0 - 3.0) * 0.4;
-            col += vec3(0.35, 0.45, 0.62) * band * mw * nightF * 0.55;
-            vec3 pDir = normalize(vec3(0.30, 0.82, 0.48)); // над улицей по ходу к сцене: видна в раскрытом своде
-            float pr = 0.064;
+            col += vec3(0.42, 0.52, 0.70) * band * mw * nightF * 0.85;
+            float neb = noise(cp * 1.05 + vec2(3.7, 8.1)) * 0.6 + noise(cp * 2.5 - vec2(1.3, 4.2)) * 0.4;
+            float nebBand = smoothstep(0.58, 0.88, neb) * exp(-pow(dot(vDir, bandN) * 1.7, 2.0));
+            col += vec3(0.15, 0.06, 0.28) * nebBand * nightF * 0.55;
+            col += vec3(0.04, 0.09, 0.20) * smoothstep(0.62, 0.92, noise(cp * 1.6 - 5.0)) * nightF * 0.35;
+            vec3 pDir = normalize(vec3(0.20, 0.86, 0.45)); // над улицей по ходу к сцене: видна в раскрытом своде
+            float pr = 0.048;
             if (distance(vDir, pDir) < pr * 1.6) {
               vec3 tu = normalize(cross(vec3(0.0, 1.0, 0.0), pDir));
               vec3 tv = cross(pDir, tu);
@@ -1521,8 +1518,8 @@
               pcol = mix(pcol, vec3(0.75, 0.35, 0.22), spotP * 0.7);
               col = mix(col, pcol * 1.35, disc * nightF);
             }
-            vec3 p2Dir = normalize(vec3(-0.38, 0.80, 0.42));
-            float pr2 = 0.042;
+            vec3 p2Dir = normalize(vec3(-0.34, 0.84, 0.38));
+            float pr2 = 0.034;
             if (distance(vDir, p2Dir) < pr2 * 1.6) {
               vec3 tu2 = normalize(cross(vec3(0.0, 1.0, 0.0), p2Dir));
               vec3 tv2 = cross(p2Dir, tu2);
@@ -1533,18 +1530,18 @@
               vec3 pcol2 = vec3(0.72, 0.38, 0.26) * (shade2 + terr);
               col = mix(col, pcol2 * 1.25, disc2 * nightF);
             }
-            vec3 mDir = normalize(vec3(-0.15, 0.62, 0.76));
-            float mr = 0.044;
+            vec3 mDir = normalize(vec3(0.02, 0.72, 0.69));
+            float mr = 0.034;
             if (distance(vDir, mDir) < mr * 1.8) {
               vec3 tu3 = normalize(cross(vec3(0.0, 1.0, 0.0), mDir));
               vec3 tv3 = cross(mDir, tu3);
               vec2 lp3 = vec2(dot(vDir - mDir, tu3), dot(vDir - mDir, tv3)) / mr;
               float disc3 = smoothstep(1.0, 0.94, length(lp3));
-              float shade3 = clamp(0.85 + lp3.x * 0.35, 0.25, 1.15);
-              float crat = noise(lp3 * 4.0 + 5.0) * 0.18;
-              vec3 mcol = vec3(0.82, 0.85, 0.88) * (shade3 - crat);
+              float shade3 = clamp(0.95 + lp3.x * 0.85, 0.15, 1.2);
+              float crat = smoothstep(0.60, 0.78, noise(lp3 * 5.0 + 5.0)) * 0.38 + noise(lp3 * 9.0) * 0.07;
+              vec3 mcol = vec3(0.80, 0.83, 0.87) * max(shade3 - crat, 0.05);
               col = mix(col, mcol * 1.5, disc3 * nightF);
-              col += vec3(0.5, 0.58, 0.7) * pow(max(dot(vDir, mDir), 0.0), 60.0) * 0.35 * nightF;
+              col += vec3(0.5, 0.58, 0.7) * pow(max(dot(vDir, mDir), 0.0), 160.0) * 0.16 * nightF + vec3(0.30, 0.36, 0.48) * pow(max(dot(vDir, mDir), 0.0), 8.0) * 0.035 * nightF;
             }
           }
           gl_FragColor = vec4(col, 1.0);
@@ -1555,7 +1552,7 @@
     skyDome.renderOrder = -10;
     skyDome.frustumCulled = false;
     scene.add(skyDome);
-    fogCityCol = new THREE.Color(0x303a46);
+    fogCityCol = new THREE.Color(0x222a35);
   }
   function cityFacadeCanvas(base, tones, brick) {
     const cv = makeCanvas(512, 512);
@@ -1799,7 +1796,7 @@
       return tex;
     } catch (e) { return null; }
   }
-  let crowdPersons = [], crowdMeshes = [], performerHead = null, crowdAO = null;
+  let crowdPersons = [], crowdMeshes = [], performerHead = null, crowdAO = null, crowdPoster = null;
   function buildFinale(maxAniso) {
     const axisX = sectionAt(160).cx;
     cityEnvTex = buildCityEnvironmentTex();
@@ -2250,17 +2247,17 @@
       const armPhoneC = arm2(1, 0.55, 0.5, 2.15, 0.18, 0.28)
         .concat([{ geo: new THREE.BoxGeometry(0.07, 0.13, 0.018), x: 0.34, y: 1.46, z: 0.40, rx: -0.45 }])
         .concat(arm2(-1, 0.12, -0.18, 0.25, -0.08, 0.28));
-      const armUpRC = arm2(1, 0.22, 2.5, 0.12, 2.82, 0.28).concat(arm2(-1, 0.10, -0.16, 0.30, -0.10, 0.28));
-      const armUpLC = arm2(-1, 0.22, -2.5, 0.12, -2.82, 0.28).concat(arm2(1, 0.10, 0.16, 0.30, 0.10, 0.28));
+      const armUpRC = arm2(1, 0.22, 2.5, 0.30, 2.72, 0.28).concat(arm2(-1, 0.10, -0.16, 0.30, -0.10, 0.28));
+      const armUpLC = arm2(-1, 0.22, -2.5, 0.30, -2.72, 0.28).concat(arm2(1, 0.10, 0.16, 0.30, 0.10, 0.28));
       const bodyGeos = [mergeParts(baseParts(armDownC)), mergeParts(baseParts(armPhoneC)), mergeParts(baseParts(armUpRC)), mergeParts(baseParts(armUpLC))];
-      const headGeo = mergeParts([{ geo: new THREE.SphereGeometry(0.105, 12, 10), sx: 0.92, sy: 1.12, sz: 0.98 }]);
-      const hairGeo = mergeParts([{ geo: new THREE.SphereGeometry(0.112, 12, 10), y: 0.045, z: -0.018, sx: 0.98, sy: 0.8, sz: 1.04 }]);
+      const headGeo = mergeParts([{ geo: new THREE.SphereGeometry(0.105, 18, 14), sx: 0.92, sy: 1.12, sz: 0.98 }]);
+      const hairGeo = mergeParts([{ geo: new THREE.SphereGeometry(0.112, 16, 12), y: 0.062, z: -0.034, sx: 0.98, sy: 0.74, sz: 1.04 }]);
       const isMob = window.innerWidth < 760 || (navigator.userAgent && /Mobi|Android/i.test(navigator.userAgent));
       const persons = [];
-      for (let z = 157.6; z < 163.4; z += isMob ? 1.05 : 0.72) {
+      for (let z = 156.8; z < 164.6; z += isMob ? 0.85 : 0.5) {
         const s = sectionAt(z);
-        for (let xo = -10.5; xo <= 10.5; xo += isMob ? 0.95 : 0.64) {
-          if (srand() < (isMob ? 0.42 : 0.28)) continue;
+        for (let xo = -11; xo <= 11; xo += isMob ? 0.8 : 0.5) {
+          if (srand() < (isMob ? 0.45 : 0.30)) continue;
           if (Math.abs(xo) < 1.15) continue; // центральный проход камеры к сцене
           const px = s.cx + xo + (srand() - 0.5) * 0.4;
           const pz = z + (srand() - 0.5) * 0.45;
@@ -2290,13 +2287,40 @@
           });
         });
       }
+      // --- фанаты вдоль красной дорожки: стоят вплотную, ликуют, головы следят за камерой на дорожке ---
+      for (let z = 84; z < 157; z += isMob ? 1.15 : 0.55) {
+        const s = sectionAt(z);
+        [-1, 1].forEach(side => {
+          if (srand() < 0.16) return;
+          const rows = isMob ? 1 : 2;
+          for (let r2 = 0; r2 < rows; r2++) {
+            if (srand() < 0.22) continue;
+            const fxz = z + (srand() - 0.5) * 0.5 + r2 * 0.31;
+            const cheer = srand() < 0.62;
+            persons.push({
+              v: cheer ? (srand() < 0.5 ? 2 : 3) : (srand() < 0.5 ? 0 : 1),
+              x: s.cx + side * (2.25 + r2 * 0.62 + (srand() - 0.5) * 0.3),
+              z: fxz,
+              ry: (side < 0 ? Math.PI / 2 : -Math.PI / 2) + (srand() - 0.5) * 0.55,
+              sY: 0.87 + srand() * 0.19, sXZ: 0.86 + srand() * 0.26,
+              ph: srand() * 6.28, sp: 0.95 + srand() * 0.8,
+              city: true, walk: 0, zMin: fxz, zMax: fxz, headYaw: 0, baseY: 0.045, cheer: true, fan: true,
+            });
+          }
+        });
+      }
+      // плакаты AMWAPOSOL: поднятая рука (v=2 правая / v=3 левая), у фанатов — почти у всех ликующих
+      let posterCount = 0;
+      persons.forEach(p => {
+        if ((p.v === 2 || p.v === 3) && (p.fan || srand() < 0.4)) { p.posterSide = p.v === 2 ? 1 : -1; p.posterIdx = posterCount++; }
+      });
       crowdTotal = persons.length;
-      const clothPal = [0x23262b, 0x2c2f36, 0x3a3230, 0x232a33, 0x2e2a24, 0x3d2430, 0x1f2a22, 0x4a4238, 0x55483a, 0x2a2d3a];
+      const clothPal = [0x23262b, 0x2c2f36, 0x4a3a30, 0x33455e, 0x5a4a38, 0x6e2a32, 0x2e4a3a, 0x8a7a5c, 0x9c8a70, 0x55617a, 0xb8ac96, 0x74586e, 0x8c4a2f, 0x3d4a55];
       const skinPal = [0xd9b08c, 0xc79b7f, 0xb9886a, 0xe3c09c, 0xa87a5c];
       const hairPal = [0x1d150f, 0x2e2015, 0x3a2a1a, 0x4a3520, 0x59524a, 0x2a2320];
       const clothMat = new THREE.MeshStandardMaterial({ color: 0xffffff, map: cityFabricTexture(), bumpMap: cityFabricTexture(), bumpScale: 0.12, roughness: 0.94, metalness: 0.0 });
       const faceTexSet = cityFaceTextureSet();
-      const skinMatsC = faceTexSet.map(ft => new THREE.MeshStandardMaterial({ color: 0xffffff, map: ft, roughness: 0.58, metalness: 0.0 }));
+      const skinMatsC = faceTexSet.map(ft => new THREE.MeshPhysicalMaterial({ color: 0xffffff, map: ft, roughness: 0.55, metalness: 0.0, sheen: 0.35, sheenRoughness: 0.6, sheenColor: new THREE.Color(0xff9a6a) }));
       const eyesGeo = mergeParts([
         { geo: new THREE.SphereGeometry(0.0115, 8, 6), x: -0.035, y: 0.012, z: 0.100, sy: 0.78, sz: 0.45 },
         { geo: new THREE.SphereGeometry(0.0115, 8, 6), x: 0.035, y: 0.012, z: 0.100, sy: 0.78, sz: 0.45 },
@@ -2336,6 +2360,30 @@
         cityGroup.add(bm); cityGroup.add(hm); cityGroup.add(rm); cityGroup.add(em);
         crowdMeshes.push({ bm: bm, hm: hm, rm: rm, em: em, list: list });
       });
+      // плакат AMWAPOSOL на палке (инстансинг, едет за поднятой рукой в updateCrowd)
+      if (posterCount > 0) {
+        try {
+          const posterCv = makeCanvas(512, 384);
+          const pg2 = posterCv.getContext('2d');
+          pg2.fillStyle = '#17120e'; pg2.fillRect(0, 0, 512, 384);
+          pg2.strokeStyle = '#c22433'; pg2.lineWidth = 10; pg2.strokeRect(14, 14, 484, 356);
+          pg2.fillStyle = '#f3e8cf'; pg2.font = '900 72px sans-serif'; pg2.textAlign = 'center';
+          pg2.fillText('AMWAPOSOL', 256, 178);
+          pg2.fillStyle = '#ff4a3d'; pg2.font = '900 52px sans-serif';
+          pg2.fillText('* * *', 256, 256);
+          pg2.fillStyle = '#cbbd9d'; pg2.font = '700 34px sans-serif';
+          pg2.fillText('POSOLOSOP', 256, 324);
+          const posterTex = canvasTex(posterCv, true, 4);
+          const posterGeo = mergeParts([
+            { geo: new THREE.BoxGeometry(0.46, 0.34, 0.015), y: 0.08 },
+            { geo: new THREE.CylinderGeometry(0.012, 0.012, 0.42, 6), y: -0.22 },
+          ]);
+          crowdPoster = new THREE.InstancedMesh(posterGeo, new THREE.MeshStandardMaterial({ map: posterTex, roughness: 0.85, metalness: 0.0, side: THREE.DoubleSide }), posterCount);
+          crowdPoster.castShadow = true;
+          crowdPoster.frustumCulled = false;
+          cityGroup.add(crowdPoster);
+        } catch (e) { crowdPoster = null; }
+      }
       crowdPersons = persons;
       {
         const aoCv2 = makeCanvas(64, 64);
@@ -2380,9 +2428,9 @@
           if (p.z > p.zMax) { p.z = p.zMax; p.walk = -Math.abs(p.walk); p.ry = Math.PI + (srand() - 0.5) * 0.2; }
           else if (p.z < p.zMin) { p.z = p.zMin; p.walk = Math.abs(p.walk); p.ry = (srand() - 0.5) * 0.2; }
         }
-        const bob = Math.abs(Math.sin(t * p.sp * 2.1 + p.ph)) * 0.035 * amp * p.sY + Math.sin(t * p.sp * 4.3 + p.ph * 2.0) * 0.006 * amp;
+        const bob = Math.abs(Math.sin(t * p.sp * 2.1 + p.ph)) * 0.035 * amp * p.sY * (p.cheer ? 2.1 : 1) + Math.sin(t * p.sp * 4.3 + p.ph * 2.0) * 0.006 * amp;
         const rxB = Math.sin(t * p.sp * 0.9 + p.ph) * 0.03 * amp;
-        const rzB = Math.sin(t * p.sp + p.ph) * 0.045 * amp;
+        const rzB = Math.sin(t * p.sp + p.ph) * 0.045 * amp * (p.cheer ? 1.7 : 1);
         dummy.position.set(p.x, (p.baseY || 0) + bob, p.z);
         dummy.rotation.set(rxB, p.ry + Math.sin(t * p.sp * 0.47 + p.ph * 1.3) * 0.06 * amp, rzB);
         dummy.scale.set(p.sXZ, p.sY, p.sXZ);
@@ -2412,6 +2460,16 @@
         gr.hm.setMatrixAt(p.idx, dummyH.matrix);
         gr.rm.setMatrixAt(p.idx, dummyH.matrix);
         if (gr.em) gr.em.setMatrixAt(p.idx, dummyH.matrix);
+        if (crowdPoster && p.posterIdx !== undefined) {
+          const dP = updateCrowd._p || (updateCrowd._p = new THREE.Object3D());
+          const lx = (p.posterSide || 1) * 0.50 * p.sXZ, lz = 0.12 * p.sXZ;
+          const cyP = Math.cos(p.ry), syP = Math.sin(p.ry);
+          dP.position.set(p.x + lx * cyP + lz * syP, (p.baseY || 0) + bob + 2.27 * p.sY, p.z - lx * syP + lz * cyP);
+          dP.rotation.set(0, p.ry + Math.sin(t * p.sp * 0.9 + p.ph) * 0.1, (p.posterSide || 1) * 0.1 + Math.sin(t * p.sp * 1.7 + p.ph) * 0.06);
+          dP.scale.set(p.sXZ, p.sY, p.sXZ);
+          dP.updateMatrix();
+          crowdPoster.setMatrixAt(p.posterIdx, dP.matrix);
+        }
         if (crowdAO && p.aoIdx !== undefined && p.city && p.walk) {
           const dAOu = updateCrowd._ao || (updateCrowd._ao = new THREE.Object3D());
           dAOu.position.set(p.x, p.baseY + 0.006, p.z);
@@ -2426,6 +2484,7 @@
       gr.rm.instanceMatrix.needsUpdate = true;
       if (gr.em) gr.em.instanceMatrix.needsUpdate = true;
       if (crowdAO) crowdAO.instanceMatrix.needsUpdate = true;
+      if (crowdPoster) crowdPoster.instanceMatrix.needsUpdate = true;
     });
     if (performerGrp) {
       performerGrp.position.y = 1.1 + Math.abs(Math.sin(t * 1.35)) * 0.012 * (0.5 + audioLevelSm);
@@ -2980,11 +3039,11 @@
     [100, 124, 146].forEach(z => {
       const s = sectionAt(z);
       const pts = [
-        new THREE.Vector3(s.cx - 9.1, 9.6, z), new THREE.Vector3(s.cx - 4, 8.7, z + 0.4),
-        new THREE.Vector3(s.cx, 8.5, z), new THREE.Vector3(s.cx + 4, 8.7, z - 0.4),
+        new THREE.Vector3(s.cx - 9.1, 9.6, z), new THREE.Vector3(s.cx - 4, 8.2, z + 0.4),
+        new THREE.Vector3(s.cx, 7.8, z), new THREE.Vector3(s.cx + 4, 8.2, z - 0.4),
         new THREE.Vector3(s.cx + 9.1, 9.3, z),
       ];
-      const wire = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 24, 0.02, 5),
+      const wire = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 24, 0.011, 5),
         new THREE.MeshBasicMaterial({ color: 0x0a0a0c }));
       cityGroup.add(wire);
     });
@@ -3119,7 +3178,7 @@
       const sec = sectionAt(z);
       const x = sec.cx + (srand() - 0.5) * 3.3;
       const tiltA = srand() * Math.PI * 2, tilt = srand() * 0.26;
-      dummy.position.set(x, z < 80 ? 0.02 : (z < 156 ? 0.058 : 0.07), z);
+      dummy.position.set(x, z < 80 ? 0.02 : 0.088, z);
       dummy.rotation.set(Math.sin(tiltA) * tilt, srand() * Math.PI * 2, Math.cos(tiltA) * tilt);
       dummy.scale.set(0.010 + srand() * 0.007, 0.012 + srand() * 0.012, 0.012 + srand() * 0.012); // глубина тоже в сантиметрах, иначе ворс — 30см ленты
       dummy.updateMatrix();
@@ -3439,7 +3498,7 @@
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     scene = new THREE.Scene();
     fogDark = new THREE.Color(0x0b0206);
-    fogLight = new THREE.Color(0xead9bd);
+    fogLight = new THREE.Color(0x8e97a3); // холодный серый вместо бежевого: переход в город не «пылит»
     scene.fog = new THREE.Fog(fogDark.clone(), 16, 95);
     scene.background = scene.fog.color;
     camera = new THREE.PerspectiveCamera(55, window.innerWidth / Math.max(1, window.innerHeight), 0.1, 280);
