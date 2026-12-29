@@ -2469,38 +2469,6 @@
         const mon = fbox(S, 0.75, 0.42, 0.55, mx, 1.32, -3.4, spkMat91);
         mon.rotation.x = -0.5;
       });
-      const riser = fbox(S, 3.2, 0.45, 2.2, -4.5, 1.32, 3.2, deckMat);
-      riser.castShadow = true;
-      const drumRug98 = new THREE.Mesh(new THREE.PlaneGeometry(3.1, 2.1), new THREE.MeshStandardMaterial({ color: 0x0c0c0f, roughness: 1.0, metalness: 0.0 })); // патч98: ковёр под установкой — контакт с райзером
-      drumRug98.rotation.x = -Math.PI / 2; drumRug98.position.set(-4.5, 1.552, 3.2); drumRug98.receiveShadow = true; S.add(drumRug98);
-      const shellMat98 = new THREE.MeshStandardMaterial({ color: 0x30090f, roughness: 0.3, metalness: 0.3, envMapIntensity: 1.1 }); // патч98: глубокий красный лак вместо ромбистой деки (было похоже на бочки)
-      const headMat98 = new THREE.MeshStandardMaterial({ color: 0xd9d2c2, roughness: 0.85, metalness: 0.0 });
-      const hwMat98 = new THREE.MeshStandardMaterial({ color: 0x141519, roughness: 0.5, metalness: 0.7 }); // патч98: стойки и крепёж
-      const bassDrum = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.48, 0.42, 18), shellMat98);
-      bassDrum.position.set(-4.5, 2.0, 3.4); bassDrum.rotation.x = Math.PI / 2; bassDrum.castShadow = true;
-      S.add(bassDrum);
-      const bassHead98 = new THREE.Mesh(new THREE.CircleGeometry(0.455, 24), headMat98); // патч98: передний пластик бочки к залу
-      bassHead98.position.set(-4.5, 2.0, 3.4 - 0.215); bassHead98.rotation.y = Math.PI; S.add(bassHead98);
-      const bassDot98 = new THREE.Mesh(new THREE.CircleGeometry(0.13, 20), new THREE.MeshStandardMaterial({ color: 0x8f0f16, roughness: 0.6 })); // патч98: красная точка на пластике
-      bassDot98.position.set(-4.5, 2.0, 3.4 - 0.219); bassDot98.rotation.y = Math.PI; S.add(bassDot98);
-      [[-5.3, 2.7, 3.0], [-3.7, 2.6, 3.1]].forEach(tp => {
-        const tom = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.3, 0.34, 12), shellMat98);
-        tom.position.set(tp[0], tp[1], tp[2]); tom.rotation.x = Math.PI / 2 - 0.4; tom.castShadow = true;
-        S.add(tom);
-        const postTop98 = tp[1] - 0.05, postBot98 = 2.40;
-        const post98 = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, postTop98 - postBot98, 8), hwMat98); // патч98: пост от верха бочки к тому
-        post98.position.set(tp[0], (postTop98 + postBot98) / 2, tp[2]); S.add(post98);
-      });
-      const cymMat98 = new THREE.MeshStandardMaterial({ color: 0xb08a3e, roughness: 0.34, metalness: 0.92, envMapIntensity: 1.3, emissive: 0x120800 }); // патч98: бронза тарелок читается в тени
-      [[-5.8, 3.5, 2.8], [-3.1, 3.3, 3.6]].forEach(cp => {
-        const cym = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.03, 18), cymMat98);
-        cym.position.set(cp[0], cp[1], cp[2]); cym.rotation.x = 0.25; cym.castShadow = true;
-        S.add(cym);
-        const standH98 = cp[1] - 1.545;
-        const stand98 = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, standH98, 8), hwMat98); // патч98: стойка тарелки от ковра
-        stand98.position.set(cp[0], 1.545 + standH98 / 2, cp[2]); S.add(stand98);
-        for (let lg98 = 0; lg98 < 3; lg98++) { const leg98 = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.55, 6), hwMat98); const ang98 = lg98 * 2.094 + cp[0]; leg98.position.set(cp[0] + Math.cos(ang98) * 0.16, 1.545 + 0.16, cp[2] + Math.sin(ang98) * 0.16); leg98.rotation.set(Math.sin(ang98) * 0.62, 0, -Math.cos(ang98) * 0.62); S.add(leg98); } // патч98: тренога стойки
-      });
       [[5.2], [6.6]].forEach(ap => {
         fbox(S, 1.3, 0.85, 0.65, ap[0], 1.52, 3.4, deckMat);
       });

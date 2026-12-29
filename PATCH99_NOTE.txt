@@ -1,0 +1,5 @@
+ПАТЧ99 — ударная установка убрана целиком (Раунд 90 QA)
+Бэкап патча98: /tmp/gallery_backup93.js.
+Удалено из stage(): riser, drumRug98, shellMat98/headMat98/hwMat98, bassDrum+bassHead98+bassDot98, томы с постами, тарелки cymMat98 со стойками и треногами (3367 симв.).
+Проверка: node --check OK; jsdom 31/31 (/tmp/jsdom99.log). grep bassDrum/drumRug98/shellMat98 = 0.
+СТАТУС: NOT ACCEPTED до проверки владельцем.
