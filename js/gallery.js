@@ -431,7 +431,7 @@
   let distObj = null, distMat = null, distGeo = null, distCenters = [], distVecs = [], distTotal = 0, distMaxInfl = 0;
   let distColDark = null, distColLight = null;
   let skyMat = null, skyDome = null, rainMat = null, fogCityCol = null, cityGroup = null, pileMesh = null, pileTotal = 0;
-  let cityEnvTex = null, caveEnvTex = null, cathedralGroup = null, performerGrp = null, crowdTotal = 0, performerArms = null, performerLegs = null, performerBaseX = 0, performerTorsoM = null, perfRimLight = null, flameEnvGlobal = 0, photoCrowdGroups = [];
+  let cityEnvTex = null, caveEnvTex = null, cathedralGroup = null, performerGrp = null, perfGlbHolder57 = null, perfGlbOn57 = false, crowdTotal = 0, performerArms = null, performerLegs = null, performerBaseX = 0, performerTorsoM = null, perfRimLight = null, flameEnvGlobal = 0, photoCrowdGroups = [];
   let mistMat = null, waterMat = null, waterMesh = null, reflRT = null, reflCam = null, reflTexMat = null;
   let shellMesh = null, pointsObj = null, pointsMat = null;
   const membraneMats = [], shaftMats = [], displayMeshes = [], mediaHitMeshes = [];
@@ -2647,6 +2647,7 @@
       performerGrp.add(performerHead);
       // микрофон теперь в руке исполнителя, стойка убрана
     })();
+    loadPerformerGLB57(); // патч57: GLB-исполнитель Tripo; процедурный скрывается только при успешной загрузке
     /* --- толпа: три позы тела × головы × волосы, инстансинг, покачивание --- */
     (function crowd() {
       const limbG = (r1, r2, len) => { const g = new THREE.CylinderGeometry(r1, r2, len, 8); g.translate(0, -len / 2, 0); return g; };
@@ -3430,11 +3431,50 @@
       perfRimLight.intensity = 150 + (flameEnvGlobal || 0) * 340 + kick * 140;
       if (perfRimLight.target && perfRimLight.target.position) perfRimLight.target.position.set(performerGrp.position.x, performerGrp.position.y + 1.25, performerGrp.position.z);
     }
+    if (perfGlbHolder57 && perfGlbOn57) { // патч57: GLB без костей — корпус качается целиком в бит (позиция/роуминг группы прежние)
+      perfGlbHolder57.rotation.z = Math.sin(t * 2.3) * 0.035 + kick * 0.05;
+      perfGlbHolder57.rotation.x = kick * 0.07 + Math.sin(t * 1.7 + 1.0) * 0.02;
+      perfGlbHolder57.position.y = Math.abs(Math.sin(t * 4.6)) * 0.012;
+    }
+  }
+  function loadPerformerGLB57() { // патч57: модель владельца (Tripo, статик-меш без костей) — поверх процедурной фигуры
+    try {
+      if (!performerGrp || !THREE) return;
+      perfGlbHolder57 = new THREE.Group();
+      performerGrp.add(perfGlbHolder57);
+      const loaderUrl57 = new URL('vendor/GLTFLoader.js', scriptUrl).href;
+      import(loaderUrl57).then(mod57 => {
+        try {
+          const loader57 = new mod57.GLTFLoader();
+          loader57.load('/media/performer-3d/figure_tripo_lite.glb', gltf57 => {
+            try {
+              const model57 = gltf57.scene;
+              model57.scale.set(1.8, 1.8, 1.8); // Tripo нормализует модель в высоту ровно 1.0 (Y -0.5..0.5)
+              model57.position.y = 0.9;
+              model57.traverse(o57 => { if (o57.isMesh) { o57.castShadow = true; if (o57.material) o57.material.envMapIntensity = 0.7; } });
+              perfGlbHolder57.add(model57);
+              const mic57 = new THREE.Group(); // микрофон у рта: A-поза статики руку не поднимает — держим у лица
+              const mb57 = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.017, 0.17, 10), new THREE.MeshStandardMaterial({ color: 0x17181c, roughness: 0.35, metalness: 0.65 }));
+              mb57.position.y = -0.07;
+              const mh57 = new THREE.Mesh(new THREE.SphereGeometry(0.034, 12, 10), new THREE.MeshStandardMaterial({ color: 0x242428, roughness: 0.9 }));
+              mh57.position.y = 0.045;
+              mic57.add(mb57); mic57.add(mh57);
+              mic57.position.set(-0.10, 1.60, 0.17);
+              mic57.rotation.x = 0.55;
+              perfGlbHolder57.add(mic57);
+              performerGrp.children.forEach(c57 => { if (c57 !== perfGlbHolder57) c57.visible = false; }); // процедурный — только фолбэк при ошибке загрузки
+              perfGlbOn57 = true;
+            } catch (e) { /* остаётся процедурный исполнитель */ }
+          }, undefined, () => { /* GLB не загрузился (сеть/WebView) — процедурный без изменений */ });
+        } catch (e) { /* ignore */ }
+      }).catch(() => { /* GLTFLoader недоступен — процедурный */ });
+    } catch (e) { /* ignore */ }
   }
   /* стадийный трек «Прогон»: при приближении к сцене нарастает, остальная музыка затухает */
   let stageAudio = null, stageProx = 0, stageDuckBase = null, stageGestured = false;
   let stageGainNode = null; // патч52: громкость сцены через WebAudio (iOS игнорирует element.volume)
   let stageDirectOnly55 = false, stageUnlocked55 = false, stageErrRetried55 = false; // патч55: WebView (IG/Telegram) — прямой звук без захвата
+  let stageGalDuck = 0; // патч56: 0..1 — насколько сцена придавлена играющей песней с картины
   try { const ua55 = navigator.userAgent || ''; if (/Instagram|FBAN|FBAV|FB_IAB|Telegram|MicroMessenger|; wv\)|WebView/i.test(ua55) || !(window.AudioContext || window.webkitAudioContext)) stageDirectOnly55 = true; } catch (e) {}
   const stagePlaylist = ["Посол-Прогон.mp3", "ПосоЛосоП - Авторитет.mp3", "AMWA - Гены.mp3", "AMWAPOSOL - FULL.mp3", "AMWAPOSOL - Можно.mp3", "AMWAREMIX Плавно.mp3", "AMWAREMIX ПЛАВНО2.mp3", "ПосоЛосоП - Amwa.mp3", "ПосоЛосоП - Intro.mp3", "ПосоЛосоП - Альянс.mp3", "ПосоЛосоП - Аминь.mp3", "ПосоЛосоП - Ауф.mp3", "ПосоЛосоП - Блаж.mp3", "Посолосоп - Валюм.m4a", "ПосоЛосоП - Вещай.mp3", "ПосоЛосоП - Вчерашний.mp3", "ПосоЛосоП - Доброе утро.mp3", "ПосоЛосоП - Итак.mp3", "ПосоЛосоП - Картина мира.mp3", "ПосоЛосоП - Колесо.mp3", "ПосоЛосоП - Магдалена.mp3", "Посолосоп - Момент.m4a", "ПосоЛосоП - На встречу.mp3", "Посолосоп - На Плаву.m4a", "ПосоЛосоП - Не будет.mp3", "Посолосоп - Не Знаю.mp3", "Посолосоп - Один.mp3", "ПосоЛосоП - Оущет.mp3", "ПосоЛосоП - Помни.mp3", "ПосоЛосоП - Понятие.mp3", "ПосоЛосоП - Посол.mp3", "Посолосоп - Правда.m4a", "ПосоЛосоП - Приветствие.mp3", "ПосоЛосоП - Проектор.mp3", "Посолосоп - Свой Мир.mp3", "ПосоЛосоП - Связь.mp3", "Посолосоп - Сильнейший.mp3", "Посолосоп - Солнц.mp3", "ПосоЛосоП - Я не злой.mp3", "ПосоЛосоП - Я.mp3", "Посолосоп - Ясность.m4a", "ПосоЛосоП-Сигма 2.mp3", "ПосоЛосоП-Сигма.mp3"];
   let stageIdx = 0;
@@ -3501,7 +3541,10 @@
       updateStageAudio._l = t;
       stageProx += (target - stageProx) * Math.min(1, dtS * 2.2 + 0.001);
       if (stageProx < 0.002) stageProx = 0;
-      const stageVol54 = Math.pow(stageProx, 0.9) * 0.95; // патч54: громче у выхода (была pow1.15*0.92)
+      let galPlaying56 = false; // патч56: играет ли песня с картины (пещера — GalPlayer, город — RR.Player)
+      try { galPlaying56 = !!(((window.GalPlayer && GalPlayer.status === 'playing' && GalPlayer.audio && !GalPlayer.audio.paused)) || (window.RR && RR.Player && RR.Player.audio && !RR.Player.audio.paused)); } catch (e) {}
+      stageGalDuck += ((galPlaying56 ? 1 : 0) - stageGalDuck) * Math.min(1, dtS * 3.0 + 0.001); // патч56: плавное затухание/возврат ~0.3 с
+      const stageVol54 = Math.pow(stageProx, 0.9) * 0.95 * (1 - stageGalDuck * 0.88); // патч54+56: дистанция × дак картиной
       const graphLive54 = beatStageHooked && stageGainNode && beatCtx && beatCtx.state === 'running' && !stageDirectOnly55; // патч54+55: фейд через gain — только живой граф и не WebView
       if (graphLive54) { try { stageGainNode.gain.setTargetAtTime(stageVol54, beatCtx.currentTime, 0.09); stageAudio.volume = 1; } catch (e) {} }
       else stageAudio.volume = stageVol54; // патч54: граф не захвачен/контекст спит — элемент играет напрямую и слышен
@@ -3512,7 +3555,7 @@
       if (window.RR && RR.Player && RR.Player.audio && RR.Player.audio !== (window.GalPlayer && GalPlayer.audio)) duckTargets.push(RR.Player.audio);
       if (stageProx > 0.01) {
         if (!stageDuckBase) { stageDuckBase = new Map(); duckTargets.forEach(a => stageDuckBase.set(a, a.volume)); }
-        duckTargets.forEach(a => { const b = stageDuckBase.has(a) ? stageDuckBase.get(a) : 1; a.volume = b * (1 - stageProx * 0.88); });
+        duckTargets.forEach(a => { const b = stageDuckBase.has(a) ? stageDuckBase.get(a) : 1; a.volume = b * (1 - stageProx * 0.88 * (1 - stageGalDuck)); }); // патч56: играет картина — сцена уступает, её не даким
       } else if (stageDuckBase) {
         stageDuckBase.forEach((v, a) => { try { a.volume = v; } catch (e) {} });
         stageDuckBase = null;
@@ -4520,8 +4563,8 @@ function updateBeatAudio(dt) {
       const stageOn = stageAudio && !stageAudio.paused && beatStageHooked && beatCtx && beatCtx.state === 'running' && stageGainNode && stageGainNode.gain.value > 0.01; // патч54: аудит бита — только живой граф
       const galOn = window.GalPlayer && GalPlayer.status === 'playing' && GalPlayer._analyser && GalPlayer._freq;
       let data = null, sr = 44100;
-      if (stageOn && beatAnalyser && beatFreqData) { beatAnalyser.getByteFrequencyData(beatFreqData); data = beatFreqData; sr = beatCtx.sampleRate; beatSrcName = 'stage'; }
-      else if (galOn) { GalPlayer._analyser.getByteFrequencyData(GalPlayer._freq); data = GalPlayer._freq; sr = (GalPlayer._actx && GalPlayer._actx.sampleRate) || 44100; beatSrcName = 'gal'; }
+      if (galOn) { GalPlayer._analyser.getByteFrequencyData(GalPlayer._freq); data = GalPlayer._freq; sr = (GalPlayer._actx && GalPlayer._actx.sampleRate) || 44100; beatSrcName = 'gal'; } // патч56: играет картина — бит от неё в приоритете
+      else if (stageOn && beatAnalyser && beatFreqData) { beatAnalyser.getByteFrequencyData(beatFreqData); data = beatFreqData; sr = beatCtx.sampleRate; beatSrcName = 'stage'; }
       let haveSignal = false;
       if (data) {
         const rawKick = Math.max(data[0], data[1], data[2]) / 255; // патч41: максимум бин (фундамент кика в одном бине), не среднее с пустым DC
@@ -5496,7 +5539,7 @@ function updateClubLights(t) { // патч47: клубный свет в бит 
         grain: postMat ? postMat.uniforms.uGrain.value : -1, bloom: postMat && postMat.uniforms.uBloom ? postMat.uniforms.uBloom.value : -1,
         reveal: postMat ? postMat.uniforms.uReveal.value : -1,
         loadedTex: exhibits.filter(e => e.loaded).length,
-        dither: distTotal, distMax: +distMaxInfl.toFixed(3), distOn: !!distObj, cityOn: !!cityGroup, pile: pileTotal, crowd: crowdTotal, souls: (soulPoints && soulPoints.geometry && soulPoints.geometry.attributes && soulPoints.geometry.attributes.position) ? soulPoints.geometry.attributes.position.count : 0, flames: (flamePoints && flamePoints.geometry && flamePoints.geometry.attributes && flamePoints.geometry.attributes.position) ? flamePoints.geometry.attributes.position.count : 0, beatBass: +beatBass.toFixed(3), beatSnare: +beatSnare.toFixed(3), beatCount: beatCounter, beatMid: +beatMid.toFixed(3), beatSrc: beatSrcName, stageState: (stageAudio ? (stageAudio.paused ? 'paused' : 'play') : 'none') + '/' + (stageDirectOnly55 ? 'direct' : 'graph') + '/' + (stageUnlocked55 ? 'unl' : 'lock') + '/' + Math.round(stageProx * 100), shells: crowdTotal, glowOn: !!glowMesh, shellErr: (typeof window !== 'undefined' && window.__shellErr32) || null, cathedralOn: !!cathedralGroup, performerOn: !!performerGrp, mistOn: !!mistMat, planarOn: !!(waterMat && waterMat.uniforms.uUseRefl && waterMat.uniforms.uUseRefl.value > 0.5), // патч39: debug + beat-поля выше
+        dither: distTotal, distMax: +distMaxInfl.toFixed(3), distOn: !!distObj, cityOn: !!cityGroup, pile: pileTotal, crowd: crowdTotal, souls: (soulPoints && soulPoints.geometry && soulPoints.geometry.attributes && soulPoints.geometry.attributes.position) ? soulPoints.geometry.attributes.position.count : 0, flames: (flamePoints && flamePoints.geometry && flamePoints.geometry.attributes && flamePoints.geometry.attributes.position) ? flamePoints.geometry.attributes.position.count : 0, beatBass: +beatBass.toFixed(3), beatSnare: +beatSnare.toFixed(3), beatCount: beatCounter, beatMid: +beatMid.toFixed(3), beatSrc: beatSrcName, stageState: (stageAudio ? (stageAudio.paused ? 'paused' : 'play') : 'none') + '/' + (stageDirectOnly55 ? 'direct' : 'graph') + '/' + (stageUnlocked55 ? 'unl' : 'lock') + '/' + Math.round(stageProx * 100) + '/duck' + Math.round(stageGalDuck * 100), shells: crowdTotal, glowOn: !!glowMesh, shellErr: (typeof window !== 'undefined' && window.__shellErr32) || null, cathedralOn: !!cathedralGroup, performerOn: !!performerGrp, perfGlb: perfGlbOn57, mistOn: !!mistMat, planarOn: !!(waterMat && waterMat.uniforms.uUseRefl && waterMat.uniforms.uUseRefl.value > 0.5), // патч39: debug + beat-поля выше
         camPos: camera ? [camera.position.x, camera.position.y, camera.position.z] : null,
         ex0: (exhibits[0] && exhibits[0].group) ? [exhibits[0].group.position.x, exhibits[0].group.position.y, exhibits[0].group.position.z] : null,
       };
