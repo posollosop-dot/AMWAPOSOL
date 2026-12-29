@@ -1025,11 +1025,11 @@
     pointsMat = new THREE.ShaderMaterial({
       uniforms: {
         uTime: { value: 0 }, uScale: { value: 800 }, uAudio: { value: 0 }, uOpacity: { value: 0 },
-        uColA: { value: new THREE.Color(0xff6a3d) }, uColB: { value: new THREE.Color(0xffb03a) }, uBass: { value: 0 }, uBeatPhase: { value: 0 }, // патч38
+        uColA: { value: new THREE.Color(0xff6a3d) }, uColB: { value: new THREE.Color(0xffb03a) }, uKick: { value: 0 }, uSnare: { value: 0 }, uBeatPhase: { value: 0 }, // патч40
       },
       vertexShader: `
         attribute float aSeed; attribute float aSize; attribute float aZone; attribute float aKind;
-        uniform float uTime, uScale, uAudio, uBass, uBeatPhase;
+        uniform float uTime, uScale, uAudio, uKick, uSnare, uBeatPhase;
         varying float vZone; varying float vFade; varying float vKind; varying float vSeed;
         void main(){
           vZone = aZone; vKind = aKind; vSeed = aSeed;
@@ -1039,7 +1039,7 @@
           p.y += (sin(uTime * 0.23 + aSeed * 2.3) * 0.28 + sin(uTime * 0.9 + aSeed * 3.1) * 0.05 * aKind) * sway;
           p.z += cos(uTime * 0.27 + aSeed * 1.3) * 0.35 * sway;
           float isFloorAmwa = step(1.5, aKind);
-          p.y += isFloorAmwa * uBass * max(0.0, sin(uBeatPhase * 2.0 - position.z * 0.35 - position.x * 0.15)) * 0.07; // патч38: волна баса под буквами
+          p.y += isFloorAmwa * uKick * max(0.0, sin(uBeatPhase * 2.0 - position.z * 0.35 - position.x * 0.15)) * 0.09; // патч40: буквы подпрыгивают на кик волной
           vec4 mv = modelViewMatrix * vec4(p, 1.0);
           float dist = max(0.5, -mv.z);
           gl_PointSize = clamp(aSize * (0.03 + uAudio * 0.02) * uScale / dist, 1.0, 8.0);
@@ -1048,12 +1048,12 @@
         }`,
       fragmentShader: `
         uniform vec3 uColA, uColB;
-        uniform float uOpacity, uTime, uBass;
+        uniform float uOpacity, uTime, uKick, uSnare;
         varying float vZone; varying float vFade; varying float vKind; varying float vSeed;
         void main(){
           vec2 c = gl_PointCoord * 2.0 - 1.0;
           float tw = 0.82 + 0.18 * sin(uTime * (1.5 + vKind) + vSeed * 2.7);
-          float a = smoothstep(1.0, 0.15, length(c)) * (0.30 + min(vKind, 1.0) * 0.38) * (1.0 + uBass * 2.5 * step(1.5, vKind)) * vFade * uOpacity * tw; // патч39: AMWA вспыхивает на кик
+          float a = smoothstep(1.0, 0.15, length(c)) * (0.30 + min(vKind, 1.0) * 0.38) * (1.0 + (uKick * 3.2 + uSnare * 1.8) * step(1.5, vKind)) * vFade * uOpacity * tw; // патч39: AMWA вспыхивает на кик
           gl_FragColor = vec4(mix(uColA, uColB, vZone * 0.6 + (1.0 - vKind) * 0.15), a);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
@@ -2858,13 +2858,13 @@
         sGeo.setAttribute('aSeed', mkA(sSeed, 1));
         soulMat = new THREE.ShaderMaterial({
           uniforms: {
-            uTime: { value: 0 }, uScale: { value: 800 }, uAudio: { value: 0 }, uBass: { value: 0 }, uBeatPhase: { value: 0 }, // патч38
+            uTime: { value: 0 }, uScale: { value: 800 }, uAudio: { value: 0 }, uKick: { value: 0 }, uSnare: { value: 0 }, uBeatPhase: { value: 0 }, // патч40
             uCamPos: { value: new THREE.Vector3() },
           },
           vertexShader: `
             attribute vec3 aOrigin; attribute vec3 aFig; attribute vec4 aWalk;
             attribute float aPart; attribute float aEdge; attribute float aSize; attribute float aSeed;
-            uniform float uTime, uScale, uAudio, uBass, uBeatPhase; uniform vec3 uCamPos; // патч38
+            uniform float uTime, uScale, uAudio, uKick, uSnare, uBeatPhase; uniform vec3 uCamPos; // патч40
             varying float vEdge; varying float vAlpha; varying float vSeed;
             void main(){
               vec3 p = position;
@@ -2876,7 +2876,7 @@
               p.x += sway * hgt; p.z += cos(uTime * sp * 0.83 + ph) * 0.030 * hgt;
               p.z += aWalk.x * sin(uTime * 0.5 * aWalk.z + ph * 2.7) * aWalk.y;
               p.y += aWalk.x * abs(sin(uTime * 2.4 * sp + ph)) * 0.035;
-              p.y += uBass * pow(max(0.0, sin(uBeatPhase + aSeed * 0.4)), 2.0) * 0.12; // патч39: искры подпрыгивают на кик
+              p.y += uKick * 0.10; // патч40: искры резко вверх на кик
               float isSpark = step(3.5, aPart);
               float isUp = step(1.5, aPart) * (1.0 - isSpark);
               float drift = fract(uTime * mix(0.010, 0.030, isUp) * (0.6 + fract(aSeed * 0.37) * 0.8) + aSeed);
@@ -3023,23 +3023,25 @@
           return geo;
         };
         shellMat = new THREE.ShaderMaterial({
-          uniforms: { uTime: { value: 0 }, uCamPos: { value: new THREE.Vector3() }, uAudio: { value: 0 }, uBass: { value: 0 }, uMid: { value: 0 }, uBeatPhase: { value: 0 } }, // патч38: аудиоuniforms
+          uniforms: { uTime: { value: 0 }, uCamPos: { value: new THREE.Vector3() }, uAudio: { value: 0 }, uKick: { value: 0 }, uSnare: { value: 0 }, uBeatCounter: { value: 0 }, uBeatPhase: { value: 0 } }, // патч38: аудиоuniforms
           vertexShader: `
             attribute float aPose; attribute float aPoseI;
-            uniform float uTime, uBass, uMid, uBeatPhase; // патч38: аудиореактивная кинематика
+            uniform float uTime, uKick, uSnare, uBeatCounter, uBeatPhase; // патч40: Transient Kinematics
             varying vec3 vN; varying vec3 vWp; varying float vLy; varying float vPh; varying vec3 vLocal;
             void main(){
               float sel = max(step(aPose, -0.5), 1.0 - step(0.5, abs(aPose - aPoseI)));
               vec3 pos = position * sel;
-              float hN = clamp(position.y / 2.1, 0.0, 1.0);
+              float hN = clamp(position.y / 1.85, 0.0, 1.0); // патч40: нормализованная высота по ТЗ
               float iPh = instanceMatrix[3][0] * 1.71 + instanceMatrix[3][2] * 2.33;
-              float swayPh = uBeatPhase * 0.5 + iPh - hN * 1.6;
-              float swayAmp = 0.030 + uMid * 0.035;
-              pos.x += sin(swayPh) * swayAmp * pow(hN, 1.5) * sel; // патч38: раскачка от мида с запаздыванием по высоте
-              pos.z += cos(swayPh * 0.83 + iPh * 0.31) * swayAmp * 0.7 * pow(hN, 1.5) * sel;
-              pos.y += uBass * 0.25 * smoothstep(0.1, 0.4, hN) * sel; // патч39: упругий прыжок/присед в такт кику, ноги на месте
-              pos.z += uBass * 0.18 * hN * hN * sel; // патч39: groove — наклон корпуса вперёд на удар
-              pos.x += uBass * 0.10 * hN * hN * sel; // патч39: groove — кач вбок
+              float iz = instanceMatrix[3][2];
+              float kickWave = uKick * (0.7 + 0.3 * sin(uBeatPhase * 2.0 - (167.0 - iz) * 0.45)); // патч40: волна от сцены вглубь толпы (waveDelay по Z)
+              float bendMask = smoothstep(0.15, 0.45, hN);
+              pos.y -= kickWave * 0.28 * bendMask * sel; // патч40: жёсткий присед на удар кика
+              pos.z += kickWave * 0.24 * pow(hN, 1.6) * sel; // патч40: корпус и плакат резко вперёд
+              float snDir = mod(uBeatCounter + floor(iPh * 7.0), 2.0) * 2.0 - 1.0;
+              pos.x += uSnare * 0.22 * pow(hN, 1.8) * snDir * sel; // патч40: вскидывание рук/плакатов на снейр
+              pos.y += uSnare * 0.16 * smoothstep(0.55, 1.0, hN) * sel;
+              pos.x += sin(uTime * 0.9 + iPh) * 0.006 * hN * sel; // патч40: едва заметное дыхание между ударами
               vec4 wp4 = modelMatrix * instanceMatrix * vec4(pos, 1.0);
               vWp = wp4.xyz;
               vN = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
@@ -3050,14 +3052,14 @@
             }`,
           fragmentShader: `
             varying vec3 vN; varying vec3 vWp; varying float vLy; varying float vPh; varying vec3 vLocal;
-            uniform float uTime; uniform vec3 uCamPos; uniform float uAudio; uniform float uBass; uniform float uBeatPhase;
+            uniform float uTime; uniform vec3 uCamPos; uniform float uAudio; uniform float uKick; uniform float uSnare; uniform float uBeatPhase;
             void main(){
               vec3 V = normalize(uCamPos - vWp);
               float rim = pow(1.0 - max(dot(normalize(vN), V), 0.0), 1.8); // патч37: расширенная кривая Френеля
               float outline = smoothstep(0.06, 0.70, rim); // патч37: широкое мягкое свечение (bloom bleed) сглаживает стыки меша // патч34: тонкая чёткая кромка по ТЗ
               float pulse = 0.9 + 0.1 * sin(uTime * 1.7 + vPh);
               vec3 innerCol = vec3(0.008, 0.0012, 0.0028); // патч34: глубокий чёрно-рубиновый #120608, почти поглощает свет
-              vec3 edgeCol = vec3(2.20, 0.75, 0.22) * pulse * (1.0 + uBass * 2.5); // патч39: световой удар по контуру на пик кика
+              vec3 edgeCol = vec3(2.20, 0.75, 0.22) * pulse * (1.0 + uKick * 3.2 + uSnare * 1.8); // патч40: стробо-вспышка на кик/снейр
               float camd = length(uCamPos - vWp);
               edgeCol *= 1.0 - smoothstep(90.0, 180.0, camd) * 0.45;
               vec3 col = mix(innerCol, edgeCol, outline);
@@ -3069,7 +3071,7 @@
               float mouthBand = 1.0 - smoothstep(0.0, fwidth(mouthD) * 1.2 + 0.005, abs(mouthD - 0.024)); // патч37: SDF открытого рта
               float mouthFill = smoothstep(0.027, 0.010, mouthD) * 0.45;
               float faceGlow = clamp(eyeBand + mouthBand + mouthFill, 0.0, 1.0) * headM;
-              vec3 faceCol = vec3(1.55, 0.90, 0.32) * (0.75 + 0.55 * uAudio) * (0.9 + 0.1 * sin(uBeatPhase * 0.5 + vPh)) * (1.0 + uBass * 2.5); // патч39: лица вспыхивают на кик
+              vec3 faceCol = vec3(1.55, 0.90, 0.32) * (0.75 + 0.55 * uAudio) * (0.9 + 0.1 * sin(uBeatPhase * 0.5 + vPh)) * (1.0 + uKick * 3.2 + uSnare * 1.8); // патч40: лица вспыхивают на кик/снейр
               col += faceCol * faceGlow * 1.6;
               gl_FragColor = vec4(col * (0.55 + 0.45 * outline), 1.0); // патч34: alpha=1, ноги цельные — вертикальных полос больше нет
               #include <tonemapping_fragment>
@@ -3256,7 +3258,7 @@ function updateCrowd() {
     if (soulMat && soulMat.uniforms) {
       soulMat.uniforms.uTime.value = t;
       soulMat.uniforms.uAudio.value = audioLevelSm;
-      if (soulMat.uniforms.uBass) { soulMat.uniforms.uBass.value = beatBass; soulMat.uniforms.uBeatPhase.value = beatPhase; } // патч38
+      if (soulMat.uniforms.uKick) { soulMat.uniforms.uKick.value = beatBass; soulMat.uniforms.uSnare.value = beatSnare; soulMat.uniforms.uBeatPhase.value = beatPhase; } // патч40
       if (camera && camera.position && soulMat.uniforms.uCamPos.value && soulMat.uniforms.uCamPos.value.copy) soulMat.uniforms.uCamPos.value.copy(camera.position);
       if (renderer && camera && THREE.MathUtils) {
         const dbhS = renderer.domElement.height || window.innerHeight;
@@ -3267,7 +3269,7 @@ function updateCrowd() {
     if (shellMat && shellMat.uniforms) {
       shellMat.uniforms.uTime.value = t;
       if (shellMat.uniforms.uAudio) shellMat.uniforms.uAudio.value = audioLevelSm; // патч36: лица светятся в такт
-      if (shellMat.uniforms.uBass) { shellMat.uniforms.uBass.value = beatBass; shellMat.uniforms.uMid.value = beatMid; shellMat.uniforms.uBeatPhase.value = beatPhase; } // патч38
+      if (shellMat.uniforms.uKick) { shellMat.uniforms.uKick.value = beatBass; shellMat.uniforms.uSnare.value = beatSnare; shellMat.uniforms.uBeatCounter.value = beatCounter; shellMat.uniforms.uBeatPhase.value = beatPhase; } // патч40
       if (camera && camera.position && shellMat.uniforms.uCamPos.value && shellMat.uniforms.uCamPos.value.copy) shellMat.uniforms.uCamPos.value.copy(camera.position);
     }
     if (ghostMesh || glowMesh) {
@@ -3309,7 +3311,7 @@ function updateCrowd() {
       crowdPersons.forEach(p => {
         if (p.posterIdx === undefined) return;
         const side = p.posterSide || 1;
-        let pz = p.z, py = (p.baseY || 0) + Math.sin(t * 1.5 * p.sp + p.ph * 3.1) * 0.004 * p.sY + 2.30 * p.sY + beatBass * 0.22 * p.sY; // патч39: плакат прыгает с рукой в такт кику
+        let pz = p.z, py = (p.baseY || 0) + Math.sin(t * 1.5 * p.sp + p.ph * 3.1) * 0.004 * p.sY + 2.30 * p.sY - beatBass * 0.20 * p.sY + beatSnare * 0.14 * p.sY; // патч40: плакат приседает с киком и взлетает на снейр
         if (p.walk) {
           pz += Math.sin(t * 0.5 * Math.abs(p.walk) + p.ph * 2.7) * ((p.zMax - p.zMin) / 2) * Math.sign(p.walk || 1);
           py += Math.abs(Math.sin(t * 2.4 * p.sp + p.ph)) * 0.035;
@@ -4179,6 +4181,7 @@ function updateCrowd() {
      Сцена: собственный контекст на stageAudio. Галерея: переиспользуется GalPlayer._analyser (второй
      MediaElementSource на тот же элемент браузер запрещает). Пауза: фоновый пульс по ТЗ. */
   let beatCtx = null, beatAnalyser = null, beatFreqData = null, beatGalTuned = false, beatStageHooked = false, beatSrcName = 'fallback'; // патч39
+  let beatSnare = 0, beatCounter = 0, beatPrevGate = 0, beatLastCountT = -9; // патч40: каналы транзиентов
   let beatBass = 0, beatMid = 0, beatPhase = 0;
 function initBeatAnalysis() {
     if (beatAnalyser) return;
@@ -4188,7 +4191,7 @@ function initBeatAnalysis() {
       beatCtx = new AC();
       beatAnalyser = beatCtx.createAnalyser();
       beatAnalyser.fftSize = 256;
-      beatAnalyser.smoothingTimeConstant = 0.45; // патч39: быстрый отклик на транзиенты кика
+      beatAnalyser.smoothingTimeConstant = 0.25; // патч40: минимум размазывания транзиентов
       beatAnalyser.connect(beatCtx.destination);
       beatFreqData = new Uint8Array(beatAnalyser.frequencyBinCount);
       try {
@@ -4208,32 +4211,39 @@ function initBeatAnalysis() {
   }
 function updateBeatAudio(dt) {
     try {
-      if (!beatAnalyser && (cityAudioInit || stageGestured)) initBeatAnalysis(); // патч39: без защёлки — stageAudio может появиться позже
+      if (!beatAnalyser && (cityAudioInit || stageGestured)) initBeatAnalysis();
       if (beatAnalyser && !beatStageHooked && stageAudio) {
         try { const src = beatCtx.createMediaElementAudioSource(stageAudio); src.connect(beatAnalyser); } catch (e) {}
         beatStageHooked = true;
         if (beatCtx.state === 'suspended' && beatCtx.resume) { const pr = beatCtx.resume(); if (pr && pr.catch) pr.catch(() => {}); }
       }
-      if (window.GalPlayer && GalPlayer._analyser && !beatGalTuned) { beatGalTuned = true; try { GalPlayer._analyser.smoothingTimeConstant = 0.45; } catch (e) {} } // патч39
-      if (window.GalPlayer && GalPlayer._actx && GalPlayer._actx.state === 'suspended' && GalPlayer.resumeAudio) GalPlayer.resumeAudio(); // патч39
+      if (window.GalPlayer && GalPlayer._analyser && !beatGalTuned) { beatGalTuned = true; try { GalPlayer._analyser.smoothingTimeConstant = 0.25; } catch (e) {} } // патч40
+      if (window.GalPlayer && GalPlayer._actx && GalPlayer._actx.state === 'suspended' && GalPlayer.resumeAudio) GalPlayer.resumeAudio();
       const stageOn = stageAudio && !stageAudio.paused && stageAudio.volume > 0.01;
       const galOn = window.GalPlayer && GalPlayer.status === 'playing' && GalPlayer._analyser && GalPlayer._freq;
       let data = null, sr = 44100;
       if (stageOn && beatAnalyser && beatFreqData) { beatAnalyser.getByteFrequencyData(beatFreqData); data = beatFreqData; sr = beatCtx.sampleRate; beatSrcName = 'stage'; }
       else if (galOn) { GalPlayer._analyser.getByteFrequencyData(GalPlayer._freq); data = GalPlayer._freq; sr = (GalPlayer._actx && GalPlayer._actx.sampleRate) || 44100; beatSrcName = 'gal'; }
       if (data) {
-        const raw = (data[0] + data[1] + data[2]) / 765;
-        const punch = Math.pow(Math.max(0, (raw - 0.35) / 0.65), 2.0); // патч39: жёсткий детектор кика (bins 0..2)
-        beatBass = punch > beatBass ? punch : beatBass * 0.86; // мгновенный скачок вверх, упругий спад
+        const rawKick = (data[0] + data[1] + data[2]) / 765;
+        const gateKick = Math.pow(Math.min(1, Math.max(0, (rawKick - 0.42) / 0.58)), 2.5); // патч40: noise gate + power curve
+        beatBass = gateKick > beatBass ? gateKick : beatBass * 0.82;
+        let sSum = 0; const sN = Math.min(28, data.length - 18);
+        for (let bi = 18; bi < 18 + sN; bi++) sSum += data[bi];
+        const rawSnare = sN > 0 ? (sSum / sN) / 255 : 0;
+        const gateSnare = Math.pow(Math.min(1, Math.max(0, (rawSnare - 0.35) / 0.65)), 2.0);
+        beatSnare = Math.max(gateSnare, beatSnare * 0.80);
+        if (gateKick > 0.6 && beatPrevGate <= 0.6 && elapsed - beatLastCountT > 0.18) { beatCounter += 1; beatLastCountT = elapsed; } // патч40: дискретный счётчик ударов
+        beatPrevGate = gateKick;
         beatMid += (Math.min(1, beatAvg(data, sr, 250, 2000) * 1.15) - beatMid) * 0.3;
       } else {
         beatSrcName = 'fallback';
-        const fb = 0.15 * (0.5 + 0.5 * Math.sin(elapsed * 2.0)); // патч39: фоновый пульс при STOP
-        beatBass += (fb - beatBass) * 0.05;
-        beatMid += (fb * 0.6 - beatMid) * 0.05;
+        const fb = 0.15 * (0.5 + 0.5 * Math.sin(elapsed * 2.0));
+        beatBass += (fb * 2.2 - beatBass) * 0.08;
+        beatSnare += (fb * 0.9 - beatSnare) * 0.08;
       }
       beatPhase += dt * (1.8 + beatBass * 3.5);
-      if (window.__beatDebug && (updateBeatAudio._n = (updateBeatAudio._n || 0) + 1) % 30 === 0) { try { console.log('[beat]', beatSrcName, 'uBass=', beatBass.toFixed(3), 'uMid=', beatMid.toFixed(3)); } catch (e) {} } // патч39: диагностика по ТЗ (в консоли: __beatDebug = true)
+      if (window.__beatDebug && (updateBeatAudio._n = (updateBeatAudio._n || 0) + 1) % 30 === 0) { try { console.log('[beat]', beatSrcName, 'kick=', beatBass.toFixed(3), 'snare=', beatSnare.toFixed(3), 'count=', beatCounter); } catch (e) {} } // патч40
     } catch (e) { /* аудиореактивность не критична */ }
   }
   function buildEnvironment() {
@@ -4786,7 +4796,7 @@ function updateBeatAudio(dt) {
       m.uniforms.uFogNear.value = scene.fog.near;
       m.uniforms.uFogFar.value = scene.fog.far;
     });
-    if (pointsMat) { pointsMat.uniforms.uTime.value = elapsed; pointsMat.uniforms.uAudio.value = audioLevelSm; pointsMat.uniforms.uOpacity.value = 0.55 * rv; if (pointsMat.uniforms.uBass) { pointsMat.uniforms.uBass.value = beatBass; pointsMat.uniforms.uBeatPhase.value = beatPhase; } } // патч38
+    if (pointsMat) { pointsMat.uniforms.uTime.value = elapsed; pointsMat.uniforms.uAudio.value = audioLevelSm; pointsMat.uniforms.uOpacity.value = 0.55 * rv; if (pointsMat.uniforms.uKick) { pointsMat.uniforms.uKick.value = beatBass; pointsMat.uniforms.uSnare.value = beatSnare; pointsMat.uniforms.uBeatPhase.value = beatPhase; } } // патч40
     if (postPass && postMat) {
       postMat.uniforms.uExposure.value = lerp(1.05, 1.18, f) * (1 - cf * 0.13);
       postMat.uniforms.uGrain.value = 0; // белого шума больше нет: зерно отключено полностью
@@ -5135,7 +5145,7 @@ function updateBeatAudio(dt) {
         grain: postMat ? postMat.uniforms.uGrain.value : -1, bloom: postMat && postMat.uniforms.uBloom ? postMat.uniforms.uBloom.value : -1,
         reveal: postMat ? postMat.uniforms.uReveal.value : -1,
         loadedTex: exhibits.filter(e => e.loaded).length,
-        dither: distTotal, distMax: +distMaxInfl.toFixed(3), distOn: !!distObj, cityOn: !!cityGroup, pile: pileTotal, crowd: crowdTotal, souls: (soulPoints && soulPoints.geometry && soulPoints.geometry.attributes && soulPoints.geometry.attributes.position) ? soulPoints.geometry.attributes.position.count : 0, beatBass: +beatBass.toFixed(3), beatMid: +beatMid.toFixed(3), beatSrc: beatSrcName, shells: crowdTotal, glowOn: !!glowMesh, shellErr: (typeof window !== 'undefined' && window.__shellErr32) || null, cathedralOn: !!cathedralGroup, performerOn: !!performerGrp, mistOn: !!mistMat, planarOn: !!(waterMat && waterMat.uniforms.uUseRefl && waterMat.uniforms.uUseRefl.value > 0.5), // патч39: debug + beat-поля выше
+        dither: distTotal, distMax: +distMaxInfl.toFixed(3), distOn: !!distObj, cityOn: !!cityGroup, pile: pileTotal, crowd: crowdTotal, souls: (soulPoints && soulPoints.geometry && soulPoints.geometry.attributes && soulPoints.geometry.attributes.position) ? soulPoints.geometry.attributes.position.count : 0, beatBass: +beatBass.toFixed(3), beatSnare: +beatSnare.toFixed(3), beatCount: beatCounter, beatMid: +beatMid.toFixed(3), beatSrc: beatSrcName, shells: crowdTotal, glowOn: !!glowMesh, shellErr: (typeof window !== 'undefined' && window.__shellErr32) || null, cathedralOn: !!cathedralGroup, performerOn: !!performerGrp, mistOn: !!mistMat, planarOn: !!(waterMat && waterMat.uniforms.uUseRefl && waterMat.uniforms.uUseRefl.value > 0.5), // патч39: debug + beat-поля выше
         camPos: camera ? [camera.position.x, camera.position.y, camera.position.z] : null,
         ex0: (exhibits[0] && exhibits[0].group) ? [exhibits[0].group.position.x, exhibits[0].group.position.y, exhibits[0].group.position.z] : null,
       };
