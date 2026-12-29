@@ -3113,7 +3113,8 @@
           vertexShader: `
             attribute float aPose; attribute float aPoseI;
             uniform float uTime, uKick, uSnare, uBeatCounter, uBeatPhase; // патч40: Transient Kinematics
-            varying vec3 vN; varying vec3 vWp; varying float vLy; varying float vPh; varying vec3 vLocal;
+            uniform vec3 uCamPos; // патч45: взгляд за камерой
+            varying vec3 vN; varying vec3 vWp; varying float vLy; varying float vPh; varying vec3 vLocal; varying vec3 vLook; varying float vLookF; // патч45: голова следит за камерой
             void main(){
               float sel = max(step(aPose, -0.5), 1.0 - step(0.5, abs(aPose - aPoseI)));
               vec3 pos = position * sel;
@@ -3128,6 +3129,29 @@
               pos.x += uSnare * 0.22 * pow(hN, 1.8) * snDir * sel; // патч40: вскидывание рук/плакатов на снейр
               pos.y += uSnare * 0.16 * smoothstep(0.55, 1.0, hN) * sel;
               pos.x += sin(uTime * 0.9 + iPh) * 0.015 * hN * sel; // патч41: живое дыхание между ударами заметнее
+              { // патч45: голова поворачивается за идущим игроком; тело и руки продолжают Transient Kinematics
+                vec3 iPosW = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
+                vec3 toCamW = uCamPos - iPosW;
+                float camDist = length(toCamW);
+                float lookFade = (1.0 - smoothstep(17.0, 28.0, camDist)) * sel;
+                vec3 fwdW = normalize(vec3(instanceMatrix[2][0], 0.0, instanceMatrix[2][2]));
+                float dYaw = mod(atan(toCamW.x, toCamW.z) - atan(fwdW.x, fwdW.z) + 3.14159, 6.28318) - 3.14159;
+                float yawAng = clamp(dYaw, -0.55, 0.55) * lookFade;
+                float dhCam = max(length(toCamW.xz), 0.001);
+                float pitchAng = clamp(atan((uCamPos.y - (iPosW.y + 1.66)) / dhCam), -0.35, 0.35) * 0.6 * lookFade;
+                float headW = smoothstep(1.40, 1.60, position.y) * (1.0 - smoothstep(0.20, 0.40, length(position.xz))) * lookFade;
+                vec3 relH = pos - vec3(0.0, 1.42, 0.0);
+                float caY = cos(yawAng * headW); float saY = sin(yawAng * headW);
+                relH = vec3(caY * relH.x + saY * relH.z, relH.y, -saY * relH.x + caY * relH.z);
+                float piA = -pitchAng * headW;
+                float caP = cos(piA); float saP = sin(piA);
+                relH = vec3(relH.x, caP * relH.y - saP * relH.z, saP * relH.y + caP * relH.z);
+                pos = vec3(0.0, 1.42, 0.0) + relH;
+                mat3 iR3 = mat3(instanceMatrix);
+                vec3 lookW = camDist > 0.001 ? toCamW / camDist : vec3(0.0, 0.0, 1.0);
+                vLook = normalize(vec3(dot(iR3[0], lookW), dot(iR3[1], lookW), dot(iR3[2], lookW)) + vec3(0.0001));
+                vLookF = lookFade;
+              }
               vec4 wp4 = modelMatrix * instanceMatrix * vec4(pos, 1.0);
               vWp = wp4.xyz;
               vN = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
@@ -3137,7 +3161,7 @@
               gl_Position = projectionMatrix * viewMatrix * wp4;
             }`,
           fragmentShader: `
-            varying vec3 vN; varying vec3 vWp; varying float vLy; varying float vPh; varying vec3 vLocal;
+            varying vec3 vN; varying vec3 vWp; varying float vLy; varying float vPh; varying vec3 vLocal; varying vec3 vLook; varying float vLookF; // патч45: взгляд за камерой
             uniform float uTime; uniform vec3 uCamPos; uniform float uAudio; uniform float uKick; uniform float uSnare; uniform float uBeatPhase;
             void main(){
               vec3 V = normalize(uCamPos - vWp);
@@ -3162,14 +3186,16 @@
               float dMask = length(vec2(mp.x / 0.118, (mp.y - 1.662) / 0.150));
               float maskAmt = (1.0 - smoothstep(0.94, 1.03, dMask)) * smoothstep(0.0, 0.05, mp.z) * (1.0 - smoothstep(1.80, 1.86, mp.y)) * smoothstep(1.44, 1.54, mp.y);
               vec3 maskPaint = vec3(0.88, 0.87, 0.84) * (0.55 + 0.45 * max(dot(normalize(vN), V), 0.0)) * (0.92 + 0.08 * sin(vPh * 13.0));
-              float dEye = length(vec2((abs(mp.x) - 0.050) / (0.034 * (0.9 + 0.25 * mVar2)), (mp.y - 1.712) / 0.021));
+              float mGx = clamp(vLook.x, -1.0, 1.0) * 0.013 * vLookF; // патч45: глаза следят за камерой
+              float mGy = clamp(vLook.y, -1.0, 1.0) * 0.009 * vLookF;
+              float dEye = length(vec2((abs(mp.x - mGx) - 0.050) / (0.034 * (0.9 + 0.25 * mVar2)), (mp.y - 1.712 - mGy) / 0.021));
               float eyeAmt = 1.0 - smoothstep(0.78, 1.12, dEye);
-              float dEyeIn = length(vec2((abs(mp.x) - 0.029) / 0.016, (mp.y - 1.688) / 0.011));
+              float dEyeIn = length(vec2((abs(mp.x - mGx) - 0.029) / 0.016, (mp.y - 1.688 - mGy) / 0.011));
               float eyeInAmt = 1.0 - smoothstep(0.60, 1.10, dEyeIn);
               float dripLen = 1.638 + 0.022 * mVar;
-              float dripAmt = (1.0 - smoothstep(0.003, 0.010, abs(abs(mp.x) - 0.046))) * (1.0 - smoothstep(1.694, 1.704, mp.y)) * smoothstep(dripLen - 0.012, dripLen + 0.010, mp.y);
-              float browD = abs(length(vec2(abs(mp.x) - 0.050, (mp.y - 1.740) * 1.6)) - 0.030);
-              float browAmt = (1.0 - smoothstep(0.0, 0.007, browD)) * step(1.740, mp.y) * (1.0 - smoothstep(0.078, 0.100, abs(mp.x)));
+              float dripAmt = (1.0 - smoothstep(0.003, 0.010, abs(abs(mp.x - mGx) - 0.046))) * (1.0 - smoothstep(1.694, 1.704, mp.y - mGy)) * smoothstep(dripLen - 0.012, dripLen + 0.010, mp.y);
+              float browD = abs(length(vec2(abs(mp.x - mGx * 0.7) - 0.050, (mp.y - 1.740 - mGy * 0.7) * 1.6)) - 0.030);
+              float browAmt = (1.0 - smoothstep(0.0, 0.007, browD)) * step(1.740 + mGy * 0.7, mp.y) * (1.0 - smoothstep(0.078, 0.100, abs(mp.x)));
               float dNose = length(vec2(mp.x / 0.027, (mp.y - 1.663) / 0.034));
               float noseAmt = 1.0 - smoothstep(0.70, 1.10, dNose);
               float mo = 0.88 + 0.28 * mVar;
