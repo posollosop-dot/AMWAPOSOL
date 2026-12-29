@@ -108,6 +108,7 @@
     ensureAudio() {
       if (!this.audio) {
         this.audio = new Audio();
+        try { this.audio.crossOrigin = 'anonymous'; } catch (e) { /* ignore */ } // патч38: для Web Audio анализа
         this.audio.preload = 'metadata';
         try { this.audio.volume = Math.min(1, Number(localStorage.getItem('gal_vol') ?? 0.85)); } catch (e) { this.audio.volume = 0.85; }
         try { this.connectAnalyser(); } catch (e) { this._analyser = null; }
@@ -1024,11 +1025,11 @@
     pointsMat = new THREE.ShaderMaterial({
       uniforms: {
         uTime: { value: 0 }, uScale: { value: 800 }, uAudio: { value: 0 }, uOpacity: { value: 0 },
-        uColA: { value: new THREE.Color(0xff6a3d) }, uColB: { value: new THREE.Color(0xffb03a) },
+        uColA: { value: new THREE.Color(0xff6a3d) }, uColB: { value: new THREE.Color(0xffb03a) }, uBass: { value: 0 }, uBeatPhase: { value: 0 }, // патч38
       },
       vertexShader: `
         attribute float aSeed; attribute float aSize; attribute float aZone; attribute float aKind;
-        uniform float uTime, uScale, uAudio;
+        uniform float uTime, uScale, uAudio, uBass, uBeatPhase;
         varying float vZone; varying float vFade; varying float vKind; varying float vSeed;
         void main(){
           vZone = aZone; vKind = aKind; vSeed = aSeed;
@@ -1037,6 +1038,8 @@
           p.x += sin(uTime * 0.31 + aSeed * 1.7) * 0.35 * sway;
           p.y += (sin(uTime * 0.23 + aSeed * 2.3) * 0.28 + sin(uTime * 0.9 + aSeed * 3.1) * 0.05 * aKind) * sway;
           p.z += cos(uTime * 0.27 + aSeed * 1.3) * 0.35 * sway;
+          float isFloorAmwa = step(1.5, aKind);
+          p.y += isFloorAmwa * uBass * max(0.0, sin(uBeatPhase * 2.0 - position.z * 0.35 - position.x * 0.15)) * 0.07; // патч38: волна баса под буквами
           vec4 mv = modelViewMatrix * vec4(p, 1.0);
           float dist = max(0.5, -mv.z);
           gl_PointSize = clamp(aSize * (0.03 + uAudio * 0.02) * uScale / dist, 1.0, 8.0);
@@ -1045,12 +1048,12 @@
         }`,
       fragmentShader: `
         uniform vec3 uColA, uColB;
-        uniform float uOpacity, uTime;
+        uniform float uOpacity, uTime, uBass;
         varying float vZone; varying float vFade; varying float vKind; varying float vSeed;
         void main(){
           vec2 c = gl_PointCoord * 2.0 - 1.0;
           float tw = 0.82 + 0.18 * sin(uTime * (1.5 + vKind) + vSeed * 2.7);
-          float a = smoothstep(1.0, 0.15, length(c)) * (0.30 + min(vKind, 1.0) * 0.38) // патч35: половые буквы не ярче вертикальных * vFade * uOpacity * tw;
+          float a = smoothstep(1.0, 0.15, length(c)) * (0.30 + min(vKind, 1.0) * 0.38) * (1.0 + uBass * 0.9 * step(1.5, vKind)) * vFade * uOpacity * tw; // патч38: буквы вспыхивают в такт (+фикс строки патча35)
           gl_FragColor = vec4(mix(uColA, uColB, vZone * 0.6 + (1.0 - vKind) * 0.15), a);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
@@ -2855,13 +2858,13 @@
         sGeo.setAttribute('aSeed', mkA(sSeed, 1));
         soulMat = new THREE.ShaderMaterial({
           uniforms: {
-            uTime: { value: 0 }, uScale: { value: 800 }, uAudio: { value: 0 },
+            uTime: { value: 0 }, uScale: { value: 800 }, uAudio: { value: 0 }, uBass: { value: 0 }, uBeatPhase: { value: 0 }, // патч38
             uCamPos: { value: new THREE.Vector3() },
           },
           vertexShader: `
             attribute vec3 aOrigin; attribute vec3 aFig; attribute vec4 aWalk;
             attribute float aPart; attribute float aEdge; attribute float aSize; attribute float aSeed;
-            uniform float uTime, uScale, uAudio; uniform vec3 uCamPos;
+            uniform float uTime, uScale, uAudio, uBass, uBeatPhase; uniform vec3 uCamPos; // патч38
             varying float vEdge; varying float vAlpha; varying float vSeed;
             void main(){
               vec3 p = position;
@@ -2873,6 +2876,7 @@
               p.x += sway * hgt; p.z += cos(uTime * sp * 0.83 + ph) * 0.030 * hgt;
               p.z += aWalk.x * sin(uTime * 0.5 * aWalk.z + ph * 2.7) * aWalk.y;
               p.y += aWalk.x * abs(sin(uTime * 2.4 * sp + ph)) * 0.035;
+              p.y += uBass * pow(max(0.0, sin(uBeatPhase + aSeed * 0.4)), 2.0) * 0.05; // патч38: искры в бит
               float isSpark = step(3.5, aPart);
               float isUp = step(1.5, aPart) * (1.0 - isSpark);
               float drift = fract(uTime * mix(0.010, 0.030, isUp) * (0.6 + fract(aSeed * 0.37) * 0.8) + aSeed);
@@ -3019,19 +3023,21 @@
           return geo;
         };
         shellMat = new THREE.ShaderMaterial({
-          uniforms: { uTime: { value: 0 }, uCamPos: { value: new THREE.Vector3() }, uAudio: { value: 0 } }, // патч36: uAudio — лица в такт музыке
+          uniforms: { uTime: { value: 0 }, uCamPos: { value: new THREE.Vector3() }, uAudio: { value: 0 }, uBass: { value: 0 }, uMid: { value: 0 }, uBeatPhase: { value: 0 } }, // патч38: аудиоuniforms
           vertexShader: `
             attribute float aPose; attribute float aPoseI;
-            uniform float uTime; // патч35: слоумо-покачивание
+            uniform float uTime, uBass, uMid, uBeatPhase; // патч38: аудиореактивная кинематика
             varying vec3 vN; varying vec3 vWp; varying float vLy; varying float vPh; varying vec3 vLocal;
             void main(){
               float sel = max(step(aPose, -0.5), 1.0 - step(0.5, abs(aPose - aPoseI)));
               vec3 pos = position * sel;
               float hN = clamp(position.y / 2.1, 0.0, 1.0);
               float iPh = instanceMatrix[3][0] * 1.71 + instanceMatrix[3][2] * 2.33;
-              pos.x += sin(uTime * 2.5 + iPh - hN * 1.8) * 0.045 * pow(hN, 1.5) * sel; // патч37: слоумо-покачивание с запаздыванием по высоте
-              pos.z += cos(uTime * 2.08 + iPh * 0.83 - hN * 1.8) * 0.030 * pow(hN, 1.5) * sel;
-              pos.y += abs(sin(uTime * 2.5 + iPh)) * 0.08 * hN * sel; // патч37: ритмичные подпрыгивания (выпрямленная синусоида)
+              float swayPh = uBeatPhase * 0.5 + iPh - hN * 1.6;
+              float swayAmp = 0.030 + uMid * 0.035;
+              pos.x += sin(swayPh) * swayAmp * pow(hN, 1.5) * sel; // патч38: раскачка от мида с запаздыванием по высоте
+              pos.z += cos(swayPh * 0.83 + iPh * 0.31) * swayAmp * 0.7 * pow(hN, 1.5) * sel;
+              pos.y += uBass * pow(max(0.0, sin(uBeatPhase + iPh * 0.4)), 2.0) * 0.09 * smoothstep(0.1, 0.35, hN) * sel; // патч38: пружинный прыжок в такт басу
               vec4 wp4 = modelMatrix * instanceMatrix * vec4(pos, 1.0);
               vWp = wp4.xyz;
               vN = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
@@ -3042,14 +3048,14 @@
             }`,
           fragmentShader: `
             varying vec3 vN; varying vec3 vWp; varying float vLy; varying float vPh; varying vec3 vLocal;
-            uniform float uTime; uniform vec3 uCamPos; uniform float uAudio;
+            uniform float uTime; uniform vec3 uCamPos; uniform float uAudio; uniform float uBass; uniform float uBeatPhase;
             void main(){
               vec3 V = normalize(uCamPos - vWp);
               float rim = pow(1.0 - max(dot(normalize(vN), V), 0.0), 1.8); // патч37: расширенная кривая Френеля
               float outline = smoothstep(0.06, 0.70, rim); // патч37: широкое мягкое свечение (bloom bleed) сглаживает стыки меша // патч34: тонкая чёткая кромка по ТЗ
               float pulse = 0.9 + 0.1 * sin(uTime * 1.7 + vPh);
               vec3 innerCol = vec3(0.008, 0.0012, 0.0028); // патч34: глубокий чёрно-рубиновый #120608, почти поглощает свет
-              vec3 edgeCol = vec3(2.20, 0.75, 0.22) * pulse; // патч37: яркость выше порога Selective Bloom — оптический ореол
+              vec3 edgeCol = vec3(2.20, 0.75, 0.22) * pulse * (1.0 + uBass * 1.3); // патч38: контур вспыхивает на каждый удар кика
               float camd = length(uCamPos - vWp);
               edgeCol *= 1.0 - smoothstep(90.0, 180.0, camd) * 0.45;
               vec3 col = mix(innerCol, edgeCol, outline);
@@ -3061,7 +3067,7 @@
               float mouthBand = 1.0 - smoothstep(0.0, fwidth(mouthD) * 1.2 + 0.005, abs(mouthD - 0.024)); // патч37: SDF открытого рта
               float mouthFill = smoothstep(0.027, 0.010, mouthD) * 0.45;
               float faceGlow = clamp(eyeBand + mouthBand + mouthFill, 0.0, 1.0) * headM;
-              vec3 faceCol = vec3(1.55, 0.90, 0.32) * (0.75 + 0.55 * uAudio) * (0.9 + 0.1 * sin(uTime * 2.2 + vPh));
+              vec3 faceCol = vec3(1.55, 0.90, 0.32) * (0.75 + 0.55 * uAudio) * (0.9 + 0.1 * sin(uBeatPhase * 0.5 + vPh)) * (1.0 + uBass * 1.3); // патч38: лица в такт
               col += faceCol * faceGlow * 1.6;
               gl_FragColor = vec4(col * (0.55 + 0.45 * outline), 1.0); // патч34: alpha=1, ноги цельные — вертикальных полос больше нет
               #include <tonemapping_fragment>
@@ -3200,6 +3206,7 @@
     if (stageAudio) return;
     try {
       stageAudio = new Audio();
+      try { stageAudio.crossOrigin = 'anonymous'; } catch (e) { /* ignore */ } // патч38: для Web Audio анализа
       stageAudio.preload = 'auto'; stageAudio.volume = 0;
       stageSetTrack(0);
       stageAudio.addEventListener('ended', () => {
@@ -3247,6 +3254,7 @@ function updateCrowd() {
     if (soulMat && soulMat.uniforms) {
       soulMat.uniforms.uTime.value = t;
       soulMat.uniforms.uAudio.value = audioLevelSm;
+      if (soulMat.uniforms.uBass) { soulMat.uniforms.uBass.value = beatBass; soulMat.uniforms.uBeatPhase.value = beatPhase; } // патч38
       if (camera && camera.position && soulMat.uniforms.uCamPos.value && soulMat.uniforms.uCamPos.value.copy) soulMat.uniforms.uCamPos.value.copy(camera.position);
       if (renderer && camera && THREE.MathUtils) {
         const dbhS = renderer.domElement.height || window.innerHeight;
@@ -3257,6 +3265,7 @@ function updateCrowd() {
     if (shellMat && shellMat.uniforms) {
       shellMat.uniforms.uTime.value = t;
       if (shellMat.uniforms.uAudio) shellMat.uniforms.uAudio.value = audioLevelSm; // патч36: лица светятся в такт
+      if (shellMat.uniforms.uBass) { shellMat.uniforms.uBass.value = beatBass; shellMat.uniforms.uMid.value = beatMid; shellMat.uniforms.uBeatPhase.value = beatPhase; } // патч38
       if (camera && camera.position && shellMat.uniforms.uCamPos.value && shellMat.uniforms.uCamPos.value.copy) shellMat.uniforms.uCamPos.value.copy(camera.position);
     }
     if (ghostMesh || glowMesh) {
@@ -4164,6 +4173,66 @@ function updateCrowd() {
     } catch (e) { /* ignore */ }
   }
 
+/* патч38: аудиореактивность — AnalyserNode (fftSize 256, smoothing 0.82) -> uBass/uMid/uBeatPhase.
+     Сцена: собственный контекст на stageAudio. Галерея: переиспользуется GalPlayer._analyser (второй
+     MediaElementSource на тот же элемент браузер запрещает). Пауза: фоновый пульс по ТЗ. */
+  let beatCtx = null, beatAnalyser = null, beatFreqData = null, beatInitDone = false, beatGalTuned = false;
+  let beatBass = 0, beatMid = 0, beatPhase = 0;
+  function initBeatAnalysis() {
+    if (beatInitDone) return;
+    beatInitDone = true;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC || !stageAudio) return;
+      beatCtx = new AC();
+      beatAnalyser = beatCtx.createAnalyser();
+      beatAnalyser.fftSize = 256;
+      beatAnalyser.smoothingTimeConstant = 0.82;
+      beatAnalyser.connect(beatCtx.destination);
+      beatFreqData = new Uint8Array(beatAnalyser.frequencyBinCount);
+      try {
+        const src = beatCtx.createMediaElementAudioSource(stageAudio);
+        src.connect(beatAnalyser);
+      } catch (e) { /* уже подключено */ }
+      if (beatCtx.state === 'suspended' && beatCtx.resume) { const pr = beatCtx.resume(); if (pr && pr.catch) pr.catch(() => {}); }
+    } catch (e) { /* фолбэк-пульс */ }
+  }
+  function beatAvg(data, sampleRate, f0, f1) {
+    const binHz = sampleRate / 256;
+    let sm = 0, n = 0;
+    const i0 = Math.max(0, Math.floor(f0 / binHz)), i1 = Math.min(data.length - 1, Math.ceil(f1 / binHz));
+    for (let i = i0; i <= i1; i++) { sm += data[i]; n++; }
+    return n ? (sm / n) / 255 : 0;
+  }
+  function updateBeatAudio(dt) {
+    try {
+      if (!beatInitDone && cityAudioInit) initBeatAnalysis();
+      if (window.GalPlayer && GalPlayer._analyser && !beatGalTuned) { beatGalTuned = true; try { GalPlayer._analyser.smoothingTimeConstant = 0.82; } catch (e) {} }
+      let rawBass = -1, rawMid = -1;
+      const stageOn = stageAudio && !stageAudio.paused && stageAudio.volume > 0.01;
+      const galOn = window.GalPlayer && GalPlayer.status === 'playing' && GalPlayer._analyser && GalPlayer._freq;
+      if (stageOn && beatAnalyser && beatFreqData) {
+        beatAnalyser.getByteFrequencyData(beatFreqData);
+        rawBass = beatAvg(beatFreqData, beatCtx.sampleRate, 20, 120) * 1.35;
+        rawMid = beatAvg(beatFreqData, beatCtx.sampleRate, 250, 2000) * 1.15;
+      } else if (galOn) {
+        GalPlayer._analyser.getByteFrequencyData(GalPlayer._freq);
+        const sr = (GalPlayer._actx && GalPlayer._actx.sampleRate) || 44100;
+        rawBass = beatAvg(GalPlayer._freq, sr, 20, 120) * 1.35;
+        rawMid = beatAvg(GalPlayer._freq, sr, 250, 2000) * 1.15;
+      }
+      if (rawBass >= 0) {
+        beatBass += (Math.min(1, rawBass) - beatBass) * 0.4;
+        beatMid += (Math.min(1, rawMid) - beatMid) * 0.3;
+      } else {
+        const fb = 0.15 * (0.5 + 0.5 * Math.sin(elapsed * 2.0)); // патч38: фоновый пульс при STOP
+        beatBass += (fb - beatBass) * 0.05;
+        beatMid += (fb * 0.6 - beatMid) * 0.05;
+      }
+      beatPhase += dt * (1.8 + beatBass * 3.5);
+    } catch (e) { /* аудиореактивность не критична */ }
+  }
+
   function buildEnvironment() {
     const es = new THREE.Scene();
     const room = new THREE.Mesh(new THREE.BoxGeometry(20, 12, 20),
@@ -4714,7 +4783,7 @@ function updateCrowd() {
       m.uniforms.uFogNear.value = scene.fog.near;
       m.uniforms.uFogFar.value = scene.fog.far;
     });
-    if (pointsMat) { pointsMat.uniforms.uTime.value = elapsed; pointsMat.uniforms.uAudio.value = audioLevelSm; pointsMat.uniforms.uOpacity.value = 0.55 * rv; }
+    if (pointsMat) { pointsMat.uniforms.uTime.value = elapsed; pointsMat.uniforms.uAudio.value = audioLevelSm; pointsMat.uniforms.uOpacity.value = 0.55 * rv; if (pointsMat.uniforms.uBass) { pointsMat.uniforms.uBass.value = beatBass; pointsMat.uniforms.uBeatPhase.value = beatPhase; } } // патч38
     if (postPass && postMat) {
       postMat.uniforms.uExposure.value = lerp(1.05, 1.18, f) * (1 - cf * 0.13);
       postMat.uniforms.uGrain.value = 0; // белого шума больше нет: зерно отключено полностью
@@ -4801,6 +4870,7 @@ function updateCrowd() {
       updateAtmosphere();
       updateDistortion(dt);
       updateCityAudio(dt);
+      updateBeatAudio(dt); // патч38: анализатор битов в каждый кадр
       updateCrowd();
       renderFrame();
     }
