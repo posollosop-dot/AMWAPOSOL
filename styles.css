@@ -349,16 +349,16 @@ body{overflow:hidden}
 #gallery-view{z-index:0}
 .gal-hud{position:absolute;top:0;left:0;right:0;z-index:5;display:flex;align-items:flex-start;gap:18px;padding:20px clamp(16px,3vw,34px);pointer-events:none}
 .gal-hud > *{pointer-events:auto}
-.gal-brand{display:flex;flex-direction:column;gap:5px}
+.gal-brand{display:none!important}
 .gal-logo{font-family:var(--font-black);font-size:clamp(17px,2.4vw,24px);letter-spacing:.34em;color:#f7ecdc;text-shadow:0 2px 18px rgba(0,0,0,.65)}
 .gal-zone{font-size:10.5px;font-weight:900;letter-spacing:.3em;text-transform:uppercase;color:rgba(247,236,220,.82);text-shadow:0 1px 10px rgba(0,0,0,.7)}
 body[data-world="amwaposol"] .gal-logo{color:#3d2f12;text-shadow:0 1px 14px rgba(255,255,255,.6)}
 body[data-world="amwaposol"] .gal-zone{color:rgba(90,70,25,.85);text-shadow:0 1px 10px rgba(255,255,255,.7)}
-.gal-nav{display:flex;gap:22px;margin-left:auto;padding-top:4px}
+.gal-nav{display:none!important}
 .gal-nav button{font-size:12px;font-weight:900;letter-spacing:.22em;text-transform:uppercase;color:#f7ecdc;text-shadow:0 1px 10px rgba(0,0,0,.7);padding:6px 2px;border-bottom:1px solid transparent;transition:.2s}
 .gal-nav button:hover{border-color:currentColor}
 body[data-world="amwaposol"] .gal-nav button{color:#3d2f12;text-shadow:0 1px 10px rgba(255,255,255,.7)}
-.gal-tools{display:flex;gap:8px;align-items:center}
+.gal-tools{display:flex;gap:8px;align-items:center;margin-left:auto}
 .gal-mode{display:flex;border:1px solid rgba(247,236,220,.4);border-radius:999px;padding:3px;background:rgba(8,5,8,.45);backdrop-filter:blur(8px)}
 .gal-mode button{padding:7px 14px;border-radius:999px;font-size:11px;font-weight:900;letter-spacing:.12em;text-transform:uppercase;color:rgba(247,236,220,.75);transition:.2s}
 .gal-mode button.on{background:#f7ecdc;color:#171006}
