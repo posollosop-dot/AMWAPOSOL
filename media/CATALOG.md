@@ -51,3 +51,13 @@
 Оригинальные аудиофайлы напрямую не скачивались: на сайтах нет публичной прямой отдачи в исходном
 качестве без ограничений платформ. Воспроизведение — официальными embed-плеерами
 (SoundCloud Widget / Apple Music Embed). Свои загруженные владельцем файлы играют во встроенном плеере.
+
+## Городские PBR-текстуры (media/city/) — Poly Haven, CC0
+
+- asphalt_* ← набор asphalt_03 (https://polyhaven.com/a/asphalt_03)
+- brick_* ← набор brown_brick_02 (https://polyhaven.com/a/brown_brick_02)
+- plaster_* ← набор damaged_plaster (https://polyhaven.com/a/damaged_plaster)
+- stone_* ← набор granite_tile (https://polyhaven.com/a/granite_tile)
+
+Разрешение 1K JPG: diffuse + normal_gl (OpenGL) + roughness. Лицензия CC0 —
+указание источника не требуется; зафиксировано для прозрачности происхождения.
