@@ -425,7 +425,7 @@
   let distObj = null, distMat = null, distGeo = null, distCenters = [], distVecs = [], distTotal = 0, distMaxInfl = 0;
   let distColDark = null, distColLight = null;
   let skyMat = null, skyDome = null, rainMat = null, fogCityCol = null, cityGroup = null, pileMesh = null, pileTotal = 0;
-  let cityEnvTex = null, caveEnvTex = null, cathedralGroup = null, performerGrp = null, crowdTotal = 0, performerArms = null, performerLegs = null, performerBaseX = 0, performerTorsoM = null;
+  let cityEnvTex = null, caveEnvTex = null, cathedralGroup = null, performerGrp = null, crowdTotal = 0, performerArms = null, performerLegs = null, performerBaseX = 0, performerTorsoM = null, photoCrowdGroups = [];
   let mistMat = null, waterMat = null, waterMesh = null, reflRT = null, reflCam = null, reflTexMat = null;
   let shellMesh = null, pointsObj = null, pointsMat = null;
   const membraneMats = [], shaftMats = [], displayMeshes = [];
@@ -2428,9 +2428,9 @@
         parts.push({ geo: tg, x: wr[0] + df[0] * 0.042 - w[0] * side * 0.018, y: wr[1] + df[1] * 0.042 - w[1] * side * 0.018, z: wr[2] + df[2] * 0.042 });
         return parts;
       };
-      const torsoProfile = [[0.02, 0.80], [0.155, 0.84], [0.185, 0.98], [0.168, 1.12], [0.178, 1.28], [0.188, 1.42], [0.135, 1.52], [0.055, 1.57]]
+      const torsoProfile = [[0.02, 0.80], [0.150, 0.84], [0.182, 0.94], [0.172, 1.04], [0.166, 1.14], [0.176, 1.26], [0.186, 1.38], [0.178, 1.46], [0.135, 1.53], [0.055, 1.57]]
         .map(p => new THREE.Vector2(p[0], p[1]));
-      const torsoGeoC = new THREE.LatheGeometry(torsoProfile, 12);
+      const torsoGeoC = new THREE.LatheGeometry(torsoProfile, 20);
       const baseParts = (armParts) => ([
         { geo: new THREE.SphereGeometry(0.175, 12, 10), x: 0, y: 0.90, sy: 0.78, sz: 0.82, col: [0.32, 0.31, 0.34] },
         { geo: new THREE.CylinderGeometry(0.072, 0.054, 0.84, 8), x: -0.095, y: 0.43, rz: -0.05, col: [0.34, 0.33, 0.36] },
@@ -2510,7 +2510,7 @@
               ry: (side < 0 ? Math.PI / 2 : -Math.PI / 2) + (srand() - 0.5) * 0.55,
               sY: 0.87 + srand() * 0.19, sXZ: 0.86 + srand() * 0.26,
               ph: srand() * 6.28, sp: 0.95 + srand() * 0.8,
-              city: true, walk: 0, zMin: fxz, zMax: fxz, headYaw: 0, baseY: z < 84 ? 0.02 : 0.045, cheer: true, fan: true, row: r2,
+              city: true, walk: 0, zMin: fxz, zMax: fxz, headYaw: 0, baseY: z < 84 ? 0.02 : 0.045, cheer: true, fan: true, row: r2, photo: r2 <= 1, // первые два ряда у дорожки — фото-люди (гибрид)
             });
           }
         });
@@ -2518,7 +2518,7 @@
       // плакаты AMWAPOSOL: поднятая рука (v=2 правая / v=3 левая), у фанатов — почти у всех ликующих
       let posterCount = 0;
       persons.forEach(p => {
-        if ((p.v === 2 || p.v === 3) && (p.fan || srand() < 0.4)) {
+        if (!p.photo && (p.v === 2 || p.v === 3) && (p.fan || srand() < 0.4)) {
           if (p.fan && (p.row || 0) >= 3 && srand() < 0.78) return;
           p.posterSide = p.v === 2 ? 1 : -1; p.posterIdx = posterCount++;
         }
@@ -2538,7 +2538,11 @@
       const hairMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, metalness: 0.0 });
       const handMatC = new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.52, metalness: 0.0, sheen: 0.3, sheenRoughness: 0.6, sheenColor: new THREE.Color(0xff9a6a) });
       const perVariant = [[], [], [], []];
-      persons.forEach(p => perVariant[p.v].push(p));
+      const photoPersons = [];
+      persons.forEach(p => {
+        if (p.leanX === undefined) { p.leanX = (srand() - 0.5) * 0.10; p.leanZ = (srand() - 0.5) * 0.10; }
+        if (p.photo) photoPersons.push(p); else perVariant[p.v].push(p);
+      });
       const dummy = new THREE.Object3D();
       const col = new THREE.Color();
       perVariant.forEach((list, v) => {
@@ -2572,6 +2576,27 @@
         cityGroup.add(bm); cityGroup.add(hm); cityGroup.add(rm); cityGroup.add(em); cityGroup.add(pm);
         crowdMeshes.push({ bm: bm, hm: hm, rm: rm, em: em, pm: pm, list: list });
       });
+      // фото-толпа ближних рядов (гибрид): живые люди билбордами, поворачиваются за камерой
+      photoCrowdGroups = [];
+      if (photoPersons.length) {
+        try {
+          const photoAspect = [0.347, 0.341, 0.297, 0.435, 0.391, 0.59, 0.458, 0.482];
+          photoPersons.forEach((p, i) => { p.pgrp = Math.floor(i / 8); });
+          for (let pi = 0; pi < 8; pi++) {
+            const list = photoPersons.filter(q => q.pgrp === pi);
+            if (!list.length) continue;
+            const texP = new THREE.TextureLoader().load('media/crowd/photo' + (pi + 1) + '.png');
+            try { if (THREE.SRGBColorSpace && texP.colorSpace !== undefined) texP.colorSpace = THREE.SRGBColorSpace; } catch (e) {}
+            const geoP = new THREE.PlaneGeometry(1.72 * photoAspect[pi], 1.72); geoP.translate(0, 0.86, 0);
+            const imP = new THREE.InstancedMesh(geoP, new THREE.MeshStandardMaterial({ map: texP, transparent: true, alphaTest: 0.32, roughness: 0.94, metalness: 0.0, side: THREE.DoubleSide }), list.length);
+            imP.frustumCulled = false;
+            list.forEach((p, i) => { p.pidx = i; dummy.position.set(p.x, p.baseY || 0, p.z); dummy.rotation.set(0, p.ry, 0); dummy.scale.set(p.sXZ, p.sY, p.sXZ); dummy.updateMatrix(); imP.setMatrixAt(i, dummy.matrix); });
+            if (imP.instanceMatrix) imP.instanceMatrix.needsUpdate = true;
+            cityGroup.add(imP);
+            photoCrowdGroups.push({ mesh: imP, list: list });
+          }
+        } catch (e) { /* фото-толпа не должна ломать сцену */ }
+      }
       // плакат AMWAPOSOL на палке (инстансинг, едет за поднятой рукой в updateCrowd)
       if (posterCount > 0) {
         try {
@@ -2710,6 +2735,21 @@
     const amp = 0.55 + audioLevelSm * 1.9;
     const dummy = updateCrowd._d || (updateCrowd._d = new THREE.Object3D());
     const dummyH = updateCrowd._dh || (updateCrowd._dh = new THREE.Object3D());
+    if (photoCrowdGroups && photoCrowdGroups.length && camera && camera.position) {
+      const dPh = updateCrowd._ph || (updateCrowd._ph = new THREE.Object3D());
+      photoCrowdGroups.forEach(grP => {
+        grP.list.forEach(p => {
+          const bobP = Math.abs(Math.sin(t * p.sp * 2.1 + p.ph)) * 0.055 * (p.cheer ? 1.5 : 1);
+          dPh.position.set(p.x, (p.baseY || 0) + bobP, p.z);
+          dPh.rotation.set(0, Math.atan2(camera.position.x - p.x, camera.position.z - p.z), Math.sin(t * p.sp + p.ph) * 0.035);
+          const brP = 1 + Math.sin(t * 1.15 + p.ph * 3.1) * 0.008;
+          dPh.scale.set(p.sXZ, p.sY * brP, p.sXZ);
+          dPh.updateMatrix();
+          grP.mesh.setMatrixAt(p.pidx, dPh.matrix);
+        });
+        if (grP.mesh.instanceMatrix) grP.mesh.instanceMatrix.needsUpdate = true;
+      });
+    }
     crowdMeshes.forEach(gr => {
       gr.list.forEach(p => {
         if (p.city && p.walk) {
@@ -2721,8 +2761,9 @@
         const rxB = Math.sin(t * p.sp * 0.9 + p.ph) * 0.03 * amp;
         const rzB = Math.sin(t * p.sp + p.ph) * 0.045 * amp * (p.cheer ? 1.7 : 1);
         dummy.position.set(p.x, (p.baseY || 0) + bob, p.z);
-        dummy.rotation.set(rxB, p.ry + Math.sin(t * p.sp * 0.47 + p.ph * 1.3) * 0.06 * amp, rzB);
-        dummy.scale.set(p.sXZ, p.sY, p.sXZ);
+        dummy.rotation.set(rxB + (p.leanX || 0), p.ry + Math.sin(t * p.sp * 0.47 + p.ph * 1.3) * 0.06 * amp, rzB + (p.leanZ || 0));
+        const brB = 1 + Math.sin(t * 1.15 + p.ph * 3.1) * 0.010;
+        dummy.scale.set(p.sXZ * (2 - brB) * 1.0, p.sY * brB, p.sXZ * (2 - brB) * 1.0);
         dummy.updateMatrix();
         gr.bm.setMatrixAt(p.idx, dummy.matrix);
         if (gr.pm) gr.pm.setMatrixAt(p.idx, dummy.matrix);
