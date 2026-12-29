@@ -645,9 +645,22 @@
     rgeo.setAttribute('uv', new THREE.Float32BufferAttribute(ruv, 2));
     rgeo.setIndex(ridx);
     rgeo.computeVertexNormals();
-    const runner = new THREE.Mesh(rgeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.25, envMapIntensity: 0.7, side: THREE.DoubleSide }));
+    const runnerMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0.04, envMapIntensity: 0.45, side: THREE.DoubleSide });
+    const runner = new THREE.Mesh(rgeo, runnerMat);
     runner.receiveShadow = true;
     scene.add(runner);
+    // фирменная подпись-принт по всей дорожке: чёрный отпечаток на белом фоне текстуры
+    // умножается на вершинные цвета — красная дорожка в тени, золотая в свете, подпись везде.
+    // Зеркальный повтор по длине: пламя стыкуется без швов, амбиграмма-логотип читается в обе стороны.
+    new THREE.TextureLoader().load('media/posolosop/signature-carpet.jpg', t => {
+      t.colorSpace = THREE.SRGBColorSpace;
+      t.wrapS = THREE.MirroredRepeatWrapping;
+      t.wrapT = THREE.MirroredRepeatWrapping;
+      if (t.repeat && t.repeat.set) t.repeat.set(-1, 1.47); // u развёрнут (читаемость с камеры), квадратная плитка 3.4 м
+      t.anisotropy = 8;
+      runnerMat.map = t;
+      runnerMat.needsUpdate = true;
+    });
   }
 
   function gradientColor(darkHex, lightHex, t) {
