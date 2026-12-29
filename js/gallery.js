@@ -3145,6 +3145,40 @@
         new THREE.MeshBasicMaterial({ color: 0x0a0a0c }));
       cityGroup.add(wire);
     });
+    /* стойки с канатами вдоль красной дорожки — по разметке пользователя (image-270) */
+    (() => {
+      try {
+        const postParts = [];
+        const tops = { '-1': [], '1': [] };
+        for (let z = 85; z <= 157; z += 3.0) {
+          const s = sectionAt(z);
+          [-1, 1].forEach(side => {
+            const px = s.cx + side * 2.05;
+            postParts.push(
+              { geo: new THREE.CylinderGeometry(0.13, 0.15, 0.035, 12), x: px, y: 0.062, z: z },
+              { geo: new THREE.CylinderGeometry(0.024, 0.028, 0.88, 10), x: px, y: 0.52, z: z },
+              { geo: new THREE.SphereGeometry(0.045, 12, 10), x: px, y: 0.985, z: z },
+            );
+            tops[String(side)].push(new THREE.Vector3(px, 0.94, z));
+          });
+        }
+        const postMesh = new THREE.Mesh(mergeParts(postParts), new THREE.MeshStandardMaterial({ color: 0x8a6d2a, roughness: 0.35, metalness: 0.9, envMapIntensity: 1.1 }));
+        postMesh.castShadow = true; postMesh.receiveShadow = true;
+        cityGroup.add(postMesh);
+        const ropeMat = new THREE.MeshStandardMaterial({ color: 0x8f1620, roughness: 0.92, metalness: 0.0 });
+        [-1, 1].forEach(side => {
+          const arr = tops[String(side)];
+          for (let i = 0; i + 1 < arr.length; i++) {
+            const a = arr[i], b = arr[i + 1];
+            const mid = a.clone().add(b).multiplyScalar(0.5); mid.y -= 0.21;
+            const curve = new THREE.CatmullRomCurve3([a, mid, b]);
+            const rope = new THREE.Mesh(new THREE.TubeGeometry(curve, 14, 0.027, 6), ropeMat);
+            rope.castShadow = true;
+            cityGroup.add(rope);
+          }
+        });
+      } catch (e) { /* стойки не должны ломать сцену */ }
+    })();
     buildFinale(maxAniso);
     buildRain(isMob);
     buildMist(isMob);
