@@ -3561,6 +3561,7 @@ objectNormal = normalize(objectNormal);`)
   }
   function loadPerformerGLB57() { // патч57: модель владельца (Tripo, статик-меш без костей) — поверх процедурной фигуры
     try {
+      return; // патч65: GLB-исполнитель ОТКЛЮЧЁН по требованию владельца («верни того, который был без 3D») — работает процедурный артист патча50
       if (!performerGrp || !THREE) return;
       perfGlbHolder57 = new THREE.Group();
       performerGrp.add(perfGlbHolder57);
@@ -3578,11 +3579,11 @@ objectNormal = normalize(objectNormal);`)
               perfBones60 = {}; perfBoneList61 = []; // патч61: кости + restQuat + список; чистка весов и материал от «сыпи»
               model57.traverse(o57 => {
                 if (o57.isBone && o57.name) { o57.userData.restQ60 = o57.quaternion.clone(); perfBones60[o57.name] = o57; perfBoneList61.push(o57); }
-                if (o57.isSkinnedMesh) { try { // патч61 шаг 1: prune мелких весов <0.05 → renormalize → normalizeSkinWeights → calculateInverses
+                if (o57.isSkinnedMesh) { try { // патч61 шаг 1: prune мелких весов <0.05 → renormalize → normalizeSkinWeights → хвосты весов файлом не трогаем (патч64: IBM из GLB)
                   const sw61 = o57.geometry && o57.geometry.attributes && o57.geometry.attributes.skinWeight;
                   if (sw61) { const arr61 = sw61.array; for (let wi61 = 0; wi61 < arr61.length; wi61++) { if (arr61[wi61] < 0.05) arr61[wi61] = 0; } for (let wi61 = 0; wi61 < arr61.length; wi61 += 4) { let sm61 = arr61[wi61] + arr61[wi61 + 1] + arr61[wi61 + 2] + arr61[wi61 + 3]; if (sm61 <= 0) { arr61[wi61] = 1; sm61 = 1; } arr61[wi61] /= sm61; arr61[wi61 + 1] /= sm61; arr61[wi61 + 2] /= sm61; arr61[wi61 + 3] /= sm61; } sw61.needsUpdate = true; }
                   o57.normalizeSkinWeights();
-                  model57.updateMatrixWorld(true); if (o57.skeleton) o57.skeleton.calculateInverses(); // патч63: свежие матрицы перед пересчётом инверсов
+                  // патч64: calculateInverses() НЕ вызываем никогда — замораживает мировой трансформ рута в момент загрузки и рвёт скиннинг при повороте группы; файловые IBM из GLB верны
                 } catch (e) {} }
                 if (o57.isMesh) { o57.castShadow = true; const m57 = o57.material; if (m57) { m57.envMapIntensity = 0.7; m57.flatShading = false; m57.transparent = false; m57.alphaTest = 0; m57.side = THREE.FrontSide; m57.depthWrite = true; if (m57.normalScale) m57.normalScale.set(0.75, 0.75); [m57.map, m57.metalnessMap, m57.roughnessMap, m57.normalMap].forEach(t57 => { if (t57) { t57.wrapS = THREE.ClampToEdgeWrapping; t57.wrapT = THREE.ClampToEdgeWrapping; t57.needsUpdate = true; } }); m57.needsUpdate = true; } }
               });
