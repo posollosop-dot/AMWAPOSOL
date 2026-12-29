@@ -982,6 +982,20 @@
               1.1 + srand() * 1.0, 0, 1);
       }
     });
+    // патч35: AMWA искрами НА ПОЛУ перед каждой стойкой — буквы читаются с ковра, верх букв к стойке
+    CAVE_SLOTS.forEach(slot => {
+      const secF = sectionAt(slot.z);
+      const cxF = secF.cx + slot.side * Math.max(2.45, secF.hw - 2.55);
+      for (let i = 0; i < 300; i++) {
+        const pt = letterPts[(srand() * letterPts.length) | 0];
+        const u = clamp(pt[0] + (srand() - 0.5) * 0.015, 0, 1);
+        const v = clamp(pt[1] + (srand() - 0.5) * 0.02, 0, 1);
+        pushP(cxF - slot.side * (0.10 + v * 0.95) + (srand() - 0.5) * 0.04,
+              0.10 + (srand() - 0.5) * 0.02,
+              slot.z + slot.side * (u - 0.5) * 2.55 + (srand() - 0.5) * 0.04,
+              1.1 + srand() * 1.1, 0, 2);
+      }
+    });
     for (let i = 0; i < 700; i++) {
       const z = 2 + srand() * 76, sec = sectionAt(z), side = srand() < 0.5 ? -1 : 1;
       pushP(sec.cx + side * (1.9 + srand() * Math.max(0.4, sec.hw - 2.4)), 0.25 + srand() * 3.4, z, 0.4 + srand() * 0.8, zoneFactor(z), 0);
@@ -1012,7 +1026,7 @@
         void main(){
           vZone = aZone; vKind = aKind; vSeed = aSeed;
           vec3 p = position;
-          float sway = mix(1.0, 0.06, aKind);
+          float sway = aKind > 0.5 ? 0.06 : 1.0; // патч35: kind=1/2 (вертикальные и половые буквы AMWA) — без покачивания
           p.x += sin(uTime * 0.31 + aSeed * 1.7) * 0.35 * sway;
           p.y += (sin(uTime * 0.23 + aSeed * 2.3) * 0.28 + sin(uTime * 0.9 + aSeed * 3.1) * 0.05 * aKind) * sway;
           p.z += cos(uTime * 0.27 + aSeed * 1.3) * 0.35 * sway;
@@ -1029,7 +1043,7 @@
         void main(){
           vec2 c = gl_PointCoord * 2.0 - 1.0;
           float tw = 0.82 + 0.18 * sin(uTime * (1.5 + vKind) + vSeed * 2.7);
-          float a = smoothstep(1.0, 0.15, length(c)) * (0.30 + vKind * 0.38) * vFade * uOpacity * tw;
+          float a = smoothstep(1.0, 0.15, length(c)) * (0.30 + min(vKind, 1.0) * 0.38) // патч35: половые буквы не ярче вертикальных * vFade * uOpacity * tw;
           gl_FragColor = vec4(mix(uColA, uColB, vZone * 0.6 + (1.0 - vKind) * 0.15), a);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
@@ -1923,7 +1937,8 @@
   }
   let crowdPersons = [], crowdMeshes = [], performerHead = null, crowdAO = null, crowdPoster = null;
   let soulMat = null, soulPoints = null; // патч31: эфирная толпа частиц
-  let shellMat = null, ghostMesh = null, glowMesh = null; // патч32: призрачная Fresnel-оболочка + свет под ногами
+  let shellMat = null, ghostMesh = null, glowMesh = null;
+  let crowdMistTexs = []; // патч35: текстуры красного тумана у ног толпы // патч32: призрачная Fresnel-оболочка + свет под ногами
   function buildFinale(maxAniso) {
     const axisX = sectionAt(160).cx;
     cityEnvTex = buildCityEnvironmentTex();
@@ -2894,7 +2909,53 @@
         soulPoints.renderOrder = 6;
         cityGroup.add(soulPoints);
       }
-// патч32: призрачная оболочка силуэта (Fresnel) + мягкий свет под ногами каждой души
+// патч35: стелющийся красный туман на уровне колен вдоль левой и правой толпы (скрывает контакт ног с асфальтом)
+      try {
+        const mkMistTexH = () => {
+          const cv = makeCanvas(256, 256), g = cv.getContext('2d');
+          let gr = g.createLinearGradient(0, 0, 0, 256);
+          gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(0.5, 'rgba(255,255,255,1)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+          g.fillStyle = gr; g.fillRect(0, 0, 256, 256);
+          g.globalCompositeOperation = 'destination-in';
+          gr = g.createLinearGradient(0, 0, 256, 0);
+          gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(0.5, 'rgba(255,255,255,1)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+          g.fillStyle = gr; g.fillRect(0, 0, 256, 256);
+          const t = canvasTex(cv, false, 4);
+          t.wrapS = THREE.RepeatWrapping; t.wrapT = THREE.RepeatWrapping;
+          if (t.repeat && t.repeat.set) t.repeat.set(2, 12);
+          return t;
+        };
+        const mkMistTexV = () => {
+          const cv = makeCanvas(256, 64), g = cv.getContext('2d');
+          let gr = g.createLinearGradient(0, 0, 0, 64);
+          gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(0.55, 'rgba(255,255,255,0.55)'); gr.addColorStop(1, 'rgba(255,255,255,1)');
+          g.fillStyle = gr; g.fillRect(0, 0, 256, 64);
+          g.globalCompositeOperation = 'destination-in';
+          gr = g.createLinearGradient(0, 0, 256, 0);
+          gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(0.5, 'rgba(255,255,255,1)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+          g.fillStyle = gr; g.fillRect(0, 0, 256, 64);
+          const t = canvasTex(cv, false, 4);
+          t.wrapS = THREE.RepeatWrapping; t.wrapT = THREE.ClampToEdgeWrapping;
+          if (t.repeat && t.repeat.set) t.repeat.set(10, 1);
+          return t;
+        };
+        const mistTexH35 = mkMistTexH(), mistTexV35 = mkMistTexV();
+        const mistMatH35 = new THREE.MeshBasicMaterial({ color: 0x7a1622, map: mistTexH35, transparent: true, opacity: 0.32, depthWrite: false, side: THREE.DoubleSide });
+        const mistMatV35 = new THREE.MeshBasicMaterial({ color: 0x8a1a26, map: mistTexV35, transparent: true, opacity: 0.30, depthWrite: false, side: THREE.DoubleSide });
+        [-1, 1].forEach(sd => {
+          const cxM = axisX + sd * 3.6;
+          const hp = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 96), mistMatH35);
+          hp.rotation.x = -Math.PI / 2;
+          hp.position.set(cxM, 0.30, 114); hp.renderOrder = 3;
+          cityGroup.add(hp);
+          const vp = new THREE.Mesh(new THREE.PlaneGeometry(96, 0.85), mistMatV35);
+          vp.rotation.y = Math.PI / 2;
+          vp.position.set(cxM, 0.42, 114); vp.renderOrder = 3;
+          cityGroup.add(vp);
+        });
+        crowdMistTexs = [mistTexH35, mistTexV35];
+      } catch (e) { /* туман не критичен */ }
+      // патч32: призрачная оболочка силуэта (Fresnel) + мягкий свет под ногами каждой души
       try {
         const fixGeo32 = (g) => { try { const at = g.attributes; if (at && !at.normal && at.position) at.normal = at.position; } catch (e) {} return g; }; // патч33c: у стаба в jsdom у икосаэдра нет normal
         const shellBodyParts = () => [ // общее тело для всех поз (патч33: низкополигон, открытые цилиндры)
@@ -2954,10 +3015,15 @@
           uniforms: { uTime: { value: 0 }, uCamPos: { value: new THREE.Vector3() } },
           vertexShader: `
             attribute float aPose; attribute float aPoseI;
+            uniform float uTime; // патч35: слоумо-покачивание
             varying vec3 vN; varying vec3 vWp; varying float vLy; varying float vPh;
             void main(){
               float sel = max(step(aPose, -0.5), 1.0 - step(0.5, abs(aPose - aPoseI)));
               vec3 pos = position * sel;
+              float hN = clamp(position.y / 2.1, 0.0, 1.0);
+              float iPh = instanceMatrix[3][0] * 1.71 + instanceMatrix[3][2] * 2.33;
+              pos.x += sin(uTime * 1.35 + iPh - hN * 1.25) * 0.022 * hN * hN * sel;
+              pos.z += cos(uTime * 1.12 + iPh * 0.83 - hN * 1.25) * 0.016 * hN * hN * sel;
               vec4 wp4 = modelMatrix * instanceMatrix * vec4(pos, 1.0);
               vWp = wp4.xyz;
               vN = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
@@ -2971,7 +3037,7 @@
             void main(){
               vec3 V = normalize(uCamPos - vWp);
               float rim = 1.0 - max(dot(normalize(vN), V), 0.0);
-              float outline = smoothstep(0.68, 0.92, rim); // патч34: тонкая чёткая кромка по ТЗ
+              float outline = smoothstep(0.25, 0.95, rim); // патч35: шире и мягче — свечение растворяет стыки рук/плеч/шеи // патч34: тонкая чёткая кромка по ТЗ
               float pulse = 0.9 + 0.1 * sin(uTime * 1.7 + vPh);
               vec3 innerCol = vec3(0.008, 0.0012, 0.0028); // патч34: глубокий чёрно-рубиновый #120608, почти поглощает свет
               vec3 edgeCol = vec3(1.65, 0.55, 0.16) * pulse; // патч34: тёплая рубиново-золотистая окантовка под блум
@@ -3168,6 +3234,7 @@ function updateCrowd() {
         soulMat.uniforms.uScale.value = dbhS / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)));
       }
     }
+    if (crowdMistTexs && crowdMistTexs.length) { for (let i = 0; i < crowdMistTexs.length; i++) { const mt = crowdMistTexs[i]; if (mt && mt.offset) mt.offset.x = ((t * 0.008 * (i % 2 ? 1 : -1)) % 1 + 1) % 1; } } // патч35: медленный дрейф тумана
     if (shellMat && shellMat.uniforms) {
       shellMat.uniforms.uTime.value = t;
       if (camera && camera.position && shellMat.uniforms.uCamPos.value && shellMat.uniforms.uCamPos.value.copy) shellMat.uniforms.uCamPos.value.copy(camera.position);
