@@ -4809,11 +4809,13 @@ function updateBeatAudio(dt) {
     if (mode === 'scroll') {
       if (keys['w'] || keys['arrowup']) targetS += (keys['shift'] ? 11 : 6.5) * dt;
       if (keys['s'] || keys['arrowdown']) targetS -= 6.5 * dt;
+      if (keys['a'] || keys['arrowleft']) cam.yaw = clamp(cam.yaw + 1.7 * dt, -2.8, 2.8); // патч51: крест влево/вправо — осмотр в прокрутке
+      if (keys['d'] || keys['arrowright']) cam.yaw = clamp(cam.yaw - 1.7 * dt, -2.8, 2.8);
       targetS = clamp(targetS, 3, curveLen - 6);
       const prev = scrollS;
       scrollS += (targetS - scrollS) * Math.min(1, dt * 3.0);
       speedS = dt > 0 ? (scrollS - prev) / dt : 0;
-      if (!dragging) {
+      if (!dragging && !keys['a'] && !keys['d'] && !keys['arrowleft'] && !keys['arrowright']) { // патч51: не возвращать взгляд, пока держат влево/вправо
         cam.yaw += (0 - cam.yaw) * Math.min(1, dt * 1.4);
         cam.pitch += (0 - cam.pitch) * Math.min(1, dt * 1.4);
       }
@@ -5215,9 +5217,9 @@ function updateClubLights(t) { // патч47: клубный свет в бит 
     if (b1) b1.classList.toggle('on', mode === 'scroll');
     if (b2) b2.classList.toggle('on', mode === 'free');
     const h = document.getElementById('gal-hint');
-    if (h) h.innerHTML = mode === 'scroll'
-      ? '<b>Плывите вперёд</b> — колесо мыши или свайп вверх. Мышь — осмотр. Клик по работе открывает музыку.'
-      : '<b>Свободная прогулка</b> — W A S D или стрелки, мышь — осмотр, колесо — ближе/дальше. Клик по работе открывает музыку.';
+    if (h) { const coarse51 = !!(window.matchMedia && window.matchMedia('(pointer:coarse)').matches); h.innerHTML = mode === 'scroll'
+      ? '<b>Плывите вперёд</b> — колесо мыши или свайп вверх. Мышь — осмотр. Клик по работе открывает музыку.' + (coarse51 ? ' На телефоне движение — крест слева внизу (верх/низ/лево/право), осмотр — свайп.' : '')
+      : '<b>Свободная прогулка</b> — W A S D или стрелки, мышь — осмотр, колесо — ближе/дальше. Клик по работе открывает музыку.' + (coarse51 ? ' На телефоне — крест слева внизу, осмотр — свайп.' : ''); } // патч51
     if (!silent) { h.classList.remove('gone'); hideHintSoon(); }
   }
   function bindInput() {
@@ -5294,6 +5296,19 @@ function updateClubLights(t) { // патч47: клубный свет в бит 
       else if (freePos) { freePos.z = clamp(freePos.z + d * 0.008, Z_MIN, Z_MAX); scrollS = targetS = arcForZ(freePos.z); }
       hideHintSoon();
     }, { passive: false });
+    try { // патч51: сенсорный крест верх/низ/лево/право — те же keys, что WASD
+      const dpadMap = { up: 'w', down: 's', left: 'a', right: 'd' };
+      document.querySelectorAll('#gal-dpad .gal-dpad-btn').forEach(btn => {
+        const kk = dpadMap[btn.dataset.dir]; if (!kk) return;
+        const dn51 = e => { e.preventDefault(); keys[kk] = true; btn.classList.add('on'); cancelIntro(); startCamReturn(); hideHintSoon(); try { btn.setPointerCapture(e.pointerId); } catch (err) {} };
+        const up51 = () => { keys[kk] = false; btn.classList.remove('on'); };
+        btn.addEventListener('pointerdown', dn51);
+        btn.addEventListener('pointerup', up51);
+        btn.addEventListener('pointercancel', up51);
+        btn.addEventListener('lostpointercapture', up51);
+        btn.addEventListener('contextmenu', ev2 => ev2.preventDefault());
+      });
+    } catch (e) { /* мобильный крест не критичен */ }
     window.addEventListener('keydown', e => {
       const tag = (e.target && e.target.tagName) || '';
       const modalOpen = window.RR.Modal && window.RR.Modal.isOpen();

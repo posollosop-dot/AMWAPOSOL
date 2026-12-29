@@ -328,9 +328,12 @@ audio.track-audio{width:100%;margin-top:10px}
 #gal-hint{position:absolute;left:50%;bottom:64px;transform:translateX(-50%);z-index:6;max-width:min(560px,92vw);background:rgba(10,5,7,.82);border:1px solid rgba(245,220,180,.35);border-radius:18px;padding:16px 20px;color:#f7ecdc;backdrop-filter:blur(10px);display:flex;flex-direction:column;gap:7px;font-size:13.5px;line-height:1.55;transition:opacity .6s;text-align:center}
 #gal-hint b{font-family:var(--font-black);letter-spacing:.08em;text-transform:uppercase}
 #gal-hint.gone{opacity:0;pointer-events:none}
-#gal-joy{position:absolute;left:18px;bottom:calc(20px + env(safe-area-inset-bottom));z-index:6;width:118px;height:118px;border-radius:50%;border:1.5px solid rgba(255,240,215,.5);background:rgba(10,6,8,.38);backdrop-filter:blur(6px);touch-action:none;display:none}
-#gal-joy-knob{position:absolute;left:50%;top:50%;width:52px;height:52px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#ffe9c9,#b98a3c);transform:translate(-50%,-50%);box-shadow:0 6px 18px rgba(0,0,0,.5)}
-@media (pointer:coarse){ #gal-joy{display:block} }
+#gal-dpad{position:absolute;left:calc(14px + env(safe-area-inset-left));bottom:calc(18px + env(safe-area-inset-bottom));z-index:6;display:none;grid-template-columns:repeat(3,54px);grid-template-rows:repeat(3,54px);gap:6px;touch-action:none;user-select:none;-webkit-user-select:none}
+.gal-dpad-btn{width:54px;height:54px;border-radius:16px;border:1.5px solid rgba(255,240,215,.55);background:rgba(12,7,9,.55);backdrop-filter:blur(6px);color:#ffe9c9;font-size:20px;line-height:1;display:flex;align-items:center;justify-content:center;touch-action:none;-webkit-tap-highlight-color:transparent;cursor:pointer;padding:0}
+.gal-dpad-btn.on{background:rgba(200,30,40,.78);border-color:rgba(255,180,150,.95);color:#fff}
+.gal-dpad-up{grid-area:1/2}.gal-dpad-left{grid-area:2/1}.gal-dpad-right{grid-area:2/3}.gal-dpad-down{grid-area:3/2}
+@media (pointer:coarse){ #gal-dpad{display:grid} }
+@media (pointer:coarse) and (max-height:500px){ #gal-dpad{grid-template-columns:repeat(3,46px);grid-template-rows:repeat(3,46px);gap:5px} .gal-dpad-btn{width:46px;height:46px;font-size:17px;border-radius:13px} }
 @media (max-width:900px){
   .gal-title span{display:none}
   #gal-hint{bottom:150px}
