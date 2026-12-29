@@ -2791,11 +2791,48 @@
         const handM = new THREE.Mesh(mergeParts(handPartsL), handMat68); // патч68
         handM.position.y = 0.30; handM.castShadow = true; handG.add(handM);
         if (withMic) {
-          const micG = new THREE.Group(); micG.position.set(0, -0.044, 0.026); micG.rotation.x = -1.20; micG.rotation.z = 0.58; handG.add(micG); // патч84: FK по силуэту image-309 — микрофон горизонтально; патч82: add(micG) возвращён из комментария (патч69 съел его — микрофона не было в сцене) + микродоведка FK; капсюль сбоку/снизу от рта
+          const micG = new THREE.Group(); micG.position.set(-0.0713, -0.0430, -0.0240); micG.quaternion.x = -0.54106; micG.quaternion.y = 0.16148; micG.quaternion.z = 0.23602; micG.quaternion.w = 0.79087; handG.add(micG); // патч101: КОМПЕНСАЦИЯ — мировая трансформация микрофона прежняя (капсюль 5.83 см от рта), родитель — та же кисть (parent lock); было патч84: pos(0,-0.044,0.026) rot(-1.20,0,0.58) // патч84: FK по силуэту image-309 — микрофон горизонтально; патч82: add(micG) возвращён из комментария (патч69 съел его — микрофона не было в сцене) + микродоведка FK; капсюль сбоку/снизу от рта
           const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.017, 0.16, 8), new THREE.MeshStandardMaterial({ color: 0x17181a, roughness: 0.45, metalness: 0.3 }));
           handle.position.set(0, -0.07, 0); micG.add(handle);
           const mhead = new THREE.Mesh(new THREE.SphereGeometry(0.033, 12, 10), new THREE.MeshStandardMaterial({ color: 0x232427, roughness: 0.9 }));
           mhead.position.set(0, -0.165, 0); micG.add(mhead);
+          handM.visible = false; // патч101: левую кисть собираем заново вокруг вала (правая рука — прежняя запечённая, без изменений)
+          const qRot101 = (vx, vy, vz, qx, qy, qz, qw) => { const ux = 2 * (qy * vz - qz * vy), uy = 2 * (qz * vx - qx * vz), uz = 2 * (qx * vy - qy * vx); return [vx + qw * ux + (qy * uz - qz * uy), vy + qw * uy + (qz * ux - qx * uz), vz + qw * uz + (qx * uy - qy * ux)]; }; // патч101: поворот вектора кватернионом (ручная арифметика — работает и в стабе, и в реальном three)
+          const qBasis101 = (m00, m01, m02, m10, m11, m12, m20, m21, m22) => { const tr = m00 + m11 + m22; let qx, qy, qz, qw; if (tr > 0) { const sq = Math.sqrt(tr + 1) * 2; qw = sq / 4; qx = (m21 - m12) / sq; qy = (m02 - m20) / sq; qz = (m10 - m01) / sq; } else if (m00 > m11 && m00 > m22) { const sq = Math.sqrt(1 + m00 - m11 - m22) * 2; qw = (m21 - m12) / sq; qx = sq / 4; qy = (m01 + m10) / sq; qz = (m02 + m20) / sq; } else if (m11 > m22) { const sq = Math.sqrt(1 + m11 - m00 - m22) * 2; qw = (m02 - m20) / sq; qx = (m01 + m10) / sq; qy = sq / 4; qz = (m12 + m21) / sq; } else { const sq = Math.sqrt(1 + m22 - m00 - m11) * 2; qw = (m10 - m01) / sq; qx = (m02 + m20) / sq; qy = (m12 + m21) / sq; qz = sq / 4; } const ql = Math.hypot(qx, qy, qz, qw) || 1; return [qx / ql, qy / ql, qz / ql, qw / ql]; }; // патч101: матрица поворота (row-major) -> кватернион [x,y,z,w]
+          const qSet101 = (obj101, q101) => { obj101.quaternion.x = q101[0]; obj101.quaternion.y = q101[1]; obj101.quaternion.z = q101[2]; obj101.quaternion.w = q101[3]; }; // патч101: запись кватерниона компонентами
+          const axA101 = qRot101(0, -1, 0, micG.quaternion.x, micG.quaternion.y, micG.quaternion.z, micG.quaternion.w); const A101 = new THREE.Vector3(axA101[0], axA101[1], axA101[2]); // патч101: ось вала XLR->гриль в пространстве кисти
+          const G101 = micG.position.clone().addScaledVector(A101, 0.0448); // патч101: точка захвата на валу (t_g=0.0448 по FK-аудиту101)
+          const dY101 = -G101.x * A101.x - G101.y * A101.y - G101.z * A101.z; const Y101 = new THREE.Vector3(-G101.x - A101.x * dY101, -G101.y - A101.y * dY101, -G101.z - A101.z * dY101).normalize(); // патч101: направление к запястью, перпендикулярно валу
+          const Z101 = new THREE.Vector3(A101.y * Y101.z - A101.z * Y101.y, A101.z * Y101.x - A101.x * Y101.z, A101.x * Y101.y - A101.y * Y101.x).normalize(); if (Z101.z < 0) { Z101.x *= -1; Z101.y *= -1; Z101.z *= -1; } // патч101: фронт ладони (сторона сгиба пальцев)
+          const gripG101 = new THREE.Group(); gripG101.position.copy(G101); const gq101 = qBasis101(A101.x, Y101.x, Z101.x, A101.y, Y101.y, Z101.y, A101.z, Y101.z, Z101.z); qSet101(gripG101, gq101); handG.add(gripG101); // патч101: grip-фрейм кисти (X=вал к грилю, Y=к запястью, Z=фронт)
+          const palm101 = new THREE.Mesh(sculptGeo(new THREE.SphereGeometry(0.05, 20, 14), v101 => { v101.x *= 0.84; v101.y *= 1.12; v101.z *= 0.36; }), handMat68); palm101.position.set(0, 0.020, -0.018); palm101.castShadow = true; gripG101.add(palm101); // патч101: центр ладони в «кармане» вала — ось в 2.7 см от центра, зазор у фронтальной поверхности нулевой
+          const orgA101 = qRot101(-G101.x, -G101.y, -G101.z, -gq101[0], -gq101[1], -gq101[2], gq101[3]); const org101 = new THREE.Vector3(orgA101[0], orgA101[1], orgA101[2]); // патч101: начало кисти (запястье) в grip-координатах
+          const wristBall101 = new THREE.Mesh(new THREE.SphereGeometry(0.030, 10, 8), handMat68); wristBall101.position.copy(org101); wristBall101.castShadow = true; gripG101.add(wristBall101); // патч101
+          const palmBack101 = new THREE.Vector3(0, 0.072, -0.018);
+          const bd101 = palmBack101.clone().sub(org101).normalize(); const bAx101 = bd101.z, bAz101 = -bd101.x, bAl101 = Math.hypot(bAx101, bAz101); const bTh101 = bAl101 < 1e-6 ? 0 : Math.acos(Math.max(-1, Math.min(1, bd101.y))); const bSn101 = bAl101 < 1e-6 ? 0 : Math.sin(bTh101 / 2) / bAl101; // патч101: кватернион перемычки из направления
+          const bridge101 = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.029, Math.max(0.004, org101.distanceTo(palmBack101)), 8), handMat68); bridge101.position.copy(org101).add(palmBack101).multiplyScalar(0.5); qSet101(bridge101, [bAx101 * bSn101, 0, bAz101 * bSn101, Math.cos(bTh101 / 2)]); gripG101.add(bridge101); // патч101: перемычка запястье->ладонь
+          const seg101 = (parent101, L101, rA101, rB101, ballPos101) => { const g101 = new THREE.CylinderGeometry(rB101, rA101, L101, 8); g101.translate(0, L101 / 2, 0); const m101 = new THREE.Mesh(g101, handMat68); m101.castShadow = true; parent101.add(m101); const s101 = new THREE.Mesh(new THREE.SphereGeometry(rB101, 8, 6), handMat68); if (ballPos101) s101.position.copy(ballPos101); else s101.position.set(0, L101, 0); parent101.add(s101); return m101; }; // патч101: сегмент пальца + шар на суставе
+          const tips101 = [];
+          const PSI0_101 = 1.6057; // патч101: MCP 88° (проксимальное направление от оси ладони)
+          [[0.033, [0.040, 0.032, 0.0295], [0.0090, 0.0080, 0.0068], -0.8482], [0.011, [0.044, 0.036, 0.03304], [0.0096, 0.0086, 0.0073], -1.0467], [-0.011, [0.041, 0.033, 0.03068], [0.0092, 0.0082, 0.0070], -0.8997], [-0.033, [0.034, 0.027, 0.02478], [0.0079, 0.0070, 0.0060], -0.4606]].forEach(fg101 => {
+            const cy101 = Math.cos(PSI0_101), sy101 = Math.sin(PSI0_101);
+            const base101 = new THREE.Group(); base101.position.set(fg101[0], -0.028, -0.008); qSet101(base101, qBasis101(1, 0, 0, 0, cy101, -sy101, 0, sy101, cy101)); gripG101.add(base101); // патч101: база пальца у фронтального края ладони, локальная X = вал (ось сгиба)
+            const kn101 = new THREE.Mesh(new THREE.SphereGeometry(fg101[2][0], 8, 6), handMat68); base101.add(kn101); // патч101: костяшка
+            seg101(base101, fg101[1][0], fg101[2][0], fg101[2][1]);
+            const j2_101 = new THREE.Group(); j2_101.position.set(0, fg101[1][0], 0); j2_101.rotation.x = -PSI0_101; base101.add(j2_101); // патч101: PIP 92° (направление psi1=0 — к запястью вдоль фронта)
+            seg101(j2_101, fg101[1][1], fg101[2][1], fg101[2][2]);
+            const j3_101 = new THREE.Group(); j3_101.position.set(0, fg101[1][1], 0); j3_101.rotation.x = fg101[3]; j2_101.add(j3_101); // патч101: DIP по FK-аудиту101 (кончик у вала без клиппинга, зазор сегмента +0.8 мм)
+            seg101(j3_101, fg101[1][2], fg101[2][2], fg101[2][2] * 0.85);
+            tips101.push(j3_101);
+          });
+          const Bt101 = new THREE.Vector3(0.0305, -0.018, -0.0147); const u0t101 = new THREE.Vector3(0.3405, -0.3737, 0.8628).normalize(); const perpT101 = Math.hypot(u0t101.y, u0t101.z); const betaT101 = Math.atan2(u0t101.x, perpT101); // патч101: большой палец — база у фронтального края со стороны гриля, проксимальное направление через фронт вала
+          const yT101 = new THREE.Vector3(0, u0t101.y, u0t101.z).normalize();
+          const tBase101 = new THREE.Group(); tBase101.position.copy(Bt101); qSet101(tBase101, qBasis101(1, yT101.x, 0, 0, yT101.y, -yT101.z, 0, yT101.z, yT101.y)); gripG101.add(tBase101); // патч101: локальная X = вал (ось сгиба большого)
+          const tEnd1_101 = new THREE.Vector3(u0t101.x * 0.034, perpT101 * 0.034, 0);
+          const tMesh1_101 = seg101(tBase101, 0.034, 0.0105, 0.0090, tEnd1_101); tMesh1_101.rotation.z = -betaT101; // патч101: проксимальный сегмент через фронт вала к суставу
+          const tJ101 = new THREE.Group(); tJ101.position.copy(tEnd1_101); tJ101.rotation.x = -1.1127; tBase101.add(tJ101); // патч101: сгиб большого пальца 63.8° вокруг вала
+          const tMesh2_101 = seg101(tJ101, 0.028, 0.0090, 0.0076, new THREE.Vector3(0.028 * Math.sin(betaT101), 0.028 * Math.cos(betaT101), 0)); tMesh2_101.rotation.z = -betaT101; // патч101: дистальный поверх согнутых пальцев
+          handG.userData.grip101 = { tips: tips101, thumb: tJ101, palm: palm101, mic: micG }; // патч101: ссылки grip-кисти (probe/аудит)
         }
         return { sh: shG, el: elG, hand: handG }; // патч66: иерархия плечо→локоть→кисть
       };
@@ -3978,8 +4015,8 @@
     }
     if (performerArms) { // патч66: левая — капсюль микрофона в 10 см перед ртом (FK-подбор углов); правая — кач ладонью вниз
       performerArms.l.sh.rotation.set(-1.15 + mid * 0.04 * Math.sin(t * 9.0), -0.02, -0.05); // патч84: поза по силуэту image-309 (FK-аудит84) // патч71: анатомич. левое плечо опущено вдоль корпуса (FK зеркально, капсюль у левого угла рта)
-      performerArms.l.el.rotation.set(-2.26 + mid * 0.06 * Math.sin(t * 7.3 + 1.0), -0.84, -0.37); // патч84: предплечье вертикально, локоть внизу // патч82: доводка elY/elZ под утопленное плечо // патч71: локоть прижат, предплечье поднято — микрофон сбоку/снизу от рта (~35°)
-      if (performerArms.l.hand) performerArms.l.hand.rotation.set(-0.06, 0, 0.15); // патч84: кулак у рта, микрофон горизонтально вперёд // патч82: доводка кисти под утопленное плечо // патч71: кисть держит рукоятку у лица, лицо открыто
+      performerArms.l.el.rotation.set(-2.4914 + mid * 0.06 * Math.sin(t * 7.3 + 1.0), -0.7907, -0.2988); // патч101: запястье на grip-точке вала (IK-аудит101, в клампе патча71) // патч84: предплечье вертикально, локоть внизу // патч82: доводка elY/elZ под утопленное плечо // патч71: локоть прижат, предплечье поднято — микрофон сбоку/снизу от рта (~35°)
+      if (performerArms.l.hand) performerArms.l.hand.rotation.set(0.107, 0, -0.0893);
       const wave = wave68; // патч68: общий пик снейра (корпус уже развернуло выше)
       performerArms.r.sh.rotation.set(-0.70 - (ud.k1_69 || 0) * 0.32 - wave * 0.38, 0, -0.16 - wave * 0.80); // патч71: анатомич. правое плечо (сторона −x): отвод наружу — отрицательный z
       performerArms.r.el.rotation.set(-0.96 + (ud.k1_69 || 0) * 0.66 + wave * 0.30 + Math.sin((ud.beatPhase69 || 0) * 6.2831) * 0.05 * (1 - (ud.k1_69 || 0)), 0, -0.06); // патч69+70: локоть ~55° в базе, жим на k1, между ударами — движение по uBeatPhase
