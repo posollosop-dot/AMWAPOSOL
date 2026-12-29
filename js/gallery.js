@@ -428,7 +428,7 @@
   let cityEnvTex = null, caveEnvTex = null, cathedralGroup = null, performerGrp = null, crowdTotal = 0, performerArms = null, performerLegs = null, performerBaseX = 0, performerTorsoM = null, photoCrowdGroups = [];
   let mistMat = null, waterMat = null, waterMesh = null, reflRT = null, reflCam = null, reflTexMat = null;
   let shellMesh = null, pointsObj = null, pointsMat = null;
-  const membraneMats = [], shaftMats = [], displayMeshes = [];
+  const membraneMats = [], shaftMats = [], displayMeshes = [], mediaHitMeshes = [];
   let rt = null, postScene = null, postCam = null, postMat = null, postPass = true, needsRt = true;
   let freePos = null, freeVel = null;
   let transActive = false, transT = 0, transDur = 0.85, transFromPos = null, transFromQuat = null;
@@ -436,9 +436,9 @@
   const DARK_FOG = null; // инициализируются в initThree (нужен THREE.Color)
   let fogDark = null, fogLight = null;
   const PRESETS = {
-    ultra: { dpr: 2, shadows: true, shadowSize: 2048, post: true, samples: 4, particles: 900 },
-    high: { dpr: 1.75, shadows: true, shadowSize: 1024, post: true, samples: 2, particles: 450 },
-    mobile: { dpr: 1.4, shadows: false, shadowSize: 0, post: false, samples: 0, particles: 0 },
+    ultra: { dpr: 2, shadows: true, shadowSize: 2048, post: true, samples: 4, particles: 3600 },
+    high: { dpr: 1.75, shadows: true, shadowSize: 1024, post: true, samples: 2, particles: 2000 },
+    mobile: { dpr: 1.4, shadows: false, shadowSize: 0, post: false, samples: 0, particles: 1000 },
   };
 
   /* --- параметрическое сечение зала: центр, ширина, высота и глубина ниш меняются по маршруту --- */
@@ -607,7 +607,7 @@
         '#include <map_fragment>',
         '#ifdef USE_MAP\n vec4 darkS = texture2D( map, vMapUv );\n vec4 lightS = texture2D( uMapLight, vMapUv );\n vec4 baseS = mix( darkS, lightS, vZone );\n float floorMask = 1.0 - smoothstep(0.05, 0.7, vWorldY);\n gFloorMask = floorMask;\n vec3 cityCol = baseS.rgb * vec3(0.40, 0.46, 0.55);\n cityCol = mix(cityCol, vec3(0.05, 0.055, 0.065) * (0.7 + 0.6 * lightS.g), floorMask * 0.85);\n diffuseColor.rgb *= mix(baseS.rgb, cityCol, vCity);\n#endif').replace(
         '#include <roughnessmap_fragment>',
-        '#include <roughnessmap_fragment>\n roughnessFactor = mix(roughnessFactor, mix(0.55, 0.30, gFloorMask), vCity * gFloorMask);');
+        '#include <roughnessmap_fragment>\n roughnessFactor = mix(roughnessFactor, mix(0.40, 0.28, gFloorMask), max(vCity, (1.0 - vZone) * 0.9) * gFloorMask); // патч24: мокрый базальт пещеры');
       m.userData.shader = sh;
     };
     m.customProgramCacheKey = () => 'surface-zone-city-v2';
@@ -707,7 +707,7 @@
     const carpetTex = canvasTex(carpetCv, true, 8);
     carpetTex.wrapS = carpetTex.wrapT = THREE.RepeatWrapping;
     if (carpetTex.repeat && carpetTex.repeat.set) carpetTex.repeat.set(2, 1); // UV уже идёт по длине (z*0.2): без ×8 тайлинг не даёт полос на крупном плане
-    const runnerMat = new THREE.MeshStandardMaterial({ vertexColors: true, map: carpetTex, bumpMap: carpetTex, bumpScale: 0.15, roughness: 0.94, metalness: 0.0, envMapIntensity: 0.5, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+    const runnerMat = new THREE.MeshStandardMaterial({ vertexColors: true, map: carpetTex, bumpMap: carpetTex, bumpScale: 0.45, roughness: 0.88, metalness: 0.0, envMapIntensity: 0.5, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
     const runner = new THREE.Mesh(rgeo, runnerMat);
     runner.receiveShadow = true;
     scene.add(runner);
@@ -911,12 +911,12 @@
   /* --- столбы света в переходе и светлой зоне --- */
   function buildShafts() {
     const geo = new THREE.CylinderGeometry(0.5, 2.0, 10, 18, 1, true);
-    const spots = [60, 78, 96, 114, 132];
+    const spots = [38, 54, 70, 88, 110, 132];
     spots.forEach((z, i) => {
       const sec = sectionAt(z);
       const mat = new THREE.ShaderMaterial({
         uniforms: {
-          uTime: { value: 0 }, uIntensity: { value: 0.16 + zoneFactor(z) * 0.22 }, uAudio: { value: 0 },
+          uTime: { value: 0 }, uIntensity: { value: 0.30 + zoneFactor(z) * 0.20 }, uAudio: { value: 0 },
           uColor: { value: new THREE.Color(z < 84 ? 0xd98a5a : 0xf0dcb0) },
         },
         vertexShader: `
@@ -935,7 +935,7 @@
           }`,
         transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
       });
-      mat.userData.base = 0.16 + zoneFactor(z) * 0.22;
+      mat.userData.base = 0.30 + zoneFactor(z) * 0.20;
       shaftMats.push(mat);
       const mesh = new THREE.Mesh(geo, mat);
       const side = i % 2 === 0 ? -1 : 1;
@@ -946,53 +946,84 @@
     });
   }
 
-  /* --- частицы: GPU-шейдер с псевдо-curl движением, плотность по профилю качества --- */
+  /* --- частицы: искры AMWA на полу у стоек пещеры + разрежённая объёмная взвесь (патч24) --- */
   function buildParticles() {
-    const N = 900;
-    const pos = new Float32Array(N * 3), seed = new Float32Array(N), size = new Float32Array(N), zoneA = new Float32Array(N);
-    for (let i = 0; i < N; i++) {
-      const z = srand() * 152, sec = sectionAt(z);
-      pos[i * 3] = sec.cx + (srand() * 2 - 1) * (sec.hw - 1);
-      pos[i * 3 + 1] = 0.3 + srand() * 6.2;
-      pos[i * 3 + 2] = z;
-      seed[i] = srand() * 100;
-      size[i] = 0.5 + srand() * 1.1;
-      zoneA[i] = zoneFactor(z);
+    const letterPts = [];
+    try {
+      const lc = makeCanvas(512, 160), lg = lc.getContext('2d');
+      lg.clearRect(0, 0, 512, 160);
+      lg.fillStyle = '#ffffff'; lg.font = '900 118px sans-serif'; lg.textAlign = 'center'; lg.textBaseline = 'middle';
+      lg.fillText('AMWA', 256, 84);
+      const ld = lg.getImageData(0, 0, 512, 160).data;
+      for (let py = 0; py < 160; py += 3) for (let px = 0; px < 512; px += 3) {
+        if (ld[(py * 512 + px) * 4 + 3] > 90) letterPts.push([px / 512, py / 160]);
+      }
+    } catch (e) { /* ignore */ }
+    if (!letterPts.length) { for (let i = 0; i < 400; i++) letterPts.push([srand(), srand()]); }
+    const P = [];
+    const pushP = (x, y, z, size, zone, kind) => P.push({ x, y, z, size, zone, kind, seed: srand() * 100 });
+    CAVE_SLOTS.forEach(slot => {
+      const sec = sectionAt(slot.z);
+      const cxL = sec.cx + slot.side * Math.max(2.55, sec.hw - 3.05);
+      for (let i = 0; i < 150; i++) {
+        const pt = letterPts[(srand() * letterPts.length) | 0];
+        const u = clamp(pt[0] + (srand() - 0.5) * 0.02, 0, 1);
+        const v = clamp(pt[1] + (srand() - 0.5) * 0.03, 0, 1);
+        pushP(cxL + slot.side * (0.5 - v) * 1.35 + (srand() - 0.5) * 0.05,
+              0.07 + srand() * 0.05,
+              slot.z + slot.side * (u - 0.5) * 2.7 + (srand() - 0.5) * 0.05,
+              0.85 + srand() * 0.9, 0, 1);
+      }
+    });
+    for (let i = 0; i < 950; i++) {
+      const z = 2 + srand() * 76, sec = sectionAt(z), side = srand() < 0.5 ? -1 : 1;
+      pushP(sec.cx + side * (1.9 + srand() * Math.max(0.4, sec.hw - 2.4)), 0.25 + srand() * 3.4, z, 0.4 + srand() * 0.8, zoneFactor(z), 0);
     }
+    for (let i = 0; i < 250; i++) {
+      const z = 84 + srand() * 70, sec = sectionAt(z);
+      pushP(sec.cx + (srand() * 2 - 1) * Math.max(1, sec.hw - 2), 0.4 + srand() * 5, z, 0.35 + srand() * 0.6, 1, 0);
+    }
+    for (let i = P.length - 1; i > 0; i--) { const j = (srand() * (i + 1)) | 0, t = P[i]; P[i] = P[j]; P[j] = t; }
+    const N = P.length;
+    const pos = new Float32Array(N * 3), seed = new Float32Array(N), size = new Float32Array(N), zoneA = new Float32Array(N), kindA = new Float32Array(N);
+    P.forEach((p, i) => { pos[i * 3] = p.x; pos[i * 3 + 1] = p.y; pos[i * 3 + 2] = p.z; seed[i] = p.seed; size[i] = p.size; zoneA[i] = p.zone; kindA[i] = p.kind; });
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     geo.setAttribute('aSeed', new THREE.BufferAttribute(seed, 1));
     geo.setAttribute('aSize', new THREE.BufferAttribute(size, 1));
     geo.setAttribute('aZone', new THREE.BufferAttribute(zoneA, 1));
+    geo.setAttribute('aKind', new THREE.BufferAttribute(kindA, 1));
     pointsMat = new THREE.ShaderMaterial({
       uniforms: {
         uTime: { value: 0 }, uScale: { value: 800 }, uAudio: { value: 0 }, uOpacity: { value: 0 },
-        uColA: { value: new THREE.Color(0xff7a4a) }, uColB: { value: new THREE.Color(0xd8b96a) },
+        uColA: { value: new THREE.Color(0xff6a3d) }, uColB: { value: new THREE.Color(0xffb03a) },
       },
       vertexShader: `
-        attribute float aSeed; attribute float aSize; attribute float aZone;
+        attribute float aSeed; attribute float aSize; attribute float aZone; attribute float aKind;
         uniform float uTime, uScale, uAudio;
-        varying float vZone; varying float vFade;
+        varying float vZone; varying float vFade; varying float vKind; varying float vSeed;
         void main(){
-          vZone = aZone;
+          vZone = aZone; vKind = aKind; vSeed = aSeed;
           vec3 p = position;
-          p.x += sin(uTime * 0.31 + aSeed * 1.7) * 0.35;
-          p.y += sin(uTime * 0.23 + aSeed * 2.3) * 0.28;
-          p.z += cos(uTime * 0.27 + aSeed * 1.3) * 0.35;
+          float sway = mix(1.0, 0.06, aKind);
+          p.x += sin(uTime * 0.31 + aSeed * 1.7) * 0.35 * sway;
+          p.y += (sin(uTime * 0.23 + aSeed * 2.3) * 0.28 + sin(uTime * 0.9 + aSeed * 3.1) * 0.05 * aKind) * sway;
+          p.z += cos(uTime * 0.27 + aSeed * 1.3) * 0.35 * sway;
           vec4 mv = modelViewMatrix * vec4(p, 1.0);
           float dist = max(0.5, -mv.z);
-          gl_PointSize = clamp(aSize * (0.03 + uAudio * 0.02) * uScale / dist, 1.0, 5.0);
+          gl_PointSize = clamp(aSize * (0.03 + uAudio * 0.02) * uScale / dist, 1.0, 8.0);
           vFade = smoothstep(70.0, 30.0, dist);
           gl_Position = projectionMatrix * mv;
         }`,
       fragmentShader: `
         uniform vec3 uColA, uColB;
-        uniform float uOpacity;
-        varying float vZone; varying float vFade;
+        uniform float uOpacity, uTime;
+        varying float vZone; varying float vFade; varying float vKind; varying float vSeed;
         void main(){
           vec2 c = gl_PointCoord * 2.0 - 1.0;
-          float a = smoothstep(1.0, 0.15, length(c)) * 0.34 * vFade * uOpacity;
-          gl_FragColor = vec4(mix(uColA, uColB, vZone), a);
+          float tw = 0.82 + 0.18 * sin(uTime * (1.5 + vKind) + vSeed * 2.7);
+          float a = smoothstep(1.0, 0.15, length(c)) * (0.30 + vKind * 0.38) * vFade * uOpacity * tw;
+          gl_FragColor = vec4(mix(uColA, uColB, vZone * 0.6 + (1.0 - vKind) * 0.15), a);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }`,
@@ -1075,6 +1106,24 @@
     };
     const frameProfiles = { dark: { r: 0.05, d: 0.11 }, gold: { r: 0.035, d: 0.1 }, pale: { r: 0.12, d: 0.09 } };
     const stripColors = { posolosop: 0x2e140f, amwaposol: 0x3a2c14, shared: 0x332e26 };
+    // патч24: стойки пещеры — матовый чёрный металл, стальные тросы, красные LED, морозное стекло панели
+    const standMat = new THREE.MeshStandardMaterial({ color: 0x111114, roughness: 0.42, metalness: 0.85, envMapIntensity: 1.0 });
+    const steelCableMat = new THREE.MeshStandardMaterial({ color: 0x8a939e, roughness: 0.32, metalness: 0.95, envMapIntensity: 1.2 });
+    const ledMat = new THREE.MeshBasicMaterial({ color: 0xff2038 });
+    const topLampMat = new THREE.MeshBasicMaterial({ color: 0xffe3b0 });
+    const glassMat = new THREE.MeshPhysicalMaterial({ color: 0xcfe0ea, roughness: 0.16, metalness: 0.0, transparent: true, opacity: 0.38, envMapIntensity: 1.4 });
+    const glassHitMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.0, depthWrite: false });
+    const mediaIconTex = (() => {
+      const ic = makeCanvas(512, 128), ig = ic.getContext('2d');
+      ig.clearRect(0, 0, 512, 128);
+      ig.fillStyle = 'rgba(255,255,255,0.96)';
+      ig.shadowColor = 'rgba(255,255,255,0.9)'; ig.shadowBlur = 14;
+      ig.beginPath(); ig.moveTo(196, 34); ig.lineTo(196, 94); ig.lineTo(252, 64); ig.closePath(); ig.fill();
+      ig.fillRect(284, 38, 44, 52);
+      ig.shadowBlur = 0; ig.fillStyle = 'rgba(255,255,255,0.55)';
+      ig.beginPath(); ig.arc(256, 64, 4, 0, 6.283); ig.fill();
+      const t = new THREE.CanvasTexture(ic); t.colorSpace = THREE.SRGBColorSpace; return t;
+    })();
     exhibits.forEach((ex, idx) => {
       const sec = sectionAt(ex.z);
       const narrow = window.innerWidth < 760;
@@ -1177,7 +1226,7 @@
       if (floating) {
         const rodLen = Math.max(0.6, sec.h - (ex.yc + ex.h / 2) + 0.25);
         [-1, 1].forEach(s2 => {
-          const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, rodLen, 6), frameMat);
+          const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, rodLen, 6), steelCableMat);
           rod.position.set(s2 * ex.w * 0.3, ex.h / 2 + rodLen / 2 - 0.04, -0.12);
           group.add(rod); rods.push(rod);
         });
@@ -1199,6 +1248,44 @@
           fins.push(fin);
         });
       }
+      // патч24: industrial-стойки пещеры — чёрные столбы от пола, LED-полосы, лампа над рамой, стеклянная Play/Stop-панель
+      const standPillars = [], standLeds = [], standFeet = [], mediaHits = [];
+      let topLamp = null, mediaBar = null, mediaIcons = null;
+      if (!isCity) {
+        const floorY0 = -ex.yc + 0.02;
+        const pilX0 = Math.min(ex.w / 2 + 0.3, 1.82);
+        [-1, 1].forEach(s2 => {
+          const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.24, 1, 0.24), standMat);
+          pillar.castShadow = true; pillar.receiveShadow = true;
+          pillar.position.set(s2 * pilX0, 0, -0.1);
+          group.add(pillar); standPillars.push(pillar);
+          const led = new THREE.Mesh(new THREE.BoxGeometry(0.04, 1, 0.04), ledMat);
+          led.position.set(s2 * pilX0 - s2 * 0.14, 0, 0.03);
+          group.add(led); standLeds.push(led);
+          const foot = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.09, 0.62), standMat);
+          foot.position.set(s2 * pilX0, floorY0 + 0.045, -0.1);
+          foot.receiveShadow = true;
+          group.add(foot); standFeet.push(foot);
+        });
+        topLamp = new THREE.Mesh(new THREE.BoxGeometry(ex.w + 0.2, 0.06, 0.06), topLampMat);
+        topLamp.position.set(0, ex.h / 2 + 0.3, 0.16);
+        group.add(topLamp);
+        mediaBar = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.36, 0.07), glassMat);
+        mediaBar.position.set(0, -(ex.h / 2 + 0.62), 0.24);
+        mediaBar.renderOrder = 4;
+        group.add(mediaBar);
+        mediaIcons = new THREE.Mesh(new THREE.PlaneGeometry(1.85, 0.36), new THREE.MeshBasicMaterial({ map: mediaIconTex, transparent: true, depthWrite: false }));
+        mediaIcons.position.set(0, mediaBar.position.y, 0.285);
+        mediaIcons.renderOrder = 5;
+        group.add(mediaIcons);
+        [['play', -0.46], ['stop', 0.46]].forEach(cfg => {
+          const hit = new THREE.Mesh(new THREE.PlaneGeometry(0.85, 0.42), glassHitMat);
+          hit.position.set(cfg[1], mediaBar.position.y, 0.31);
+          hit.userData.exhibit = ex; hit.userData.media = cfg[0];
+          hit.renderOrder = 6;
+          group.add(hit); mediaHits.push(hit); mediaHitMeshes.push(hit);
+        });
+      }
       scene.add(group);
       group.updateMatrixWorld(true);
       ex.group = group;
@@ -1206,7 +1293,7 @@
       ex.basePos = group.position.clone();
       ex.inward = group.getWorldDirection(new THREE.Vector3());
       ex.topLocal = new THREE.Vector3(0, ex.h / 2 + 0.32, 0);
-      ex.parts = { display: display, strip: strip, mounts: mounts, rods: rods, overlay: overlayMesh, fins: fins };
+      ex.parts = { display: display, strip: strip, mounts: mounts, rods: rods, overlay: overlayMesh, fins: fins, standPillars: standPillars, mediaBar: mediaBar };
       displayMeshes.push(display);
       // Честные пропорции: изображение вписывается в проём рамы без растяжения и обрезки.
       const fitToImage = (imgW, imgH) => {
@@ -1224,6 +1311,18 @@
           frame.geometry = makeFrameGeometry(newW, newH, prof.r, prof.d);
           if (board) board.scale.set((dw + 0.32) / Math.max(0.01, ex.w - 0.08), (dh + 0.32) / Math.max(0.01, ex.h - 0.08), 1);
           fins.forEach(f => { f.position.x = Math.sign(f.position.x || 1) * (newW / 2 + 0.1); f.scale.y = (newH + 0.5) / (ex.h + 0.5); });
+          const standTop = dh / 2 + 0.62, standBot = -ex.yc + 0.02, standLen = Math.max(0.5, standTop - standBot);
+          const pilX = Math.min(newW / 2 + 0.28, 1.82);
+          standPillars.forEach(p2 => { const sx = Math.sign(p2.position.x || 1); p2.position.x = sx * pilX; p2.position.y = (standTop + standBot) / 2; p2.scale.set(1, standLen, 1); });
+          standLeds.forEach(l2 => { const sx = Math.sign(l2.position.x || 1); l2.position.x = sx * (pilX - 0.14); l2.position.y = (standTop + standBot) / 2; l2.scale.set(1, standLen * 0.82, 1); });
+          standFeet.forEach(f2 => { f2.position.x = Math.sign(f2.position.x || 1) * pilX; });
+          if (topLamp) { topLamp.position.y = dh / 2 + 0.34; topLamp.scale.set(newW / Math.max(0.1, ex.w + 0.2), 1, 1); }
+          if (mediaBar) {
+            const barY = -(dh / 2 + 0.72);
+            mediaBar.position.y = barY;
+            if (mediaIcons) mediaIcons.position.y = barY;
+            mediaHits.forEach(h2 => { h2.position.y = barY; });
+          }
           frameH = newH;
         }
         strip.scale.x = dw / ex.w;
@@ -4200,7 +4299,7 @@
     const ndcY = -(clientY / Math.max(1, window.innerHeight)) * 2 + 1;
     _v1.set(ndcX, ndcY, 0.5);
     raycaster.setFromCamera(_v1, camera);
-    const hits = raycaster.intersectObjects(displayMeshes, false);
+    const hits = raycaster.intersectObjects(displayMeshes.concat(mediaHitMeshes), false);
     return hits.length ? hits[0] : null;
   }
   function projectWorld(v3) {
@@ -4263,22 +4362,7 @@
     });
     focused = best;
     const label = document.getElementById('gal-focus');
-    if (label) {
-      const show = hov || best;
-      if (show && show.group && threeReady) {
-        _v2.copy(show.topLocal);
-        show.group.localToWorld(_v2);
-        const pr = projectWorld(_v2);
-        if (pr) {
-          label.style.opacity = '1';
-          label.style.transform = 'translate(-50%,-100%) translate(' + pr.x.toFixed(1) + 'px,' + (pr.y - 10).toFixed(1) + 'px)';
-          if (label.__key !== show.title) {
-            label.__key = show.title;
-            label.innerHTML = '<b>' + esc(show.title) + '</b><span>нажмите — открыть и слушать</span>';
-          }
-        } else label.style.opacity = '0';
-      } else label.style.opacity = '0';
-    }
+    if (label) label.style.opacity = '0'; // патч24: плавающий оверлей убран — управление стеклянными панелями у постеров
   }
   function updateAtmosphere() {
     if (!threeReady) return;
@@ -4479,7 +4563,15 @@
         if (wasDrag && wasDrag.moved <= 6 && performance.now() - wasDrag.t < 500) {
           pointer.x = e.clientX; pointer.y = e.clientY; pointer.inside = true;
           const hit = pickAt(e.clientX, e.clientY);
-          if (hit && hit.object.userData.exhibit) openExhibit(hit.object.userData.exhibit, true);
+          if (hit && hit.object.userData.media && hit.object.userData.exhibit) {
+            const mex = hit.object.userData.exhibit;
+            try {
+              if (hit.object.userData.media === 'stop') { if (GalPlayer.current && GalPlayer.current.exhibit === mex) GalPlayer.stop(); }
+              else if (GalPlayer.current && GalPlayer.current.exhibit === mex) GalPlayer.toggle();
+              else GalPlayer.playExhibit(mex);
+            } catch (err) { /* ignore */ }
+          }
+          else if (hit && hit.object.userData.exhibit) openExhibit(hit.object.userData.exhibit, true);
           else if (focused && Math.hypot(e.clientX - window.innerWidth / 2, e.clientY - window.innerHeight / 2) < 140) openExhibit(focused, true);
         }
         dragging = null;
@@ -4636,7 +4728,7 @@
       return {
         x: cam.x, z: cam.z, targetZ: targetS, yaw: cam.yaw, pitch: cam.pitch, mode, zone: zoneName(cam.z),
         exhibits: exhibits.length, focused: focused ? focused.title : null,
-        hovered: hovered ? hovered.title : null, quads: displayMeshes.length, glOK: threeReady,
+        hovered: hovered ? hovered.title : null, quads: displayMeshes.length, mediaBars: mediaHitMeshes.length, glOK: threeReady,
         quality: effectiveQuality, userQuality: quality, three: !!THREE,
         drawCalls: renderer ? renderer.info.render.calls : 0,
         triangles: renderer ? renderer.info.render.triangles : 0,
