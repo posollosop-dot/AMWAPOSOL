@@ -431,7 +431,7 @@
   let distObj = null, distMat = null, distGeo = null, distCenters = [], distVecs = [], distTotal = 0, distMaxInfl = 0;
   let distColDark = null, distColLight = null;
   let skyMat = null, skyDome = null, rainMat = null, fogCityCol = null, cityGroup = null, pileMesh = null, pileTotal = 0;
-  let cityEnvTex = null, caveEnvTex = null, cathedralGroup = null, performerGrp = null, perfGlbHolder57 = null, perfGlbOn57 = false, perfMic57 = null, perfModel57 = null, perfBones60 = null, perfBoneQ60 = null, perfBoneE60 = null, perfPoseU58 = { uArmL1: { value: 0.82 }, uArmL2: { value: 1.30 }, uArmL3: { value: -0.38 }, uArmR1: { value: 0.58 }, uArmR2: { value: 1.02 }, uArmR3: { value: 0 }, uLegPh: { value: 0 }, uLegAmp: { value: 0 } }, crowdTotal = 0, performerArms = null, performerLegs = null, performerBaseX = 0, performerTorsoM = null, perfRimLight = null, flameEnvGlobal = 0, photoCrowdGroups = [];
+  let cityEnvTex = null, caveEnvTex = null, cathedralGroup = null, performerGrp = null, perfGlbHolder57 = null, perfGlbOn57 = false, perfMic57 = null, perfModel57 = null, perfBones60 = null, perfBoneQ60 = null, perfBoneE60 = null, perfBoneList61 = null, perfAim61 = null, perfPoseU58 = { uArmL1: { value: 0.82 }, uArmL2: { value: 1.30 }, uArmL3: { value: -0.38 }, uArmR1: { value: 0.58 }, uArmR2: { value: 1.02 }, uArmR3: { value: 0 }, uLegPh: { value: 0 }, uLegAmp: { value: 0 } }, crowdTotal = 0, performerArms = null, performerLegs = null, performerBaseX = 0, performerTorsoM = null, perfRimLight = null, flameEnvGlobal = 0, photoCrowdGroups = [];
   let mistMat = null, waterMat = null, waterMesh = null, reflRT = null, reflCam = null, reflTexMat = null;
   let shellMesh = null, pointsObj = null, pointsMat = null;
   const membraneMats = [], shaftMats = [], displayMeshes = [], mediaHitMeshes = [];
@@ -3404,7 +3404,7 @@
     ud.zSm = damp50(ud.zSm === undefined ? 166.2 : ud.zSm, 166.2 + roamZ, 4.0);
     performerGrp.position.x = ud.xSm;
     performerGrp.position.z = ud.zSm;
-    performerGrp.position.y = 1.1 - kick * 0.055 + Math.abs(Math.sin(t * 6.3)) * 0.012; // swagger bounce: пружинный присед таза в кик
+    performerGrp.position.y = 1.1 - kick * 0.055 + Math.abs(Math.sin(t * 6.3)) * 0.035; // патч61: пружинный подпрыг всего рута в бит (ноги в BindPose)
     const faceTurn = Math.sin(t * 0.17) * 0.38 + (ud.stepDir || 1) * stepK * 0.5;
     const vel58x = (ud.xSm - (ud.pxSm === undefined ? ud.xSm : ud.pxSm)) / dt, vel58z = (ud.zSm - (ud.pzSm === undefined ? ud.zSm : ud.pzSm)) / dt; // патч58: скорость роуминга
     ud.pxSm = ud.xSm; ud.pzSm = ud.zSm;
@@ -3442,28 +3442,62 @@
       perfGlbHolder57.rotation.x = kick * 0.07 + Math.sin(t * 1.7 + 1.0) * 0.02;
       perfGlbHolder57.position.y = Math.abs(Math.sin(t * 4.6)) * 0.012;
     }
-    if (perfGlbOn57 && perfBones60) { // патч60: костный позинг строго поверх restQuat (шейдер патча58 удалён — взрывал меш)
-      const wave60 = Math.max(0, snr - 0.55) / 0.45;
-      ud.walkPh58 = (ud.walkPh58 || 0) + dt * (ud.spdSm || 0) * 6.0;
-      ud.legAmp58 = damp50(ud.legAmp58 || 0, Math.min(0.42, (ud.spdSm || 0) * 0.55), 5);
+    if (perfGlbOn57 && perfBones60 && perfBoneList61) { // патч61: World-Space Vector Aiming костей рук; ноги и таз — BindPose без деформации
+      const wave61 = Math.max(0, snr - 0.55) / 0.45;
+      if (!perfAim61) perfAim61 = { p0: new THREE.Vector3(), p1: new THREE.Vector3(), cur: new THREE.Vector3(), tgt: new THREE.Vector3(), tip: new THREE.Vector3(0, -0.07, 0), qW: new THREE.Quaternion(), qC: new THREE.Quaternion(), qP: new THREE.Quaternion(), qN: new THREE.Quaternion(), fwd: new THREE.Vector3(), up: new THREE.Vector3(), rgt: new THREE.Vector3() };
       if (!perfBoneQ60) { perfBoneQ60 = new THREE.Quaternion(); perfBoneE60 = new THREE.Euler(); }
-      const setB60 = (nm, ex, ey, ez) => { const b = perfBones60[nm]; if (b && b.userData.restQ60) { perfBoneQ60.setFromEuler(perfBoneE60.set(ex, ey, ez)); b.quaternion.copy(b.userData.restQ60).multiply(perfBoneQ60); } };
-      setB60('shoulderL', 0, 0, 0.80 + mid * 0.05 * Math.sin(t * 9.0)); // плечо вперёд, локоть согнут — микрофон у рта
-      setB60('forearmL', 0, 0, 1.15 + mid * 0.07 * Math.sin(t * 7.3 + 1.0));
-      setB60('handL', 0, 0, 0.30);
-      setB60('shoulderR', -wave60 * 0.55, 0, 0.58 - kick * 0.30); // снейр — взмах вбок (Euler X), кик — вниз
-      setB60('forearmR', 0, 0, 1.02 - kick * 0.48 + wave60 * 0.30); // резкий чоп предплечьем в кик
-      setB60('handR', 0, 0, 0.25 - kick * 0.25);
-      setB60('head', 0, Math.sin(t * 0.9) * 0.18, -0.05 - kick * 0.08);
-      setB60('chest', Math.sin(t * 6.3) * 0.02, 0, 0.04 + kick * 0.05);
-      setB60('spine', 0, 0, 0.03 + kick * 0.03);
-      const ph60 = ud.walkPh58, am60 = ud.legAmp58; // походка: бёдра противофазно, колени догибаются на переносе
-      setB60('thighL', 0, 0, Math.sin(ph60) * am60);
-      setB60('thighR', 0, 0, -Math.sin(ph60) * am60);
-      setB60('shinL', 0, 0, -Math.max(0, -Math.cos(ph60)) * am60 * 0.9 - kick * 0.05);
-      setB60('shinR', 0, 0, -Math.max(0, Math.cos(ph60)) * am60 * 0.9 - kick * 0.05);
-      setB60('footL', 0, 0, -Math.sin(ph60) * am60 * 0.5);
-      setB60('footR', 0, 0, Math.sin(ph60) * am60 * 0.5);
+      const A61 = perfAim61, B61 = perfBones60;
+      for (let bi61 = 0; bi61 < perfBoneList61.length; bi61++) { const bb61 = perfBoneList61[bi61]; if (bb61.userData.restQ60) bb61.quaternion.copy(bb61.userData.restQ60); } // каждый кадр — сброс в BindPose
+      const sway61 = (nm, ex, ey, ez) => { const b = B61[nm]; if (b && b.userData.restQ60) { perfBoneQ60.setFromEuler(perfBoneE60.set(ex, ey, ez)); b.quaternion.copy(b.userData.restQ60).multiply(perfBoneQ60); } };
+      sway61('spine', Math.sin(t * 6.3) * 0.02, Math.sin(t * 0.8) * 0.06, 0.03 + kick * 0.04); // только лёгкое покачивание корпуса (Spine)
+      const aim61 = (bone, childB, targetW) => { // продольная ось кости → мировая точка, минимальная дуга через кватернионы
+        if (!bone || !targetW) return;
+        bone.updateWorldMatrix(true, true);
+        bone.getWorldPosition(A61.p0);
+        if (childB) childB.getWorldPosition(A61.p1); else { A61.p1.copy(A61.tip); bone.localToWorld(A61.p1); }
+        A61.cur.copy(A61.p1).sub(A61.p0);
+        if (A61.cur.lengthSq() < 1e-10) return;
+        A61.cur.normalize();
+        A61.tgt.copy(targetW).sub(A61.p0);
+        if (A61.tgt.lengthSq() < 1e-10) return;
+        A61.tgt.normalize();
+        if (A61.cur.dot(A61.tgt) > 0.9995) return;
+        A61.qW.setFromUnitVectors(A61.cur, A61.tgt);
+        bone.getWorldQuaternion(A61.qC);
+        if (bone.parent) bone.parent.getWorldQuaternion(A61.qP); else A61.qP.identity();
+        A61.qN.copy(A61.qP).invert().multiply(A61.qW).multiply(A61.qC);
+        bone.quaternion.copy(A61.qN).normalize();
+        bone.updateWorldMatrix(true, true);
+      };
+      const headB61 = B61.head;
+      if (headB61) {
+        headB61.updateWorldMatrix(true, false);
+        headB61.getWorldQuaternion(A61.qC);
+        A61.fwd.set(1, 0, 0).applyQuaternion(A61.qC); // фронт модели локален +X
+        A61.up.set(0, 1, 0).applyQuaternion(A61.qC);
+        A61.rgt.set(0, 0, 1).applyQuaternion(A61.qC); // вправо персонажа = +Z модели
+        const headPos61 = new THREE.Vector3(); headB61.getWorldPosition(headPos61);
+        const mouth61 = new THREE.Vector3().copy(headPos61).addScaledVector(A61.fwd, 0.12).addScaledVector(A61.up, -0.03); // рот: чуть впереди и ниже центра головы
+        const shL61 = B61.shoulderL;
+        if (shL61) {
+          const shPos61 = new THREE.Vector3(); shL61.getWorldPosition(shPos61);
+          const elbowT61 = new THREE.Vector3().copy(shPos61).addScaledVector(A61.fwd, 0.10).addScaledVector(A61.up, -0.30).addScaledVector(A61.rgt, -0.02); // локоть: чуть вперёд и вниз от груди
+          aim61(shL61, B61.forearmL, elbowT61);
+          aim61(B61.forearmL, B61.handL, mouth61); // предплечье — точно на рот
+          aim61(B61.handL, null, mouth61); // кисть с микрофоном — к рту
+        }
+        const shR61 = B61.shoulderR;
+        if (shR61) {
+          const shPosR61 = new THREE.Vector3(); shR61.getWorldPosition(shPosR61);
+          const shTgtR61 = new THREE.Vector3().copy(shPosR61).addScaledVector(A61.fwd, 0.9).addScaledVector(A61.rgt, 0.36).addScaledVector(A61.up, -0.18); // правое плечо: вперёд + вправо в зал
+          aim61(shR61, B61.forearmR, shTgtR61);
+          const elPosR61 = new THREE.Vector3(); if (B61.forearmR) B61.forearmR.getWorldPosition(elPosR61);
+          const chop61 = 0.55 - kick * 1.05 + wave61 * 0.45; // кач: верх — предплечье согнуто вверх, кик — резкое опускание вниз, снейр — взмах
+          const dirR61 = new THREE.Vector3().addScaledVector(A61.fwd, 0.5).addScaledVector(A61.rgt, 0.20 + wave61 * 0.55).addScaledVector(A61.up, chop61).normalize();
+          aim61(B61.forearmR, B61.handR, new THREE.Vector3().copy(elPosR61).addScaledVector(dirR61, 0.25));
+          aim61(B61.handR, null, new THREE.Vector3().copy(elPosR61).addScaledVector(dirR61, 0.45)); // кисть продолжает направление предплечья — «плоско» в зал
+        }
+      }
     }
   }
   function perfHandL58(a1, a2, a3) { // патч58: левая кисть в локальных коорд. модели — зеркало шейдерного позинга
@@ -3540,12 +3574,18 @@ objectNormal = normalize(objectNormal);`)
               model57.position.y = 0.9;
               model57.rotation.y = 0; // патч59: ИСПРАВЛЕНИЕ двойного -90° патча58 (группа уже даёт π/2 в зал; суммарно π/2 — фронт +X → зал)
               perfModel57 = model57;
-              perfBones60 = {}; // патч60: собираем кости, фиксируем restQuat, материал чиним от чёрной сыпи
+              perfBones60 = {}; perfBoneList61 = []; // патч61: кости + restQuat + список; чистка весов и материал от «сыпи»
               model57.traverse(o57 => {
-                if (o57.isBone && o57.name) { o57.userData.restQ60 = o57.quaternion.clone(); perfBones60[o57.name] = o57; }
-                if (o57.isSkinnedMesh) { try { o57.normalizeSkinWeights(); } catch (e) {} }
+                if (o57.isBone && o57.name) { o57.userData.restQ60 = o57.quaternion.clone(); perfBones60[o57.name] = o57; perfBoneList61.push(o57); }
+                if (o57.isSkinnedMesh) { try { // патч61 шаг 1: prune мелких весов <0.05 → renormalize → normalizeSkinWeights → calculateInverses
+                  const sw61 = o57.geometry && o57.geometry.attributes && o57.geometry.attributes.skinWeight;
+                  if (sw61) { const arr61 = sw61.array; for (let wi61 = 0; wi61 < arr61.length; wi61++) { if (arr61[wi61] < 0.05) arr61[wi61] = 0; } for (let wi61 = 0; wi61 < arr61.length; wi61 += 4) { let sm61 = arr61[wi61] + arr61[wi61 + 1] + arr61[wi61 + 2] + arr61[wi61 + 3]; if (sm61 <= 0) { arr61[wi61] = 1; sm61 = 1; } arr61[wi61] /= sm61; arr61[wi61 + 1] /= sm61; arr61[wi61 + 2] /= sm61; arr61[wi61 + 3] /= sm61; } sw61.needsUpdate = true; }
+                  o57.normalizeSkinWeights();
+                  if (o57.skeleton) o57.skeleton.calculateInverses();
+                } catch (e) {} }
                 if (o57.isMesh) { o57.castShadow = true; const m57 = o57.material; if (m57) { m57.envMapIntensity = 0.7; m57.flatShading = false; m57.transparent = false; m57.alphaTest = 0; m57.side = THREE.FrontSide; m57.depthWrite = true; if (m57.normalScale) m57.normalScale.set(0.75, 0.75); [m57.map, m57.metalnessMap, m57.roughnessMap, m57.normalMap].forEach(t57 => { if (t57) { t57.wrapS = THREE.ClampToEdgeWrapping; t57.wrapT = THREE.ClampToEdgeWrapping; t57.needsUpdate = true; } }); m57.needsUpdate = true; } }
               });
+              try { if (typeof scene !== 'undefined' && scene) scene.traverse(o61 => { if (o61.isLight && o61.castShadow && o61.shadow) { o61.shadow.normalBias = 0.03; o61.shadow.bias = -0.0005; } }); } catch (e) {} // патч61: normalBias против shadow-acne «сыпи»
               perfGlbHolder57.add(model57);
               const mic57 = new THREE.Group(); // патч58: микрофон — дочерний модели, следует за позингованной левой кистью
               const mb57 = new THREE.Mesh(new THREE.CylinderGeometry(0.0072, 0.0095, 0.095, 10), new THREE.MeshStandardMaterial({ color: 0x17181c, roughness: 0.35, metalness: 0.65 }));
@@ -3554,7 +3594,7 @@ objectNormal = normalize(objectNormal);`)
               mh57.position.y = 0.025;
               mic57.add(mb57); mic57.add(mh57);
               const handB60 = perfBones60 && perfBones60.handL; // патч60: микрофон в кости левой кисти — едет за рукой сам
-              if (handB60) { mic57.position.set(0.008, -0.03, 0); mic57.rotation.set(0, 0, Math.PI * 0.94); handB60.add(mic57); perfMic57 = mic57; }
+              if (handB60) { mic57.position.set(0.006, -0.02, 0.004); mic57.rotation.set(0, 0, Math.PI * 0.94); handB60.add(mic57); perfMic57 = mic57; } // патч61: рукоятка в пальцах, капсюль — к рту
               else model57.add(mic57);
               performerGrp.children.forEach(c57 => { if (c57 !== perfGlbHolder57) c57.visible = false; }); // процедурный — только фолбэк при ошибке загрузки
               perfGlbOn57 = true;
