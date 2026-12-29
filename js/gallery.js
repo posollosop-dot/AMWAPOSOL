@@ -1871,7 +1871,7 @@
     uv.needsUpdate = true;
   }
   function mergeParts(parts) {
-    const pos = [], nor = [], uvs = [], idx = [];
+    const pos = [], nor = [], uvs = [], idx = [], kinds = []; // патч46: aKind частей
     let off = 0;
     const v = new THREE.Vector3(), n = new THREE.Vector3();
     const e = new THREE.Euler();
@@ -1887,6 +1887,7 @@
         v.x *= sx; v.y *= sy; v.z *= sz;
         v.applyQuaternion(q);
         pos.push(v.x + (p.x || 0), v.y + (p.y || 0), v.z + (p.z || 0));
+        kinds.push(p.kind || 0); // патч46
         n.fromBufferAttribute(na, i).applyQuaternion(q).normalize();
         nor.push(n.x, n.y, n.z);
         uvs.push(ua ? ua.getX(i) : 0, ua ? ua.getY(i) : 0);
@@ -1899,6 +1900,7 @@
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setAttribute('aKind', new THREE.Float32BufferAttribute(kinds, 1)); // патч46: кости/череп
     geo.setIndex(idx);
     return geo;
   }
@@ -3055,25 +3057,54 @@
       // патч32: призрачная оболочка силуэта (Fresnel) + мягкий свет под ногами каждой души
       try {
         const fixGeo32 = (g) => { try { const at = g.attributes; if (at && !at.normal && at.position) at.normal = at.position; } catch (e) {} return g; }; // патч33c: у стаба в jsdom у икосаэдра нет normal
-        const shellBodyParts = () => [ // общее тело для всех поз (патч33: низкополигон, открытые цилиндры)
-          { geo: fixGeo32(new THREE.IcosahedronGeometry(0.115, 1)), y: 1.66, sy: 1.18, sz: 1.05 },
-          { geo: new THREE.CylinderGeometry(0.046, 0.055, 0.16, 6), y: 1.52 },
-          { geo: new THREE.CylinderGeometry(0.175, 0.145, 0.66, 8), y: 1.17, sz: 0.68 },
-          { geo: new THREE.CylinderGeometry(0.145, 0.20, 0.48, 8), y: 0.70, sz: 0.72 },
-          { geo: new THREE.CylinderGeometry(0.052, 0.045, 0.52, 5), x: -0.088, y: 0.26 },
-          { geo: new THREE.CylinderGeometry(0.052, 0.045, 0.52, 5), x: 0.088, y: 0.26 },
-          { geo: new THREE.CylinderGeometry(0.085, 0.085, 0.44, 6), y: 1.465, rz: Math.PI / 2, sz: 0.72 },
-        ];
+        const shellBodyParts = () => { // патч46: скелет вместо монолитного тела; череп тот же — маска патча44 на нём
+          const parts = [];
+          const add = (geo, o) => { parts.push(Object.assign({ geo: geo, kind: 1 }, o || {})); };
+          const boneBetween = (A, B, r1, r2) => {
+            const dx = B[0] - A[0], dy = B[1] - A[1], dz = B[2] - A[2];
+            const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            add(new THREE.CylinderGeometry(r1, r2, len, 5), { x: (A[0] + B[0]) / 2, y: (A[1] + B[1]) / 2, z: (A[2] + B[2]) / 2, rx: Math.atan2(dz, dy), rz: -Math.atan2(dx, dy) });
+          };
+          parts.push({ geo: fixGeo32(new THREE.IcosahedronGeometry(0.115, 1)), y: 1.66, sy: 1.18, sz: 1.05, kind: 2 }); // череп (kind=2)
+          add(new THREE.CylinderGeometry(0.030, 0.034, 0.10, 5), { y: 1.505 }); // шейные позвонки
+          add(new THREE.CylinderGeometry(0.028, 0.028, 0.46, 5), { y: 1.465, rz: Math.PI / 2, sz: 0.8 }); // ключицы/плечевой пояс
+          [1.435, 1.375, 1.315, 1.255, 1.195, 1.135, 1.075, 1.015].forEach((yy, i) => { // позвоночник
+            add(new THREE.BoxGeometry(0.088, 0.046, 0.072), { y: yy, z: -0.018 });
+            if (i % 2 === 0) add(new THREE.BoxGeometry(0.032, 0.030, 0.055), { y: yy, z: -0.075 }); // остистые отростки назад
+          });
+          [[1.400, 0.150], [1.335, 0.172], [1.270, 0.185], [1.205, 0.182], [1.140, 0.165]].forEach(rEl => { // рёбра
+            add(new THREE.TorusGeometry(rEl[1], 0.0155, 5, 10), { y: rEl[0], rx: Math.PI / 2, sx: 1.18, sy: 0.80 });
+          });
+          add(new THREE.BoxGeometry(0.045, 0.30, 0.026), { y: 1.27, z: 0.138 }); // грудина
+          add(new THREE.BoxGeometry(0.050, 0.16, 0.020), { y: 1.44, z: 0.118 }); // рукоятка грудины
+          add(new THREE.BoxGeometry(0.11, 0.17, 0.022), { x: -0.095, y: 1.34, z: -0.125, rz: 0.18 }); // лопатка левая
+          add(new THREE.BoxGeometry(0.11, 0.17, 0.022), { x: 0.095, y: 1.34, z: -0.125, rz: -0.18 }); // лопатка правая
+          add(new THREE.TorusGeometry(0.145, 0.027, 5, 10), { y: 0.975, rx: Math.PI / 2, sx: 1.18, sy: 0.80 }); // таз
+          add(new THREE.BoxGeometry(0.09, 0.13, 0.05), { y: 0.985, z: -0.095 }); // крестец
+          [-1, 1].forEach(sd => { // ноги: бедро, колено, голень, лодыжка, стопа
+            const hip = [0.095 * sd, 0.95, 0], knee = [0.100 * sd, 0.50, 0.012], ank = [0.095 * sd, 0.10, 0.004];
+            boneBetween(hip, knee, 0.030, 0.025);
+            boneBetween(knee, ank, 0.024, 0.020);
+            add(fixGeo32(new THREE.IcosahedronGeometry(0.042, 0)), { x: hip[0], y: hip[1], z: hip[2] });
+            add(fixGeo32(new THREE.IcosahedronGeometry(0.038, 0)), { x: knee[0], y: knee[1], z: knee[2] });
+            add(new THREE.BoxGeometry(0.068, 0.034, 0.19), { x: ank[0], y: 0.028, z: 0.045 });
+          });
+          return parts;
+        };
         const shellArmParts = (pose) => { // руки по позам: 0 вниз, 1 вперёд, 2 правая вверх, 3 левая вверх
           const parts = [];
           const addArm = (sh, el, ha) => {
-            [[sh, el, 0.046, 0.052], [el, ha, 0.038, 0.046]].forEach(segA => {
+            [[sh, el, 0.031, 0.036], [el, ha, 0.026, 0.031]].forEach(segA => { // патч46: тонкие кости
               const A = segA[0], B = segA[1];
               const dx = B[0] - A[0], dy = B[1] - A[1], dz = B[2] - A[2];
               const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
-              parts.push({ geo: new THREE.CylinderGeometry(segA[2], segA[3], len, 5), x: (A[0] + B[0]) / 2, y: (A[1] + B[1]) / 2, z: (A[2] + B[2]) / 2, rx: Math.atan2(dz, dy), rz: -Math.atan2(dx, dy) });
+              parts.push({ geo: new THREE.CylinderGeometry(segA[2], segA[3], len, 5), kind: 1, x: (A[0] + B[0]) / 2, y: (A[1] + B[1]) / 2, z: (A[2] + B[2]) / 2, rx: Math.atan2(dz, dy), rz: -Math.atan2(dx, dy) }); // патч46: кость
             });
-            parts.push({ geo: fixGeo32(new THREE.IcosahedronGeometry(0.045, 0)), x: ha[0], y: ha[1], z: ha[2], sy: 1.25 });
+            parts.push({ geo: fixGeo32(new THREE.IcosahedronGeometry(0.052, 0)), x: sh[0], y: sh[1], z: sh[2], kind: 1 }); // патч46: плечевой сустав
+            parts.push({ geo: fixGeo32(new THREE.IcosahedronGeometry(0.040, 0)), x: el[0], y: el[1], z: el[2], kind: 1 }); // локтевой сустав
+            const hUp = ha[1] > el[1] ? 1 : -1; // патч46: скелетная кисть с пальцами вместо шара
+            parts.push({ geo: new THREE.BoxGeometry(0.072, 0.15, 0.032), x: ha[0], y: ha[1] + hUp * 0.045, z: ha[2], rx: hUp > 0 ? 0.15 : -0.1, kind: 1 });
+            [-0.024, 0, 0.024].forEach(fxO => { parts.push({ geo: new THREE.BoxGeometry(0.017, 0.085, 0.020), x: ha[0] + fxO, y: ha[1] + hUp * 0.155, z: ha[2], kind: 1 }); });
           };
           const shR = [0.245, 1.47, 0], shL = [-0.245, 1.47, 0];
           const downR = () => addArm(shR, [0.31, 1.14, 0.03], [0.27, 0.90, 0.08]);
@@ -3085,16 +3116,17 @@
           return parts;
         };
         const mergeTagged32 = (list) => { // [{geo, pose}] -> одна геометрия; pose=-1 виден всегда, иначе равен aPoseI инстанса
-          const pos = [], nor = [], uv = [], poseArr = [], idx = [];
+          const pos = [], nor = [], uv = [], poseArr = [], idx = [], kindArr = []; // патч46
           let off = 0;
           list.forEach(it => {
             const g = it.geo;
             const pa = g.attributes.position.array, na = g.attributes.normal.array;
             const ua = g.attributes.uv ? g.attributes.uv.array : null;
+            const ka = g.attributes.aKind ? g.attributes.aKind.array : null; // патч46
             for (let i = 0; i < pa.length; i++) pos.push(pa[i]);
             for (let i = 0; i < na.length; i++) nor.push(na[i]);
             const cnt = pa.length / 3;
-            for (let i = 0; i < cnt; i++) { uv.push(ua ? ua[i * 2] : 0, ua ? ua[i * 2 + 1] : 0); poseArr.push(it.pose); }
+            for (let i = 0; i < cnt; i++) { uv.push(ua ? ua[i * 2] : 0, ua ? ua[i * 2 + 1] : 0); poseArr.push(it.pose); kindArr.push(ka ? ka[i] : (it.kind || 0)); } // патч46
             const ia = g.index ? (g.index.array || g.index) : null;
             if (ia) for (let i = 0; i < ia.length; i++) idx.push(ia[i] + off);
             else for (let i = 0; i < cnt; i++) idx.push(i + off);
@@ -3105,16 +3137,17 @@
           geo.setAttribute('normal', new THREE.Float32BufferAttribute(new Float32Array(nor), 3));
           geo.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(uv), 2));
           geo.setAttribute('aPose', new THREE.Float32BufferAttribute(new Float32Array(poseArr), 1));
+          geo.setAttribute('aKind', new THREE.Float32BufferAttribute(kindArr, 1)); // патч46
           geo.setIndex(idx);
           return geo;
         };
         shellMat = new THREE.ShaderMaterial({
           uniforms: { uTime: { value: 0 }, uCamPos: { value: new THREE.Vector3() }, uAudio: { value: 0 }, uKick: { value: 0 }, uSnare: { value: 0 }, uBeatCounter: { value: 0 }, uBeatPhase: { value: 0 } }, // патч38: аудиоuniforms
           vertexShader: `
-            attribute float aPose; attribute float aPoseI;
+            attribute float aPose; attribute float aPoseI; attribute float aKind; // патч46: кости/череп
             uniform float uTime, uKick, uSnare, uBeatCounter, uBeatPhase; // патч40: Transient Kinematics
             uniform vec3 uCamPos; // патч45: взгляд за камерой
-            varying vec3 vN; varying vec3 vWp; varying float vLy; varying float vPh; varying vec3 vLocal; varying vec3 vLook; varying float vLookF; // патч45: голова следит за камерой
+            varying vec3 vN; varying vec3 vWp; varying float vLy; varying float vPh; varying vec3 vLocal; varying vec3 vLook; varying float vLookF; varying float vKind; // патч45+46: взгляд и кости
             void main(){
               float sel = max(step(aPose, -0.5), 1.0 - step(0.5, abs(aPose - aPoseI)));
               vec3 pos = position * sel;
@@ -3157,11 +3190,12 @@
               vN = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
               vLy = position.y;
               vLocal = position; // патч36: локальная позиция для процедурного лица
+              vKind = aKind; // патч46
               vPh = wp4.x * 1.71 + wp4.z * 2.33;
               gl_Position = projectionMatrix * viewMatrix * wp4;
             }`,
           fragmentShader: `
-            varying vec3 vN; varying vec3 vWp; varying float vLy; varying float vPh; varying vec3 vLocal; varying vec3 vLook; varying float vLookF; // патч45: взгляд за камерой
+            varying vec3 vN; varying vec3 vWp; varying float vLy; varying float vPh; varying vec3 vLocal; varying vec3 vLook; varying float vLookF; varying float vKind; // патч45+46
             uniform float uTime; uniform vec3 uCamPos; uniform float uAudio; uniform float uKick; uniform float uSnare; uniform float uBeatPhase;
             void main(){
               vec3 V = normalize(uCamPos - vWp);
@@ -3172,7 +3206,10 @@
               vec3 edgeCol = vec3(2.20, 0.75, 0.22) * pulse * (1.0 + uKick * 3.2 + uSnare * 1.8); // патч40: стробо-вспышка на кик/снейр
               float camd = length(uCamPos - vWp);
               edgeCol *= 1.0 - smoothstep(90.0, 180.0, camd) * 0.45;
-              vec3 col = mix(innerCol, edgeCol, outline);
+              vec3 partCol = innerCol; // патч46: скелеты вместо монолитов
+              partCol = vKind > 0.5 ? vec3(0.58, 0.54, 0.46) * (0.45 + 0.55 * max(dot(normalize(vN), V), 0.0)) * (1.0 + uKick * 0.5) : partCol;
+              partCol = vKind > 1.5 ? vec3(0.70, 0.66, 0.57) * (0.50 + 0.50 * max(dot(normalize(vN), V), 0.0)) * (1.0 + uKick * 0.5) : partCol;
+              vec3 col = mix(partCol, edgeCol, outline);
               vec3 fp = vLocal;
               vec3 mp = fp; // патч44: координаты маски
               float headM = smoothstep(1.82, 1.76, fp.y) * smoothstep(1.48, 1.58, fp.y) * smoothstep(0.0, 0.06, fp.z);
