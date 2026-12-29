@@ -225,8 +225,8 @@
     const w = WORLDS[r.world] || WORLDS[currentWorld];
     const meta = [typeLabel(r.type), r.feat ? 'feat. ' + r.feat : '', r.date ? RR.fmtDate(r.date) : ''].filter(Boolean).join(' · ');
     const tracks = (r.tracks || []).map((t, i) => {
-      const local = !!t.audioUrl;
-      const sub = local ? 'аудиофайл на сайте' : (t.extUrl && t.extUrl.includes('soundcloud') ? 'SoundCloud' : (t.extUrl ? 'официальная платформа' : ''));
+      const local = !!(t.audioUrl || t.previewUrl);
+      const sub = t.audioUrl ? 'аудиофайл на сайте' : (t.previewUrl ? 'Apple Music · превью 30 сек' : (t.extUrl && t.extUrl.includes('soundcloud') ? 'SoundCloud' : (t.extUrl ? 'официальная платформа' : '')));
       return '<button class="track-row" data-open-track="1" data-rel="' + esc(r.id) + '" data-idx="' + i + '">' +
         '<span class="track-play">' + (local ? '▶' : '♪') + '</span>' +
         '<span class="track-name">' + esc(t.title || ('Трек ' + (i + 1))) + (sub ? '<div class="track-sub">' + esc(sub) + '</div>' : '') + '</span>' +
@@ -260,8 +260,10 @@
     const t = (r.tracks || [])[idx];
     if (!t) return;
     let inner = '';
-    if (t.audioUrl) {
-      inner = '<audio class="track-audio" controls preload="metadata" src="' + esc(t.audioUrl) + '"></audio>' +
+    const playableSrc = t.audioUrl || t.previewUrl || '';
+    if (playableSrc) {
+      inner = (t.previewUrl && !t.audioUrl ? '<p class="muted small" style="margin-bottom:8px">Официальное превью Apple Music (30 сек). Полная версия — по ссылке на Apple Music в карточке релиза.</p>' : '') +
+        '<audio class="track-audio" controls preload="metadata" src="' + esc(playableSrc) + '"></audio>' +
         '<div class="share-row"><button class="btn primary sm" id="trk-playq">Слушать в плеере сайта</button></div>';
     } else if (t.extUrl && t.extUrl.includes('soundcloud')) {
       inner = '<div class="embed-wrap"><iframe title="SoundCloud" width="100%" height="166" scrolling="no" frameborder="no" allow="autoplay" src="' + esc(scWidgetUrl(t.extUrl)) + '"></iframe></div>';
@@ -275,7 +277,7 @@
       title: t.title || r.title,
       content: '<p class="muted" style="margin-bottom:10px">' + esc(r.title) + ' · ' + esc(WORLDS[r.world] ? WORLDS[r.world].name : '') + (t.duration ? ' · ' + esc(t.duration) : '') + '</p>' + inner,
     });
-    if (win && t.audioUrl) {
+    if (win && playableSrc) {
       const b = $('#trk-playq', win.bodyEl);
       if (b) b.addEventListener('click', () => RR.Player.playRelease(r, idx));
     }
@@ -452,9 +454,11 @@
     },
     current() { return this.queue[this.idx] || null; },
     playRelease(release, trackIdx) {
+      if (window.GalPlayer) { try { window.GalPlayer.stop(); } catch (e) { /* ignore */ } }
+      const norm = t => ({ ...t, audioUrl: t.audioUrl || t.previewUrl || '' });
       const all = [];
-      sortedReleases(S().releases || []).filter(r => inWorld(r, r.world || currentWorld)).forEach(r => (r.tracks || []).filter(t => t.audioUrl).forEach(t => all.push({ ...t, release: r })));
-      const mine = (release.tracks || []).filter(t => t.audioUrl);
+      sortedReleases(S().releases || []).filter(r => inWorld(r, r.world || currentWorld)).forEach(r => (r.tracks || []).map(norm).filter(t => t.audioUrl).forEach(t => all.push({ ...t, release: r })));
+      const mine = (release.tracks || []).map(norm).filter(t => t.audioUrl);
       this.queue = all.length ? all : mine.map(t => ({ ...t, release }));
       const start = mine[trackIdx || 0] || mine[0];
       let idx = start ? this.queue.findIndex(t => t.audioUrl === start.audioUrl && t.release && t.release.id === release.id) : 0;
