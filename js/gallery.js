@@ -969,36 +969,24 @@
     if (!letterPts.length) { for (let i = 0; i < 400; i++) letterPts.push([srand(), srand()]); }
     const P = [];
     const pushP = (x, y, z, size, zone, kind) => P.push({ x, y, z, size, zone, kind, seed: srand() * 100 });
-    CAVE_SLOTS.forEach(slot => {
-      const sec = sectionAt(slot.z);
-      const cxL = sec.cx + slot.side * Math.max(2.45, sec.hw - 2.55); // патч26: стоящие буквы у основания стойки со стороны дорожки
-      for (let i = 0; i < 420; i++) {
-        const pt = letterPts[(srand() * letterPts.length) | 0];
-        const u = clamp(pt[0] + (srand() - 0.5) * 0.015, 0, 1);
-        const v = clamp(pt[1] + (srand() - 0.5) * 0.02, 0, 1);
-        pushP(cxL + (srand() - 0.5) * 0.06,
-              0.08 + (1 - v) * 1.25 + (srand() - 0.5) * 0.04,
-              slot.z + slot.side * (u - 0.5) * 2.55 + (srand() - 0.5) * 0.05,
-              1.1 + srand() * 1.0, 0, 1);
-      }
-    });
-    // патч35: AMWA искрами НА ПОЛУ перед каждой стойкой — буквы читаются с ковра, верх букв к стойке
+    // патч36: вертикальные искры-AMWA у стоек убраны — с ковра они смотрелись «кучей»; слово теперь наклонным половым ковром ниже
+    // патч36: AMWA наклонным «ковром» искр у основания каждой стойки (~38° к игроку): строго по маске Canvas, читается при ходьбе
     CAVE_SLOTS.forEach(slot => {
       const secF = sectionAt(slot.z);
       const cxF = secF.cx + slot.side * Math.max(2.45, secF.hw - 2.55);
-      for (let i = 0; i < 300; i++) {
+      for (let i = 0; i < 460; i++) {
         const pt = letterPts[(srand() * letterPts.length) | 0];
-        const u = clamp(pt[0] + (srand() - 0.5) * 0.015, 0, 1);
-        const v = clamp(pt[1] + (srand() - 0.5) * 0.02, 0, 1);
-        pushP(cxF - slot.side * (0.10 + v * 0.95) + (srand() - 0.5) * 0.04,
-              0.10 + (srand() - 0.5) * 0.02,
-              slot.z + slot.side * (u - 0.5) * 2.55 + (srand() - 0.5) * 0.04,
-              1.1 + srand() * 1.1, 0, 2);
+        const u = clamp(pt[0] + (srand() - 0.5) * 0.006, 0, 1);
+        const v = clamp(pt[1] + (srand() - 0.5) * 0.008, 0, 1);
+        pushP(cxF - slot.side * (0.16 + v * 1.05) + (srand() - 0.5) * 0.015,
+              0.07 + (1 - v) * 0.82 + (srand() - 0.5) * 0.012,
+              slot.z + slot.side * (u - 0.5) * 3.0 + (srand() - 0.5) * 0.015,
+              1.3 + srand() * 1.1, 0, 2);
       }
     });
-    for (let i = 0; i < 700; i++) {
+    for (let i = 0; i < 450; i++) { // патч36: пыли у оснований стоек меньше
       const z = 2 + srand() * 76, sec = sectionAt(z), side = srand() < 0.5 ? -1 : 1;
-      pushP(sec.cx + side * (1.9 + srand() * Math.max(0.4, sec.hw - 2.4)), 0.25 + srand() * 3.4, z, 0.4 + srand() * 0.8, zoneFactor(z), 0);
+      pushP(sec.cx + side * (1.9 + srand() * Math.max(0.4, sec.hw - 2.4)), 0.85 + srand() * 3.0, z, 0.4 + srand() * 0.8, zoneFactor(z), 0); // патч36: не у пола
     }
     for (let i = 0; i < 250; i++) {
       const z = 84 + srand() * 70, sec = sectionAt(z);
@@ -3012,28 +3000,30 @@
           return geo;
         };
         shellMat = new THREE.ShaderMaterial({
-          uniforms: { uTime: { value: 0 }, uCamPos: { value: new THREE.Vector3() } },
+          uniforms: { uTime: { value: 0 }, uCamPos: { value: new THREE.Vector3() }, uAudio: { value: 0 } }, // патч36: uAudio — лица в такт музыке
           vertexShader: `
             attribute float aPose; attribute float aPoseI;
             uniform float uTime; // патч35: слоумо-покачивание
-            varying vec3 vN; varying vec3 vWp; varying float vLy; varying float vPh;
+            varying vec3 vN; varying vec3 vWp; varying float vLy; varying float vPh; varying vec3 vLocal;
             void main(){
               float sel = max(step(aPose, -0.5), 1.0 - step(0.5, abs(aPose - aPoseI)));
               vec3 pos = position * sel;
               float hN = clamp(position.y / 2.1, 0.0, 1.0);
               float iPh = instanceMatrix[3][0] * 1.71 + instanceMatrix[3][2] * 2.33;
-              pos.x += sin(uTime * 1.35 + iPh - hN * 1.25) * 0.022 * hN * hN * sel;
-              pos.z += cos(uTime * 1.12 + iPh * 0.83 - hN * 1.25) * 0.016 * hN * hN * sel;
+              pos.x += sin(uTime * 2.2 + iPh - hN * 0.9) * 0.038 * hN * hN * sel; // патч36: концертное покачивание влево-вправо
+              pos.z += cos(uTime * 1.83 + iPh * 0.83 - hN * 0.9) * 0.026 * hN * hN * sel;
+              pos.y += abs(sin(uTime * 2.2 + iPh - hN * 0.9)) * 0.030 * hN * sel; // патч36: лёгкое подпрыгивание в ритм
               vec4 wp4 = modelMatrix * instanceMatrix * vec4(pos, 1.0);
               vWp = wp4.xyz;
               vN = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
               vLy = position.y;
+              vLocal = position; // патч36: локальная позиция для процедурного лица
               vPh = wp4.x * 1.71 + wp4.z * 2.33;
               gl_Position = projectionMatrix * viewMatrix * wp4;
             }`,
           fragmentShader: `
-            varying vec3 vN; varying vec3 vWp; varying float vLy; varying float vPh;
-            uniform float uTime; uniform vec3 uCamPos;
+            varying vec3 vN; varying vec3 vWp; varying float vLy; varying float vPh; varying vec3 vLocal;
+            uniform float uTime; uniform vec3 uCamPos; uniform float uAudio;
             void main(){
               vec3 V = normalize(uCamPos - vWp);
               float rim = 1.0 - max(dot(normalize(vN), V), 0.0);
@@ -3044,6 +3034,15 @@
               float camd = length(uCamPos - vWp);
               edgeCol *= 1.0 - smoothstep(90.0, 180.0, camd) * 0.45;
               vec3 col = mix(innerCol, edgeCol, outline);
+              vec3 fp = vLocal;
+              float headM = smoothstep(1.82, 1.76, fp.y) * smoothstep(1.48, 1.58, fp.y) * smoothstep(0.0, 0.06, fp.z);
+              float eyeBand = smoothstep(0.010, 0.003, abs(length(vec2(abs(fp.x) - 0.045, (fp.y - 1.702) * 1.35)) - 0.019)) * step(1.702, fp.y);
+              float mouthD = length(vec2(fp.x * 1.15, (fp.y - 1.610) * 1.50));
+              float mouthBand = smoothstep(0.011, 0.003, abs(mouthD - 0.021));
+              float mouthFill = smoothstep(0.024, 0.010, mouthD) * 0.45;
+              float faceGlow = clamp(eyeBand + mouthBand + mouthFill, 0.0, 1.0) * headM;
+              vec3 faceCol = vec3(1.55, 0.90, 0.32) * (0.75 + 0.55 * uAudio) * (0.9 + 0.1 * sin(uTime * 2.2 + vPh));
+              col += faceCol * faceGlow * 1.6;
               gl_FragColor = vec4(col * (0.55 + 0.45 * outline), 1.0); // патч34: alpha=1, ноги цельные — вертикальных полос больше нет
               #include <tonemapping_fragment>
               #include <colorspace_fragment>
@@ -3237,6 +3236,7 @@ function updateCrowd() {
     if (crowdMistTexs && crowdMistTexs.length) { for (let i = 0; i < crowdMistTexs.length; i++) { const mt = crowdMistTexs[i]; if (mt && mt.offset) mt.offset.x = ((t * 0.008 * (i % 2 ? 1 : -1)) % 1 + 1) % 1; } } // патч35: медленный дрейф тумана
     if (shellMat && shellMat.uniforms) {
       shellMat.uniforms.uTime.value = t;
+      if (shellMat.uniforms.uAudio) shellMat.uniforms.uAudio.value = audioLevelSm; // патч36: лица светятся в такт
       if (camera && camera.position && shellMat.uniforms.uCamPos.value && shellMat.uniforms.uCamPos.value.copy) shellMat.uniforms.uCamPos.value.copy(camera.position);
     }
     if (ghostMesh || glowMesh) {
