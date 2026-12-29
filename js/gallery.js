@@ -424,7 +424,7 @@
   let _clubCol = null; // патч47: переливаемое клубное свечение (THREE на верхнем уровне ещё null — создаём лениво в updateClubLights)
   const accentSpots = [];
   const clubLights = { spots: [], points: [], mats: [], beams: [] }; // патч47: клубный свет (споты/точки/лучи)
-  let flamePtsMat = null, smokePtsMat = null, movingHeads91 = null, ledScreenMat91 = null, flameNozzleMat = null, flameGlowMat = null, runnerMatRef = null; // патч49+86+91: факелы, дым, moving-heads, LED-экран и ковёр
+  let flamePtsMat = null, smokePtsMat = null, movingHeads91 = null, ledScreenMat91 = null, flagClothMesh = null, flagPoleMesh = null, flagMat93 = null, flagHosts93 = [], flameNozzleMat = null, flameGlowMat = null, runnerMatRef = null; // патч49+86+91: факелы, дым, moving-heads, LED-экран и ковёр
   const amwVeils = [];
   let threeElapsed = 0, introActive = true, introDone = false;
   let camAnim = null, _desPos = null, _desQuat = null;
@@ -2360,8 +2360,10 @@
       const steel = new THREE.MeshStandardMaterial({ color: 0x23262b, roughness: 0.3, metalness: 0.85, envMapIntensity: 0.8 }); // патч91: gunmetal ферм по ТЗ
       const d = fbox(S, 17, 1.1, 8.5, 0, 0.55, 0, deckMat);
       d.castShadow = true;
-      const screenTex = new THREE.TextureLoader().load('media/posolosop/signature-screen-art.jpg');
+      const screenTex = new THREE.TextureLoader().load('media/posolosop/posoloson_backdrop.png', t93 => { try { console.log('LED_ARTWORK_LOADED:', t93.image.width, t93.image.height); } catch (e93l) {} }); // патч96: арт экрана, лог загрузки по ТЗ
       screenTex.colorSpace = THREE.SRGBColorSpace;
+      screenTex.anisotropy = 8; // патч96: ТЗ — anisotropy 8
+      screenTex.minFilter = THREE.LinearMipmapLinearFilter; // патч96: ТЗ — мип-фильтр
       const fascia = new THREE.Mesh(new THREE.PlaneGeometry(16.6, 0.85),
         new THREE.MeshBasicMaterial({ map: screenTex, color: 0x777777 }));
       fascia.position.set(0, 0.55, -4.27); fascia.rotation.y = Math.PI;
@@ -2369,31 +2371,42 @@
       fbox(S, 17, 0.22, 0.05, 0, 0.98, -4.27, new THREE.MeshStandardMaterial({ color: 0x2e3236, metalness: 0.85, roughness: 0.35 })); // патч91: brushed steel бортик по фронту
       fbox(S, 16.8, 0.05, 0.04, 0, 1.07, -4.28, new THREE.MeshStandardMaterial({ color: 0x1a0505, emissive: 0xff3a12, emissiveIntensity: 1.4, roughness: 0.4, metalness: 0.2 })); // патч91: recessed crimson LED-трим по верхней кромке
       for (let vi91 = 0; vi91 < 8; vi91++) fbox(S, 0.55, 0.16, 0.03, -7 + vi91 * 2, 0.28, -4.28, deckMat); // патч91: вент-решётки сабвуферов по фронту
-      ledScreenMat91 = new THREE.ShaderMaterial({ // патч91: LED-видеостена — субпиксели, швы кабинетов, плазма/шоквейв в бит; эмблема из текстуры не перекрывается эффектами
-        uniforms: { uTex: { value: screenTex }, uTime: { value: 0 }, uKick: { value: 0 }, uMid: { value: 0 }, uSnare: { value: 0 } },
+      ledScreenMat91 = new THREE.ShaderMaterial({ // патч96: арт оживает внутри себя — радиальный панч эмблемы, curl-феррофлюид по краям, fwidth-рим; ноль внешних оверлеев, пик <=1.45
+        uniforms: { uTex: { value: screenTex }, uArtworkMap: { value: screenTex }, uTime: { value: 0 }, uKick: { value: 0 }, uMid: { value: 0 }, uSnare: { value: 0 } },
         vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
         fragmentShader: `
-          uniform sampler2D uTex; uniform float uTime, uKick, uMid, uSnare;
+          uniform sampler2D uTex; uniform sampler2D uArtworkMap; uniform float uTime, uKick, uMid, uSnare;
           varying vec2 vUv;
+          float hash92(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
+          float vnoise(vec2 p){ vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
+            return mix(mix(hash92(i), hash92(i + vec2(1.0, 0.0)), u.x), mix(hash92(i + vec2(0.0, 1.0)), hash92(i + vec2(1.0, 1.0)), u.x), u.y); }
+          float fbm92(vec2 p){ float a = 0.5, sm = 0.0; for (int k = 0; k < 4; k++){ sm += a * vnoise(p); p *= 2.03; a *= 0.5; } return sm; }
+          vec2 curlN(vec2 p){ float e = 0.12; float ny1 = fbm92(p + vec2(0.0, e)); float ny0 = fbm92(p - vec2(0.0, e)); float nx1 = fbm92(p + vec2(e, 0.0)); float nx0 = fbm92(p - vec2(e, 0.0)); return vec2(ny1 - ny0, nx0 - nx1) / e * 0.22; }
+          float lum92(vec3 c){ return dot(c, vec3(0.299, 0.587, 0.114)); }
           void main(){
-            vec3 tex = texture2D(uTex, vUv).rgb;
-            float luma = dot(tex, vec3(0.299, 0.587, 0.114));
-            vec2 pc = vUv - vec2(0.5, 0.46);
-            float distC = length(pc * vec2(1.6, 2.6));
-            float shock = sin(distC * 42.0 - uTime * 7.0) * exp(-distC * 3.2) * uKick;
-            float plasma = sin(vUv.x * 21.0 + uTime * 1.7) * sin(vUv.y * 15.0 - uTime * 1.3 + sin(vUv.x * 9.0 + uTime) * 1.5);
-            vec3 glowCol = mix(vec3(0.45, 0.03, 0.02), vec3(0.85, 0.38, 0.06), 0.5 + 0.5 * plasma);
-            float fxAmt = (0.16 + 0.30 * uKick + 0.18 * uSnare + 0.10 * uMid) * (1.0 - smoothstep(0.45, 0.8, luma));
-            vec3 col = tex + glowCol * (0.35 + 0.65 * plasma) * fxAmt + vec3(1.0, 0.55, 0.2) * max(shock, 0.0) * fxAmt * 0.6;
-            vec2 pf = fract(vUv * vec2(13.0, 4.6));
-            float seam = smoothstep(0.0, 0.035, min(min(pf.x, 1.0 - pf.x), min(pf.y, 1.0 - pf.y)));
-            col *= 0.72 + 0.28 * seam;
-            col *= 0.90 + 0.10 * sin(vUv.x * 800.0) * sin(vUv.y * 450.0);
-            col *= 0.72;
+            float centerMask = 1.0 - smoothstep(0.14, 0.34, length((vUv - 0.5) * vec2(1.3, 1.0)));
+            float luma0 = lum92(texture2D(uArtworkMap, vUv).rgb);
+            float isBlackLiquid = (1.0 - smoothstep(0.05, 0.22, luma0)) * (1.0 - centerMask);
+            vec2 logoUv = (vUv - 0.5) * (1.0 - uKick * 0.14 * centerMask) + 0.5;
+            float snrGate = smoothstep(0.45, 0.62, uSnare);
+            logoUv.x += sin(floor(vUv.y * 28.0) + uTime * 40.0) * 0.015 * uSnare * snrGate * centerMask;
+            vec2 fluidOffset = curlN(vUv * 5.0 + vec2(uTime * 0.4, -uTime * 0.3)) * (0.012 + uKick * 0.022) * isBlackLiquid;
+            vec3 tex = texture2D(uArtworkMap, logoUv + fluidOffset).rgb;
+            float lumW = lum92(tex);
+            float edge = clamp(length(fwidth(lumW)) * 6.0, 0.0, 1.0) * centerMask;
+            vec3 col = tex;
+            float redWave = 0.85 + 0.35 * uKick * sin((vUv.x + vUv.y) * 6.0 - uTime * 2.5);
+            float redMask = smoothstep(0.25, 0.42, tex.r);
+            col *= mix(1.0, redWave, redMask);
+            col += vec3(1.0, 0.32, 0.04) * edge * (0.5 + uKick * 2.4);
+            col = min(col, vec3(1.45));
+            float diode = smoothstep(0.15, 0.48, length(fract(vUv * vec2(340.0, 190.0)) - 0.5));
+            col *= mix(1.0, diode, 0.35);
             gl_FragColor = vec4(col, 1.0);
             #include <tonemapping_fragment>
             #include <colorspace_fragment>
           }`,
+        extensions: { derivatives: true }
       });
       const scr = new THREE.Mesh(new THREE.PlaneGeometry(13, 4.6), ledScreenMat91);
       scr.position.set(0, 4.7, 4.35); scr.rotation.y = Math.PI;
@@ -3122,6 +3135,84 @@
           p.posterSide = p.v === 2 ? 1 : -1; p.posterIdx = posterCount++;
         }
       });
+      // патч93: ровно 25 флагов у скелетов с поднятой рукой (v=2/3) вдоль красной дорожки — слоты от сцены в зал, стороны попеременно, центральная ось свободна
+      flagHosts93 = [];
+      try {
+        const flagSlots93 = [];
+        for (let fi93 = 0; fi93 < 25; fi93++) { const zt93 = 158.5 - fi93 * 1.65; flagSlots93.push({ x: sectionAt(zt93).cx + (fi93 % 2 ? -1 : 1) * (3.4 + (fi93 % 3) * 0.55), z: zt93 }); } // патч94: слоты от оси секции (cx), как у самих фанатов
+        flagSlots93.forEach(sl93 => {
+          let best93 = null, bd93 = 100.0; // патч94: радиус поиска хоста 10 м
+          persons.forEach(p => { if ((p.v === 2 || p.v === 3) && p.flagIdx93 === undefined) { const dx93 = p.x - sl93.x, dz93 = p.z - sl93.z, dd93 = dx93 * dx93 + dz93 * dz93; if (dd93 < bd93) { bd93 = dd93; best93 = p; } } });
+          if (best93) { best93.flagIdx93 = flagHosts93.length; best93.flagSide93 = best93.v === 2 ? 1 : -1; flagHosts93.push(best93); }
+        });
+        if (flagHosts93.length) {
+          const poleGeo93 = new THREE.CylinderGeometry(0.02, 0.024, 2.4, 8); // патч94: чуть толще — читается с 15-20 м poleGeo93.translate(0, 1.2, 0); // патч93: древко 2.4 м из поднятой руки
+          flagPoleMesh = new THREE.InstancedMesh(poleGeo93, new THREE.MeshStandardMaterial({ color: 0x1b1b20, roughness: 0.42, metalness: 0.7 }), flagHosts93.length); // патч94: древко ловит свет
+          flagPoleMesh.frustumCulled = false;
+          cityGroup.add(flagPoleMesh);
+          const clothGeo93 = new THREE.PlaneGeometry(1.35, 0.80, 36, 20); clothGeo93.translate(0.675, 0, 0); // патч93: uv.x=0 у древка, 1.0 у свободного края
+          const seedArr93 = new Float32Array(flagHosts93.length), waveArr93 = new Float32Array(flagHosts93.length);
+          for (let fi93 = 0; fi93 < flagHosts93.length; fi93++) seedArr93[fi93] = (fi93 * 0.6180339) % 1;
+          clothGeo93.setAttribute('aSeed', new THREE.InstancedBufferAttribute(seedArr93, 1));
+          const waveAttr93 = new THREE.InstancedBufferAttribute(waveArr93, 1); if (waveAttr93.setUsage) waveAttr93.setUsage(THREE.DynamicDrawUsage); clothGeo93.setAttribute('aWave', waveAttr93); // патч94: гард setUsage
+          const flagTex93 = new THREE.TextureLoader().load('media/posolosop/posoloson_backdrop.png'); flagTex93.colorSpace = THREE.SRGBColorSpace; flagTex93.anisotropy = 8; // патч94: своя загрузка (screenTex — const внутри stage-IIFE, здесь недоступен)
+          flagMat93 = new THREE.ShaderMaterial({ // патч93: GPU ткань — ветер + инерционный хлыст руки + сатин-шиммер арта
+            uniforms: { uArtworkMap: { value: flagTex93 }, uTime: { value: 0 }, uKick: { value: 0 }, uMid: { value: 0 }, uSnare: { value: 0 }, uFlame: { value: 0 } },
+            vertexShader: `
+              uniform float uTime, uKick;
+              attribute float aSeed; attribute float aWave;
+              varying vec2 vUv; varying vec3 vN; varying vec3 vWp;
+              vec3 dispAt93(vec2 q){
+                float pin = q.x;
+                float w1 = sin(q.x * 6.5 - uTime * 5.0 + aSeed * 6.2831) * 0.10;
+                float lagPh = uTime * 4.2 + aSeed * 6.2831 - q.x * 3.0;
+                float w2 = sin(lagPh) * (0.05 + abs(aWave) * 0.20);
+                float zz = (w1 + w2) * pin * pin;
+                float droop = -pow(pin, 1.8) * 0.16 * (1.0 - uKick * 0.45);
+                return vec3(q.x * 1.35 * (1.0 - 0.06 * pin), (q.y - 0.5) * 0.80 + droop, zz);
+              }
+              void main(){
+                vUv = uv;
+                vec3 p0 = dispAt93(uv);
+                vec3 px = dispAt93(uv + vec2(1.0 / 36.0, 0.0));
+                vec3 py = dispAt93(uv + vec2(0.0, 1.0 / 20.0));
+                vec3 nrm = normalize(cross(px - p0, py - p0));
+                vec4 ipos = instanceMatrix * vec4(p0, 1.0);
+                vec4 world = modelMatrix * ipos;
+                vWp = world.xyz;
+                vN = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * nrm);
+                gl_Position = projectionMatrix * viewMatrix * world;
+              }`,
+            fragmentShader: `
+              uniform sampler2D uArtworkMap; uniform float uTime, uKick, uMid, uSnare, uFlame;
+              varying vec2 vUv; varying vec3 vN; varying vec3 vWp;
+              void main(){
+                vec2 fuv = vUv;
+                if (!gl_FrontFacing) fuv.x = 1.0 - fuv.x;
+                vec3 tex = texture2D(uArtworkMap, fuv).rgb;
+                vec3 N = normalize(vN); if (!gl_FrontFacing) N = -N;
+                vec3 V = normalize(cameraPosition - vWp);
+                vec3 L = normalize(vec3(0.35, 0.75, 0.55));
+                float dif = max(dot(N, L), 0.0);
+                vec3 col = tex * (0.58 + 0.55 * dif) + tex * 0.16; // патч94: база выше — флаг не растворяется в тёмной толпе
+                float spec = pow(max(dot(reflect(-L, N), V), 0.0), 18.0);
+                float sheen = pow(1.0 - abs(dot(N, V)), 2.4);
+                col += vec3(1.0, 0.72, 0.45) * spec * (0.35 + uFlame * 0.9 + uKick * 0.3);
+                col += vec3(0.85, 0.30, 0.18) * sheen * (0.18 + uFlame * 0.55 + uMid * 0.25);
+                float lumf = dot(tex, vec3(0.299, 0.587, 0.114));
+                float darkStroke = 1.0 - smoothstep(0.05, 0.18, lumf);
+                col += vec3(0.85, 0.25, 0.06) * darkStroke * (0.10 + uKick * 0.5);
+                gl_FragColor = vec4(col, 1.0);
+                #include <tonemapping_fragment>
+                #include <colorspace_fragment>
+              }`,
+            side: THREE.DoubleSide
+          });
+          flagClothMesh = new THREE.InstancedMesh(clothGeo93, flagMat93, flagHosts93.length);
+          flagClothMesh.frustumCulled = false;
+          cityGroup.add(flagClothMesh);
+        }
+      } catch (e93) { flagHosts93 = []; }
       crowdTotal = persons.length;
       const clothPal = [0x23262b, 0x2c2f36, 0x4a3a30, 0x33455e, 0x5a4a38, 0x6e2a32, 0x2e4a3a, 0x8a7a5c, 0x9c8a70, 0x55617a, 0xb8ac96, 0x74586e, 0x8c4a2f, 0x3d4a55];
       const skinPal = [0xd9b08c, 0xc79b7f, 0xb9886a, 0xe3c09c, 0xa87a5c];
@@ -3822,6 +3913,12 @@
     const vel58x = (ud.xSm - (ud.pxSm === undefined ? ud.xSm : ud.pxSm)) / dt, vel58z = (ud.zSm - (ud.pzSm === undefined ? ud.zSm : ud.pzSm)) / dt; // патч58: скорость роуминга
     ud.pxSm = ud.xSm; ud.pzSm = ud.zSm;
     ud.spdSm = damp50(ud.spdSm || 0, Math.hypot(vel58x, vel58z), 6);
+    { const dx92 = ud.xSm - (ud.pdx92 === undefined ? ud.xSm : ud.pdx92), dz92 = ud.zSm - (ud.pdz92 === undefined ? ud.zSm : ud.pdz92); // патч92: смещение рута за кадр
+      ud.pdx92 = ud.xSm; ud.pdz92 = ud.zSm;
+      const dist92v = Math.hypot(dx92, dz92);
+      ud.dist92 = dist92v;
+      if (dist92v > 0.00001) { ud.mdirX92 = dx92 / dist92v; ud.mdirZ92 = dz92 / dist92v; }
+    }
     if (perfGlbOn57) { // патч58: на шаге — лицом по вектору движения, в покое — грудью строго в зал
       ud.moveW58 = damp50(ud.moveW58 || 0, (ud.spdSm > 0.22 ? 1 : 0), 3.5);
       const yawCrowd58 = Math.PI / 2 + Math.sin(t * 0.17) * 0.10 + (ud.dropF || 0) * Math.sin(t * 0.9) * 0.10;
@@ -3845,29 +3942,53 @@
       ud.headSm68 = damp50(ud.headSm68 || 0, ud.spdSm > 0.12 ? Math.atan2(vel58x, -vel58z) : (ud.headSm68 || 0), 4);
       const walkYaw68 = (ud.spdSm > 0.12 ? Math.max(-0.38, Math.min(0.38, ud.headSm68)) * Math.min(1, ud.spdSm / 0.7) : 0);
       ud.torsoYaw68 = damp50(ud.torsoYaw68 || 0, walkYaw68 + wave68 * 0.44 * (ud.stepDir || 1), 5); // патч69: полупрофиль ±25° на пиках снейра
-      ud.upperG.rotation.set(0.02 + (ud.k1_69 || 0) * 0.08 + Math.sin((ud.beatPhase69 || 0) * 6.2831) * 0.012, Math.max(-0.38, Math.min(0.38, ud.torsoYaw68)), Math.sin(t * 6.3) * 0.02); // патч69+75: грудь — волна лаг-1 + фаза бита; yaw корпуса ±0.55 (с юбкой на тазу бёдра не выходят)
+      ud.upperG.rotation.set(0.02 + (ud.k1_69 || 0) * 0.08 + Math.sin((ud.beatPhase69 || 0) * 6.2831) * 0.012 - (ud.moveBlend92 || 0) * 0.10, Math.max(-0.38, Math.min(0.38, ud.torsoYaw68)), Math.sin(t * 6.3) * 0.02 - performerGrp.rotation.z); // патч69+75: грудь — волна лаг-1 + фаза бита; yaw корпуса ±0.55 (с юбкой на тазу бёдра не выходят)
     }
     // [4] Locomotion (патч70)
     if (performerLegs && performerLegs.length === 2) { // патч68: Knee & Hip Bounce на uKick + степ-цикл от скорости движения (фаза/направление — heading)
-      const spd68 = ud.spdSm || 0, walkW68 = Math.min(1, spd68 / 0.8);
-      const spdNow91 = Math.hypot(vel58x, vel58z); // патч91: мгновенная скорость по смещению за кадр (dx,dz)/dt
-      ud.stanceBlend91 = damp50(ud.stanceBlend91 || 0, spdNow91 > 0.05 ? 1 : 0, 6); // патч91: speed<0.05 — ноги плавно в стойку
-      const stanceBlend91 = ud.stanceBlend91 || 0;
-      ud.gaitPhase91 = (ud.gaitPhase91 || 0) + spdNow91 * 11.0 * dt; // патч91: фаза от ПРОЙДЕННОГО пути: 11 рад/м ≈ шаг 0.28 м при амплитуде бедра 0.15 — без скольжения
-      const ph68 = ud.gaitPhase91 || 0, h68 = ud.headSm68 || 0;
-      const swX68 = -Math.sin(ph68) * 0.15 * stanceBlend91 * Math.cos(h68); // патч91: swing бедра по gaitPhase; амплитуда 0.15 держит containment куртки (аудит81)
-      const swZ68 = Math.max(-0.04, Math.min(0.04, -vel58x * 0.055)) * stanceBlend91; // патч91: отвод бедра пропорционален vx при стрейфе; кламп 0.04 — аудит81
-      const hipKick68 = kick * 0.10 - ud.kickSm68 * 0.10; // патч68: бедро уходит чуть вперёд при приседе — стопа остаётся под телом
-      const standB72 = Math.max(0, Math.sin((ud.beatPhase69 || 0) * 6.2831)) * (1 - stanceBlend91); // патч72+91: в стойке оба колена подкачивают вместе в бит; при ходьбе — stanceBlend
-      performerLegs[0].rotation.x = standB72 * 0.07 + hipKick68 + swX68;
-      performerLegs[1].rotation.x = standB72 * 0.07 + hipKick68 - swX68;
-      performerLegs[0].rotation.z = Math.sin(t * 3.15) * 0.03 + swZ68 + stepK * 0.10;
-      performerLegs[1].rotation.z = -Math.sin(t * 3.15) * 0.03 - swZ68 - stepK * 0.10;
-      const kneeB0 = standB72 * 0.15, kneeB1 = standB72 * 0.15; // патч71+72: оба колена вместе в бит при стойке
-      if (performerLegs[0].userData.knee) performerLegs[0].userData.knee.rotation.x = kneeB0 + Math.max(0, -Math.cos(ph68)) * 0.36 * stanceBlend91 * Math.abs(Math.cos(h68)) + ud.kickSm68 * 0.24 + stepK * 0.5 * (ud.stepDir === 1 ? 1 : 0.15); // патч91: колено строго в swing-фазе (cos); 0.36 — потолок аудита81 (0.65 из ТЗ выводил бы голень из-под полы) // патч68: колено гнётся на uKick и на переносе шага
-      if (performerLegs[1].userData.knee) performerLegs[1].userData.knee.rotation.x = kneeB1 + Math.max(0, Math.cos(ph68)) * 0.36 * stanceBlend91 * Math.abs(Math.cos(h68)) + ud.kickSm68 * 0.24 + stepK * 0.5 * (ud.stepDir === -1 ? 1 : 0.15); // патч91: правая нога в антифазе π
-      [0, 1].forEach(li69 => { const kn69 = performerLegs[li69].userData.knee; if (kn69 && kn69.userData.shoe) kn69.userData.shoe.rotation.x = -(performerLegs[li69].rotation.x + kn69.rotation.x * 0.5); }); // патч91: ankle counter-rotate по ТЗ — плоская стопа в стойке, перекат в толчке // патч69+75: кроссовок компенсирует бедро+колено почти полностью — подошва в плоскости пола, контакт при приседе/шаге
-      if (ud.pelvisP) { ud.pelvisP.position.x = Math.sin(ph68) * 0.035 * stanceBlend91; ud.pelvisP.position.y += Math.abs(Math.cos(ph68)) * 0.04 * stanceBlend91; } // патч91: вес на опорной ноге + двойной bob таза от gaitPhase; патч70: перенос веса
+      const L1_92 = 0.45, L2_92 = 0.49, LT_92 = 0.94, HS_92 = 0.037; // патч92: точные длины: бедро hip-knee, голень knee-shoeпивот, высота подошвы
+      ud.moveBlend92 = damp50(ud.moveBlend92 || 0, (ud.dist92 || 0) > 0.0005 ? 1 : 0, 8); // патч92: вес ходьбы по ТЗ (dist>0.0005 -> 1)
+      const mb92 = ud.moveBlend92 || 0;
+      const A_92 = 0.09 * mb92; // патч92: полуамплитуда шага; ТЗ thetaMax=0.48 (A=0.434) давала q=1.83 аудита92 — колено пробивало полу куртки; кэп 0.09 держит q<=0.95 при нулевом слипе (фаза от пути при любой амплитуде)
+      if ((ud.dist92 || 0) > 0 && A_92 > 0.005) ud.gaitPhase92 = (ud.gaitPhase92 || 0) + ((ud.dist92 || 0) / (2 * A_92)) * Math.PI; // патч92: stride-lock: шаг = 2*A м пути рута на пол-цикла
+      const ph92 = ud.gaitPhase92 || 0;
+      const yaw92 = performerGrp.rotation.y, cosY92 = Math.cos(yaw92), sinY92 = Math.sin(yaw92);
+      const mwx92 = ud.mdirX92 || 0, mwz92 = ud.mdirZ92 || 0;
+      const ldx92 = mwx92 * cosY92 - mwz92 * sinY92, ldz92 = mwx92 * sinY92 + mwz92 * cosY92; // патч92: направление движения в локальном пространстве артиста
+      const phS92 = Math.sin(ph92) <= 0 ? ph92 : ph92 + Math.PI, sdS92 = Math.sin(ph92) <= 0 ? 1 : -1;
+      const offSX92 = -Math.cos(phS92) * A_92 * ldx92, offSZ92 = -Math.cos(phS92) * A_92 * ldz92;
+      const horizS92 = Math.hypot(sdS92 * 0.025 + offSX92, offSZ92);
+      let hipY92 = HS_92 + Math.sqrt(Math.max(LT_92 * LT_92 - horizS92 * horizS92, 0.02)); // патч92: высота таза по вертикальному пролёту опорной ноги
+      hipY92 = Math.max(hipY92, HS_92 + Math.sqrt(LT_92 * LT_92 - 0.000625) - 0.065); // патч92: кап просадки таза 0.065 м
+      hipY92 -= (1 - mb92) * (ud.kickSm68 || 0) * 0.035; // патч92: в стойке колени подкачивают на кик просадкой таза, стопы при этом на полу
+      ud.hipY92 = damp50(ud.hipY92 === undefined ? hipY92 : ud.hipY92, hipY92, 10);
+      performerGrp.position.y = 1.1 + (ud.hipY92 - 0.95) + Math.abs(Math.sin(t * 6.3)) * 0.015 * (1 - mb92); // патч92: рут по высоте таза; баунс только в стойке
+      const rootPitch92 = performerGrp.rotation.x, rootRoll92 = performerGrp.rotation.z; // патч92: компенсация питча/крена рута в бёдрах (ноль-слип в мире)
+      for (let li92 = 0; li92 < 2; li92++) {
+        const sd92 = li92 === 0 ? -1 : 1;
+        const phL92 = ph92 + (sd92 > 0 ? 0 : Math.PI);
+        const offX92 = -Math.cos(phL92) * A_92 * ldx92, offZ92 = -Math.cos(phL92) * A_92 * ldz92;
+        const lift92 = Math.pow(Math.max(0, Math.sin(phL92)), 1.4) * 0.030 * mb92; // патч92: подъём стопы в swing (кэп containment вместо 0.16 ТЗ)
+        let toe92 = 0;
+        if (Math.sin(phL92) <= 0) { const tt92 = ((phL92 % (2 * Math.PI)) - Math.PI) / Math.PI; const toeSs92 = Math.max(0, Math.min(1, (tt92 - 0.62) / 0.38)); toe92 = toeSs92 * toeSs92 * (3 - 2 * toeSs92) * 0.45 * mb92 * (0.35 + 0.65 * Math.abs(ldz92)); } // патч92: toe-off в конце stance, вес по fore-составляющей
+        const footX92 = sd92 * 0.10 + offX92, footZ92 = offZ92, footY92 = HS_92 + lift92 + 0.15 * Math.sin(toe92);
+        const vx92 = footX92 - sd92 * 0.075, vy92 = footY92 - ud.hipY92, vz92 = footZ92;
+        let d92 = Math.sqrt(vx92 * vx92 + vy92 * vy92 + vz92 * vz92);
+        d92 = Math.max(0.1, Math.min(LT_92 - 0.005, d92));
+        const kneeFlex92 = Math.PI - Math.acos(Math.max(-1, Math.min(1, (L1_92 * L1_92 + L2_92 * L2_92 - d92 * d92) / (2 * L1_92 * L2_92)))); // патч92: закон косинусов — сгиб колена строго вперёд
+        const beta92 = Math.atan2(vz92, -vy92);
+        const alpha92 = Math.acos(Math.max(-1, Math.min(1, (L1_92 * L1_92 + d92 * d92 - L2_92 * L2_92) / (2 * L1_92 * d92)))); // патч92: угол бедра над линией hip-ankle
+        const hipG92 = performerLegs[li92];
+        hipG92.rotation.x = -(beta92 + alpha92) + rootPitch92;
+        hipG92.rotation.z = Math.atan2(vx92, Math.hypot(-vy92, vz92)) - rootRoll92;
+        hipG92.rotation.y = 0;
+        const kneeG92 = hipG92.userData.knee;
+        if (kneeG92) {
+          kneeG92.rotation.x = kneeFlex92;
+          if (kneeG92.userData.shoe) kneeG92.userData.shoe.rotation.x = toe92 - hipG92.rotation.x - kneeFlex92; // патч92: подошва плоская в stance, перекат в toe-off
+        }
+      }
+      if (ud.pelvisP) { ud.pelvisP.position.x = Math.sin(ph92) * 0.02 * mb92; ud.pelvisP.position.y += Math.abs(Math.cos(ph92)) * 0.015 * mb92; } // патч92: вес таза по фазе шага
     }
     if (performerArms) { // патч66: левая — капсюль микрофона в 10 см перед ртом (FK-подбор углов); правая — кач ладонью вниз
       performerArms.l.sh.rotation.set(-1.15 + mid * 0.04 * Math.sin(t * 9.0), -0.02, -0.05); // патч84: поза по силуэту image-309 (FK-аудит84) // патч71: анатомич. левое плечо опущено вдоль корпуса (FK зеркально, капсюль у левого угла рта)
@@ -4219,6 +4340,7 @@ function updateCrowd() {
         if (runnerMatRef) runnerMatRef.emissiveIntensity = fEnvB * 0.09; // патч50+86: факелы на сцене — ковёр подсвечен у её кромки, в бит
         if (movingHeads91) movingHeads91.forEach((h91, i91) => { h91.rotation.y = Math.sin(t * 0.35 + i91 * 1.7) * 0.85; h91.rotation.x = -2.0 + Math.sin(t * 0.5 + i91 * 2.3) * 0.28; }); // патч91: moving-heads пан/тилт к собору; пульс конусов — clubLights по uKick/uSnare
         if (ledScreenMat91) { ledScreenMat91.uniforms.uTime.value = t; ledScreenMat91.uniforms.uKick.value = beatBass; ledScreenMat91.uniforms.uMid.value = beatMid; ledScreenMat91.uniforms.uSnare.value = beatSnare; } // патч91: LED-экран в бит
+        if (flagMat93) { flagMat93.uniforms.uTime.value = t; flagMat93.uniforms.uKick.value = beatBass; flagMat93.uniforms.uMid.value = beatMid; flagMat93.uniforms.uSnare.value = beatSnare; flagMat93.uniforms.uFlame.value = flameEnvGlobal; } // патч93: флаги в бит
       } catch (e) { /* факелы не критичны */ }
     }
     if (crowdMistTexs && crowdMistTexs.length) { for (let i = 0; i < crowdMistTexs.length; i++) { const mt = crowdMistTexs[i]; if (mt && mt.offset) mt.offset.x = ((t * 0.008 * (i % 2 ? 1 : -1)) % 1 + 1) % 1; } } // патч35: медленный дрейф тумана
@@ -4281,6 +4403,38 @@ function updateCrowd() {
         crowdPoster.setMatrixAt(p.posterIdx, dP.matrix);
       });
       if (crowdPoster.instanceMatrix) crowdPoster.instanceMatrix.needsUpdate = true;
+    }
+    if (flagHosts93 && flagHosts93.length && flagClothMesh && flagPoleMesh) { try { // патч94: try/catch — флаги косметика, галерею не роняют
+      const dF93 = updateCrowd._f93 || (updateCrowd._f93 = new THREE.Object3D());
+      const upF93 = updateCrowd._fu93 || (updateCrowd._fu93 = new THREE.Vector3());
+      const wArr93 = (flagClothMesh.geometry.getAttribute ? flagClothMesh.geometry.getAttribute('aWave') : null); // патч94: гард (стабы без getAttribute)
+      for (let fi93 = 0; fi93 < flagHosts93.length; fi93++) {
+        const p = flagHosts93[fi93];
+        const side = p.flagSide93 || 1;
+        let pz = p.z, py = (p.baseY || 0) + Math.sin(t * 1.5 * p.sp + p.ph * 3.1) * 0.004 * p.sY + 2.30 * p.sY - beatBass * 0.20 * p.sY + beatSnare * 0.14 * p.sY; // патч93: якорь = рука плаката (uKick/uSnare bounce хоста)
+        if (p.walk) { pz += Math.sin(t * 0.5 * Math.abs(p.walk) + p.ph * 2.7) * ((p.zMax - p.zMin) / 2) * Math.sign(p.walk || 1); py += Math.abs(Math.sin(t * 2.4 * p.sp + p.ph)) * 0.035; }
+        const lx93 = side * 0.44 * p.sXZ, lz93 = 0.19 * p.sXZ;
+        const cyF93 = Math.cos(p.ry), syF93 = Math.sin(p.ry);
+        const hx93 = p.x + lx93 * cyF93 + lz93 * syF93, hz93 = pz - lx93 * syF93 + lz93 * cyF93;
+        const pvx93 = p._fhx93 === undefined ? 0 : (hx93 - p._fhx93), pvz93 = p._fhz93 === undefined ? 0 : (hz93 - p._fhz93);
+        p._fhx93 = hx93; p._fhz93 = hz93;
+        const latVel93 = Math.max(-3, Math.min(3, (pvx93 * cyF93 - pvz93 * syF93) * 22));
+        p._fwave93 = (p._fwave93 || 0) + (latVel93 - (p._fwave93 || 0)) * 0.18; // патч93: сглаженная lateral-скорость руки -> aWave (lag в шейдере)
+        if (wArr93 && wArr93.array) wArr93.array[fi93] = p._fwave93 || 0;
+        dF93.position.set(hx93, py, hz93);
+        dF93.rotation.set(-0.05 + (p._fwave93 || 0) * 0.05, p.ry + Math.sin(t * p.sp * 0.9 + p.ph) * 0.08, side * 0.06 + Math.sin(t * p.sp * 1.7 + p.ph) * 0.04 - (p._fwave93 || 0) * 0.10);
+        dF93.scale.set(p.sXZ, p.sY, p.sXZ);
+        dF93.updateMatrix();
+        flagPoleMesh.setMatrixAt(fi93, dF93.matrix);
+        upF93.set(0, 1.95 * p.sY, 0).applyEuler(dF93.rotation);
+        dF93.position.set(hx93 + upF93.x, py + upF93.y, hz93 + upF93.z);
+        dF93.updateMatrix();
+        flagClothMesh.setMatrixAt(fi93, dF93.matrix);
+      }
+      if (flagPoleMesh.instanceMatrix) flagPoleMesh.instanceMatrix.needsUpdate = true;
+      if (flagClothMesh.instanceMatrix) flagClothMesh.instanceMatrix.needsUpdate = true;
+      if (wArr93) wArr93.needsUpdate = true;
+      } catch (e93u) {}
     }
     if (performerGrp) {
       performerGrp.position.y = 1.1 + Math.abs(Math.sin(t * 1.35)) * 0.012 * (0.5 + audioLevelSm);

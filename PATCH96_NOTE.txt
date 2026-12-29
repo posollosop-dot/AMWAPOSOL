@@ -1,0 +1,15 @@
+ПАТЧ96 — LED-арт-шейдер по формулам ТЗ (Раунд 87 QA)
+Бэкап патча95: /tmp/gallery_backup90.js. Эталон патч85 не тронут.
+
+Ассет: media/posolosop/posoloson_backdrop.png (1672x941, md5 e892f756... = приложенный файл).
+Загрузка: TextureLoader + onLoad console.log("LED_ARTWORK_LOADED:", w, h); SRGB, anisotropy 8, LinearMipmapLinearFilter.
+
+Шейдер экрана (единственная поверхность scr; фасция — на деке ниже, не оверлей):
+centerMask радиальная 1-smoothstep(0.14,0.34,len((uv-.5)*(1.3,1))); панч logoUv (1-uKick*0.14*centerMask);
+isBlackLiquid (1-smoothstep(0.05,0.22,luma))*(1-centerMask); curl-fbm (0.012+uKick*0.022)*isBlackLiquid, сэмпл logoUv+fluidOffset;
+рим fwidth(luma)*6*centerMask * vec3(1,.32,.04)(0.5+uKick*2.4); snare>0.45 slice ±0.015 только центр;
+красная волна 0.85+0.35*uKick*sin((x+y)*6-t*2.5) по redMask; min(col,1.45); диоды 340x190 mix 0.35.
+extensions.derivatives=true. Убраны: rect-зоны/бим/дым/wet-spec/uCamPos/uFlame патча93, camPosVec91.
+
+Проверка: node --check OK; jsdom 31/31 (/tmp/jsdom96.log); показ пересобран, check OK.
+СТАТУС: NOT ACCEPTED до визуальной проверки владельцем + строка LED_ARTWORK_LOADED в консоли.
