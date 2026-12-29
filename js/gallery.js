@@ -670,7 +670,7 @@
     geo.setAttribute('aCity', new THREE.Float32BufferAttribute(cityA, 1));
     geo.setIndex(idx);
     geo.computeVertexNormals();
-    const mat = surfaceMaterial(0.85, 0.08, 0.6);
+    const mat = surfaceMaterial(0.82, 0.08, 0.8);
     shellMesh = new THREE.Mesh(geo, mat);
     shellMesh.receiveShadow = true;
     scene.add(shellMesh);
@@ -707,7 +707,13 @@
     const carpetTex = canvasTex(carpetCv, true, 8);
     carpetTex.wrapS = carpetTex.wrapT = THREE.RepeatWrapping;
     if (carpetTex.repeat && carpetTex.repeat.set) carpetTex.repeat.set(2, 1); // UV уже идёт по длине (z*0.2): без ×8 тайлинг не даёт полос на крупном плане
-    const runnerMat = new THREE.MeshStandardMaterial({ vertexColors: true, map: carpetTex, bumpMap: carpetTex, bumpScale: 0.45, roughness: 0.88, metalness: 0.0, envMapIntensity: 0.85, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+    const carpetHeightCv = paintSurface('#808080', ['rgba(0,0,0,A)', 'rgba(255,255,255,A)', 'rgba(70,70,70,A)'], 0.35, 907);
+    const carpetRoughCv = paintSurface('#d9d9d9', ['rgba(110,110,110,A)', 'rgba(240,240,240,A)', 'rgba(170,170,170,A)'], 0.12, 911);
+    const carpetNormalTex = canvasTex(normalFromHeight(carpetHeightCv, 1.6), false, 8);
+    if (carpetNormalTex.repeat && carpetNormalTex.repeat.set) carpetNormalTex.repeat.set(2, 1);
+    const carpetRoughTex = canvasTex(carpetRoughCv, false, 8);
+    if (carpetRoughTex.repeat && carpetRoughTex.repeat.set) carpetRoughTex.repeat.set(2, 1);
+    const runnerMat = new THREE.MeshStandardMaterial({ vertexColors: true, map: carpetTex, bumpMap: carpetTex, bumpScale: 0.45, normalMap: carpetNormalTex, normalScale: new THREE.Vector2(0.7, 0.7), roughnessMap: carpetRoughTex, roughness: 0.88, metalness: 0.0, envMapIntensity: 0.85, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
     const runner = new THREE.Mesh(rgeo, runnerMat);
     runner.receiveShadow = true;
     scene.add(runner);
@@ -1963,7 +1969,7 @@
       color: 0x8a857c, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.4,
       aoMap: cityNoiseTexture(), aoMapIntensity: 0.45, bumpMap: cityNoiseTexture(), bumpScale: 0.25, fog: false,
     });
-    const goldMat = new THREE.MeshStandardMaterial({ color: 0xc79a2e, metalness: 1.0, roughness: 0.36, envMapIntensity: 1.5, fog: false });
+    const goldMat = new THREE.MeshStandardMaterial({ color: 0xc79a2e, metalness: 1.0, roughness: 0.28, envMapIntensity: 1.9, fog: false });
     const bronzeMat = new THREE.MeshStandardMaterial({ color: 0x9a7a34, metalness: 0.95, roughness: 0.48, envMapIntensity: 1.2, fog: false });
     const roofMat = new THREE.MeshStandardMaterial({ color: 0x39423e, roughness: 0.82, metalness: 0.08, envMapIntensity: 0.4, fog: false });
     const glassMat = new THREE.MeshStandardMaterial({ color: 0x11161d, roughness: 0.12, metalness: 0.1, envMapIntensity: 1.4 });
@@ -2016,14 +2022,18 @@
       cathedralGroup.position.set(axisX, 0, 202);
       cathedralGroup.scale.set(1.08, 1.08, 1.08);
       cityGroup.add(cathedralGroup);
-      const cathSpot = new THREE.SpotLight(0xffd9a8, 300, 170, 0.55, 0.5, 1.4);
+      const cathSpot = new THREE.SpotLight(0xffd9a8, 380, 170, 0.55, 0.5, 1.4);
       cathSpot.position.set(axisX - 18, 4, 168);
       cathSpot.target.position.set(axisX, 42, 202);
       cityGroup.add(cathSpot); cityGroup.add(cathSpot.target);
-      const cathSpot2 = new THREE.SpotLight(0xffe2b8, 230, 170, 0.55, 0.55, 1.4);
+      const cathSpot2 = new THREE.SpotLight(0xffe2b8, 300, 170, 0.55, 0.55, 1.4);
       cathSpot2.position.set(axisX + 18, 4, 168);
       cathSpot2.target.position.set(axisX, 42, 202);
       cityGroup.add(cathSpot2); cityGroup.add(cathSpot2.target);
+      const cathRim = new THREE.SpotLight(0xcfe0ff, 260, 220, 0.42, 0.6, 1.3);
+      cathRim.position.set(axisX + 34, 64, 232);
+      cathRim.target.position.set(axisX, 48, 202);
+      cityGroup.add(cathRim); cityGroup.add(cathRim.target); // патч29: холодный контур купола и колоннады на фоне неба
       // патч27: лучи прожекторов в небо над собором
       const beamMat = new THREE.MeshBasicMaterial({ color: 0xdceaff, transparent: true, opacity: 0.065, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false });
       [[-16, 0.30], [-7, 0.16], [7, -0.16], [16, -0.30]].forEach(bm => {
@@ -3056,8 +3066,16 @@
         dummyH.updateMatrix();
         gr.hm.setMatrixAt(p.idx, dummyH.matrix);
         gr.rm.setMatrixAt(p.idx, dummyH.matrix);
-        if (gr.em) gr.em.setMatrixAt(p.idx, dummyH.matrix);
-        if (gr.hatM && p.hat) gr.hatM.setMatrixAt(p.idx, dummyH.matrix);
+        // патч29 LOD-lite: глаза и шапки видны только вблизи; дальние ряды уходят в туман сцены
+        const d2Cam = camera && camera.position ? (p.x - camera.position.x) * (p.x - camera.position.x) + (p.z - camera.position.z) * (p.z - camera.position.z) : 0;
+        if (gr.em) {
+          if (d2Cam > 1600) { dummyH.scale.set(0, 0, 0); dummyH.updateMatrix(); gr.em.setMatrixAt(p.idx, dummyH.matrix); dummyH.scale.set(p.sXZ, p.sY, p.sXZ); dummyH.updateMatrix(); }
+          else gr.em.setMatrixAt(p.idx, dummyH.matrix);
+        }
+        if (gr.hatM && p.hat) {
+          if (d2Cam > 2025) { dummyH.scale.set(0, 0, 0); dummyH.updateMatrix(); gr.hatM.setMatrixAt(p.idx, dummyH.matrix); dummyH.scale.set(p.sXZ, p.sY, p.sXZ); dummyH.updateMatrix(); }
+          else gr.hatM.setMatrixAt(p.idx, dummyH.matrix);
+        }
         if (crowdPoster && p.posterIdx !== undefined) {
           const dP = updateCrowd._p || (updateCrowd._p = new THREE.Object3D());
           const lx = (p.posterSide || 1) * 0.50 * p.sXZ, lz = 0.12 * p.sXZ;
@@ -3257,7 +3275,7 @@
       rgeo2.computeVertexNormals();
       const roadMesh = new THREE.Mesh(rgeo2, new THREE.MeshStandardMaterial(Object.assign({}, asphaltMapsC, {
         map: cityTex('asphalt_color_clean.jpg', true, maxAniso),
-        color: 0xd8dde2, roughness: 0.5, metalness: 0.0, envMapIntensity: 1.2, side: THREE.DoubleSide,
+        color: 0xd8dde2, roughness: 0.5, metalness: 0.0, envMapIntensity: 1.45, side: THREE.DoubleSide,
         normalScale: new THREE.Vector2(1.5, 1.5),
         polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
       })));
@@ -3962,7 +3980,7 @@
   const POST_FRAG = `
     uniform sampler2D tDiffuse;
     uniform vec2 uRes;
-    uniform float uTime, uExposure, uGrain, uVig, uCA, uHalation, uReveal, uCityGrade;
+    uniform float uTime, uExposure, uGrain, uVig, uCA, uHalation, uReveal, uCityGrade, uBloom;
     uniform vec2 uVel;
     varying vec2 vUv;
     float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -3990,14 +4008,20 @@
         mcol += texture2D(tDiffuse, uv - stepUv*3.2).rgb;
         col = mix(col, mcol / 7.0, clamp(blurAmt / 0.014, 0.0, 1.0) * 0.75);
       }
-      vec3 glow = vec3(0.0);
-      glow += texture2D(tDiffuse, uv + vec2(0.006, 0.0) + d * 0.06).rgb;
-      glow += texture2D(tDiffuse, uv - vec2(0.006, 0.0) + d * 0.06).rgb;
-      glow += texture2D(tDiffuse, uv + vec2(0.0, 0.006) + d * 0.06).rgb;
-      glow += texture2D(tDiffuse, uv - vec2(0.0, 0.006) + d * 0.06).rgb;
-      glow *= 0.25;
+      // селективный блум: яркое (AMWA, кнопки, купол, лучи) мягко светится до ACES, остальное не трогаем
+      vec3 bloom = vec3(0.0);
+      vec2 px = vec2(1.0) / max(uRes, vec2(1.0));
+      for (int i = 0; i < 4; i++) {
+        float ang = 1.5707963 * float(i);
+        vec2 dirT = vec2(cos(ang), sin(ang));
+        bloom += texture2D(tDiffuse, uv + dirT * px * 2.0).rgb;
+        bloom += texture2D(tDiffuse, uv + dirT * px * 7.0).rgb;
+      }
+      bloom *= 0.125;
+      float lumB = dot(bloom, vec3(0.2126, 0.7152, 0.0722));
       float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      col += glow * smoothstep(0.85, 1.7, lum) * uHalation;
+      col += bloom * smoothstep(0.9, 2.4, lumB) * uBloom;
+      col += bloom * smoothstep(0.85, 1.7, lum) * uHalation * 0.5;
       col = aces(col * uExposure);
       // колоргрейд: город холоднее и приглушённее, тени — сине-серые, света — тёплые, мягкая S-кривая
       float lum2 = dot(col, vec3(0.2126, 0.7152, 0.0722));
@@ -4020,7 +4044,7 @@
       uniforms: {
         tDiffuse: { value: null }, uRes: { value: new THREE.Vector2(1, 1) },
         uTime: { value: 0 }, uExposure: { value: 1.05 }, uGrain: { value: 0 }, uReveal: { value: 0 },
-        uVig: { value: 0.48 }, uCA: { value: 0.0009 }, uHalation: { value: 0.12 },
+        uVig: { value: 0.48 }, uCA: { value: 0.0009 }, uHalation: { value: 0.12 }, uBloom: { value: 0.55 },
         uCityGrade: { value: 0 }, uVel: { value: new THREE.Vector2(0, 0) },
         depthTest: false, depthWrite: false,
       },
@@ -4458,7 +4482,7 @@
     scene.fog.color.copy(fogDark).lerp(fogLight, f);
     if (fogCityCol) scene.fog.color.lerp(fogCityCol, cf);
     scene.fog.near = lerp(lerp(18, 22, f), 30, cf);
-    scene.fog.far = lerp(lerp(112, 128, f), 235, cf);
+    scene.fog.far = lerp(lerp(112, 128, f), 195, cf); // патч29: дальняя толпа в атмосферу, собор fog:false резкий
     hemiLight.intensity = lerp(0.62, 1.05, f) * (0.35 + 0.65 * rv);
     hemiLight.color.copy(_c1.setHex(0x4a3038)).lerp(_c2.setHex(0xfff2dd), f);
     hemiLight.groundColor.copy(_c1.setHex(0x140509)).lerp(_c2.setHex(0x9a8a70), f);
@@ -4486,6 +4510,7 @@
       postMat.uniforms.uGrain.value = 0; // белого шума больше нет: зерно отключено полностью
       postMat.uniforms.uReveal.value = rv;
       postMat.uniforms.uVig.value = lerp(0.5, 0.34, f);
+      postMat.uniforms.uBloom.value = 0.5 + cf * 0.18; // патч29: в городе купол и лучи светятся сильнее
       postMat.uniforms.uCityGrade.value = cf;
     } else if (renderer) {
       renderer.toneMappingExposure = lerp(1.05, 1.18, f);
@@ -4816,7 +4841,7 @@
         quality: effectiveQuality, userQuality: quality, three: !!THREE,
         drawCalls: renderer ? renderer.info.render.calls : 0,
         triangles: renderer ? renderer.info.render.triangles : 0,
-        grain: postMat ? postMat.uniforms.uGrain.value : -1,
+        grain: postMat ? postMat.uniforms.uGrain.value : -1, bloom: postMat && postMat.uniforms.uBloom ? postMat.uniforms.uBloom.value : -1,
         reveal: postMat ? postMat.uniforms.uReveal.value : -1,
         loadedTex: exhibits.filter(e => e.loaded).length,
         dither: distTotal, distMax: +distMaxInfl.toFixed(3), distOn: !!distObj, cityOn: !!cityGroup, pile: pileTotal, crowd: crowdTotal, cathedralOn: !!cathedralGroup, performerOn: !!performerGrp, mistOn: !!mistMat, planarOn: !!(waterMat && waterMat.uniforms.uUseRefl && waterMat.uniforms.uUseRefl.value > 0.5),
