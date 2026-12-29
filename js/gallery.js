@@ -2579,7 +2579,10 @@
           const pg2 = posterCv.getContext('2d');
           pg2.fillStyle = '#17120e'; pg2.fillRect(0, 0, 512, 384);
           pg2.strokeStyle = '#c22433'; pg2.lineWidth = 10; pg2.strokeRect(14, 14, 484, 356);
-          pg2.fillStyle = '#f3e8cf'; pg2.font = '900 72px sans-serif'; pg2.textAlign = 'center';
+          pg2.fillStyle = '#f3e8cf'; pg2.textAlign = 'center';
+          let pfs = 78;
+          pg2.font = '900 ' + pfs + 'px sans-serif';
+          while (pg2.measureText && pg2.measureText('AMWAPOSOL').width > 448 && pfs > 28) { pfs -= 4; pg2.font = '900 ' + pfs + 'px sans-serif'; }
           pg2.fillText('AMWAPOSOL', 256, 178);
           pg2.fillStyle = '#ff4a3d'; pg2.font = '900 52px sans-serif';
           pg2.fillText('* * *', 256, 256);
@@ -2649,11 +2652,22 @@
   }
   /* стадийный трек «Прогон»: при приближении к сцене нарастает, остальная музыка затухает */
   let stageAudio = null, stageProx = 0, stageDuckBase = null, stageGestured = false;
+  const stagePlaylist = ["Посол-Прогон.mp3", "ПосоЛосоП - Авторитет.mp3", "AMWA - Гены.mp3", "AMWAPOSOL - FULL.mp3", "AMWAPOSOL - Можно.mp3", "AMWAREMIX Плавно.mp3", "AMWAREMIX ПЛАВНО2.mp3", "ПосоЛосоП - Amwa.mp3", "ПосоЛосоП - Intro.mp3", "ПосоЛосоП - Альянс.mp3", "ПосоЛосоП - Аминь.mp3", "ПосоЛосоП - Ауф.mp3", "ПосоЛосоП - Блаж.mp3", "Посолосоп - Валюм.m4a", "ПосоЛосоП - Вещай.mp3", "ПосоЛосоП - Вчерашний.mp3", "ПосоЛосоП - Доброе утро.mp3", "ПосоЛосоП - Итак.mp3", "ПосоЛосоП - Картина мира.mp3", "ПосоЛосоП - Колесо.mp3", "ПосоЛосоП - Магдалена.mp3", "Посолосоп - Момент.m4a", "ПосоЛосоП - На встречу.mp3", "Посолосоп - На Плаву.m4a", "ПосоЛосоП - Не будет.mp3", "Посолосоп - Не Знаю.mp3", "Посолосоп - Один.mp3", "ПосоЛосоП - Оущет.mp3", "ПосоЛосоП - Помни.mp3", "ПосоЛосоП - Понятие.mp3", "ПосоЛосоП - Посол.mp3", "Посолосоп - Правда.m4a", "ПосоЛосоП - Приветствие.mp3", "ПосоЛосоП - Проектор.mp3", "Посолосоп - Свой Мир.mp3", "ПосоЛосоП - Связь.mp3", "Посолосоп - Сильнейший.mp3", "Посолосоп - Солнц.mp3", "ПосоЛосоП - Я не злой.mp3", "ПосоЛосоП - Я.mp3", "Посолосоп - Ясность.m4a", "ПосоЛосоП-Сигма 2.mp3", "ПосоЛосоП-Сигма.mp3"];
+  let stageIdx = 0;
+  function stageSetTrack(i) {
+    stageIdx = ((i % stagePlaylist.length) + stagePlaylist.length) % stagePlaylist.length;
+    try { stageAudio.src = '/media/music/' + encodeURIComponent(stagePlaylist[stageIdx]); stageAudio.load(); } catch (e) { /* ignore */ }
+  }
   function ensureStageAudio() {
     if (stageAudio) return;
     try {
-      stageAudio = new Audio('/media/music/' + encodeURIComponent('Посол-Прогон.mp3'));
-      stageAudio.loop = true; stageAudio.preload = 'auto'; stageAudio.volume = 0;
+      stageAudio = new Audio();
+      stageAudio.preload = 'auto'; stageAudio.volume = 0;
+      stageSetTrack(0);
+      stageAudio.addEventListener('ended', () => {
+        stageSetTrack(stageIdx + 1);
+        if (stageProx > 0.03 && stageGestured) { const pr2 = stageAudio.play(); if (pr2 && pr2.catch) pr2.catch(() => {}); }
+      });
     } catch (e) { stageAudio = null; }
   }
   try {
@@ -2666,12 +2680,12 @@
       const t = elapsed;
       let d = 999;
       if (camera && camera.position && performerGrp) d = camera.position.distanceTo(performerGrp.position);
-      const target = d < 4 ? 1 : (d > 28 ? 0 : 1 - (d - 4) / 24);
+      const target = d < 3 ? 1 : (d > 100 ? 0 : 1 - (d - 3) / 97); // едва слышно уже от входа в толпу, полная громкость у подиума
       const dtS = Math.min(0.05, Math.max(0, t - (updateStageAudio._l === undefined ? t : updateStageAudio._l)));
       updateStageAudio._l = t;
       stageProx += (target - stageProx) * Math.min(1, dtS * 2.2 + 0.001);
       if (stageProx < 0.002) stageProx = 0;
-      stageAudio.volume = Math.pow(stageProx, 1.4) * 0.92;
+      stageAudio.volume = Math.pow(stageProx, 1.15) * 0.92;
       if (stageGestured && stageProx > 0.03 && stageAudio.paused) { const pr = stageAudio.play(); if (pr && pr.catch) pr.catch(() => {}); }
       if (stageProx <= 0.001 && !stageAudio.paused) stageAudio.pause();
       const duckTargets = [];
