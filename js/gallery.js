@@ -1,7 +1,7 @@
-/* AMWAPOSOL — галерея между двумя мирами (WebGL).
-   Один непрерывный маршрут: тень → переход → мир без тени.
-   Экспонаты — музыкальные релизы; воспроизведение: Apple превью (официальные 30 сек)
-   во встроенном <audio> и SoundCloud через официальный Widget API. */
+/* AMWAPOSOL — трёхмерная галерея между двумя мирами (Three.js / WebGL2).
+   Один непрерывный маршрут: тень → переход → мир без тени с памятью о ней.
+   Экспонаты — музыкальные релизы; воспроизведение: Apple превью (официальные 30 сек,
+   CORS открыт — доступен честный Web Audio Analyser) и SoundCloud через официальный Widget API. */
 (function () {
   'use strict';
   const $ = window.RR.$, $$ = window.RR.$$;
@@ -9,26 +9,45 @@
   const view = document.getElementById('gallery-view');
   const canvas = document.getElementById('gal-canvas');
   if (!view || !canvas) return;
+  const scriptUrl = (document.currentScript && document.currentScript.src) || location.href;
 
-  const HALF_W = 6, HEIGHT = 7, Z_MIN = 3, Z_MAX = 146;
+  const Z_MIN = 3, Z_MAX = 146, EYE_Y = 2.65;
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const lerp = (a, b, t) => a + (b - a) * t;
   function zoneFactor(z) { const t = clamp((z - 56) / 28, 0, 1); return t * t * (3 - 2 * t); }
   function zoneName(z) { return z < 56 ? 'Зал I · Мир тени' : (z < 84 ? 'Переход · память о тени' : 'Зал III · Мир без тени'); }
-  function mixc(c1, c2, t) { return [lerp(c1[0], c2[0], t), lerp(c1[1], c2[1], t), lerp(c1[2], c2[2], t)]; }
+  let seedv = 987654321;
+  function srand() { seedv = (seedv * 16807) % 2147483647; return (seedv - 1) / 2147483646; }
 
-  const cam = { x: 0, y: 2.45, z: 6, yaw: 0, pitch: 0 };
-  let targetZ = 6;
+  /* состояние камеры (routeZ/routeX — семантика для отладки и зон; yaw/pitch — свободный обзор) */
+  const cam = { x: 0, z: 6, yaw: 0, pitch: 0 };
+  let scrollS = 8, targetS = 8, curveLen = 160;
   let mode = 'scroll';
   try { mode = localStorage.getItem('gal_mode') || 'scroll'; } catch (e) { /* ignore */ }
-  let quality = 'full';
-  try { quality = localStorage.getItem('gal_quality') || 'full'; } catch (e) { /* ignore */ }
-  let running = false, raf = null, lastT = 0;
-  let exhibits = [], lastQuads = [], hovered = null, focused = null;
-  let pointer = { x: -9999, y: -9999, inside: false };
+  if (mode !== 'free') mode = 'scroll';
+  function detectQuality() {
+    const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+    const small = Math.min(window.screen && screen.width || 999, window.screen && screen.height || 999) < 820;
+    if (coarse && small) return 'mobile';
+    if ((navigator.hardwareConcurrency || 4) >= 8) return 'ultra';
+    return 'high';
+  }
+  let quality = 'auto';
+  try { quality = localStorage.getItem('gal_quality3') || 'auto'; } catch (e) { /* ignore */ }
+  if (['full', 'lite'].indexOf(quality) >= 0) quality = quality === 'lite' ? 'mobile' : 'auto';
+  if (['ultra', 'high', 'mobile', 'auto'].indexOf(quality) < 0) quality = 'auto';
+  let effectiveQuality = quality === 'auto' ? detectQuality() : quality;
+  let running = false, raf = null, lastT = 0, elapsed = 0;
+  let exhibits = [], hovered = null, focused = null;
+  let THREE = null, threeReady = false;
   const keys = {};
+  let pointer = { x: -9999, y: -9999, nx: 0, ny: 0, inside: false };
   let hintTimer = null;
-
+  let dragging = null;
+  const pointers = new Map();
+  let pinchDist = 0;
+  let audioLevelSm = 0;
+  let qualityState = { dynScale: 1, dynPost: true, dynShadows: true, fpsEma: 60, adaptTimer: 0 };
   /* ================= экспонаты ================= */
   function playsOf(r) { const m = /(\d+)\s+прослуш/.exec(r.desc || ''); return m ? Number(m[1]) : 0; }
   function buildExhibits() {
@@ -56,407 +75,6 @@
     exhibits = list;
     return list;
   }
-
-  /* ================= WebGL ================= */
-  let gl = null, progScene = null, progEx = null, progPts = null;
-  const uCache = new WeakMap(), aCache = new WeakMap();
-  function U(prog, name) { let m = uCache.get(prog); if (!m) { m = {}; uCache.set(prog, m); } if (!(name in m)) m[name] = gl.getUniformLocation(prog, name); return m[name]; }
-  function AL(prog, name) { let m = aCache.get(prog); if (!m) { m = {}; aCache.set(prog, m); } if (!(name in m)) m[name] = gl.getAttribLocation(prog, name); return m[name]; }
-  let exQuadBuf = null;
-  let bufScene = null, sceneCount = 0;
-  let texDark = null, texLight = null, texPlaceholder = null;
-  let glOK = false;
-
-  function shader(type, src) {
-    const sh = gl.createShader(type);
-    gl.shaderSource(sh, src);
-    gl.compileShader(sh);
-    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-      console.error('shader:', gl.getShaderInfoLog(sh));
-      throw new Error('shader compile failed');
-    }
-    return sh;
-  }
-  function program(vsSrc, fsSrc) {
-    const p = gl.createProgram();
-    gl.attachShader(p, shader(gl.VERTEX_SHADER, vsSrc));
-    gl.attachShader(p, shader(gl.FRAGMENT_SHADER, fsSrc));
-    gl.linkProgram(p);
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('program link failed: ' + gl.getProgramInfoLog(p));
-    return p;
-  }
-  const VS_COMMON =
-    'uniform vec3 uCam,uRight,uUp,uFwd; uniform float uScaleX,uScaleY,uProjA,uProjB;\n' +
-    'vec4 proj(vec3 aPos){ vec3 rel=aPos-uCam; float vx=dot(rel,uRight); float vy=dot(rel,uUp); float vz=dot(rel,uFwd); vDist=vz; return vec4(vx*uScaleX, vy*uScaleY, uProjA*vz+uProjB, vz); }\n';
-
-  function initGL() {
-    gl = canvas.getContext('webgl', { antialias: true, alpha: false }) || canvas.getContext('experimental-webgl');
-    if (!gl) throw new Error('no webgl');
-    progScene = program(
-      'attribute vec3 aPos; attribute vec2 aUv; attribute vec3 aCol; attribute float aZone;\n' +
-      'uniform vec3 uCam,uRight,uUp,uFwd; uniform float uScaleX,uScaleY,uProjA,uProjB;\n' +
-      'varying vec2 vUv; varying vec3 vCol; varying float vZone; varying float vDist;\n' +
-      'void main(){ vec3 rel=aPos-uCam; float vx=dot(rel,uRight); float vy=dot(rel,uUp); float vz=dot(rel,uFwd); vDist=vz; vUv=aUv; vCol=aCol; vZone=aZone; gl_Position=vec4(vx*uScaleX, vy*uScaleY, uProjA*vz+uProjB, vz); }',
-      'precision highp float; varying vec2 vUv; varying vec3 vCol; varying float vZone; varying float vDist;\n' +
-      'uniform sampler2D uTexDark,uTexLight; uniform vec3 uFogColor; uniform float uFogNear,uFogFar;\n' +
-      'void main(){ vec3 cD=texture2D(uTexDark,vUv).rgb; vec3 cL=texture2D(uTexLight,vUv).rgb; vec3 col=mix(cD,cL,vZone)*vCol; float f=smoothstep(uFogNear,uFogFar,vDist); col=mix(col,uFogColor,f*0.82); gl_FragColor=vec4(col,1.0); }');
-    progEx = program(
-      'attribute vec3 aPos; attribute vec2 aUv;\n' +
-      'uniform vec3 uCam,uRight,uUp,uFwd; uniform float uScaleX,uScaleY,uProjA,uProjB;\n' +
-      'varying vec2 vUv; varying float vDist;\n' +
-      'void main(){ vec3 rel=aPos-uCam; float vx=dot(rel,uRight); float vy=dot(rel,uUp); float vz=dot(rel,uFwd); vDist=vz; vUv=aUv; gl_Position=vec4(vx*uScaleX, vy*uScaleY, uProjA*vz+uProjB, vz); }',
-      'precision highp float; varying vec2 vUv; varying float vDist;\n' +
-      'uniform sampler2D uTex; uniform float uTime,uHover,uRipAge,uRipOx,uRipOy,uAlpha,uAspect; uniform vec3 uTint;\n' +
-      'void main(){\n' +
-      ' vec2 uv=vUv;\n' +
-      ' vec2 asp=vec2(uAspect,1.0);\n' +
-      ' vec2 mouse=vec2(uRipOx,uRipOy);\n' +
-      ' vec2 dv=(uv-mouse)*asp; float d=length(dv);\n' +
-      ' float decay=exp(-uRipAge*1.4)*exp(-d*3.2);\n' +
-      ' float wave=sin(d*30.0-uRipAge*7.0);\n' +
-      ' vec2 dir = d>0.0001 ? dv/d : vec2(0.0,1.0);\n' +
-      ' uv += dir * wave * decay * uHover * 0.016;\n' +
-      ' uv.x += sin(uv.y*14.0+uTime*0.8)*0.0012*uHover;\n' +
-      ' uv.y += cos(uv.x*11.0+uTime*0.6)*0.0012*uHover;\n' +
-      ' vec3 col=texture2D(uTex, clamp(uv,0.001,0.999)).rgb;\n' +
-      ' float edge=smoothstep(0.0,0.035,vUv.x)*smoothstep(1.0,0.965,vUv.x)*smoothstep(0.0,0.035,vUv.y)*smoothstep(1.0,0.965,vUv.y);\n' +
-      ' col*=mix(0.86,1.0,edge);\n' +
-      ' float fog=smoothstep(34.0,95.0,vDist);\n' +
-      ' gl_FragColor=vec4(col*uTint, uAlpha*(1.0-fog*0.35)); }');
-    progPts = program(
-      'attribute vec3 aPos; attribute float aSize; attribute vec4 aCol;\n' +
-      'uniform vec3 uCam,uRight,uUp,uFwd; uniform float uScaleX,uScaleY,uProjA,uProjB,uPxScale;\n' +
-      'varying vec4 vCol; varying float vDist;\n' +
-      'void main(){ vec3 rel=aPos-uCam; float vx=dot(rel,uRight); float vy=dot(rel,uUp); float vz=dot(rel,uFwd); vDist=vz; vCol=aCol; gl_Position=vec4(vx*uScaleX, vy*uScaleY, uProjA*vz+uProjB, vz); gl_PointSize=clamp(aSize*uPxScale/max(vz,0.5),1.0,7.0); }',
-      'precision highp float; varying vec4 vCol; varying float vDist;\n' +
-      'void main(){ vec2 c=gl_PointCoord*2.0-1.0; float a=smoothstep(1.0,0.15,length(c))*vCol.a*smoothstep(70.0,28.0,vDist); gl_FragColor=vec4(vCol.rgb,a); }');
-    buildStaticGeometry();
-    buildParticles();
-    makeTextures();
-    exhibits.forEach(ex => loadExhibitTexture(ex));
-    glOK = true;
-  }
-
-  function paintedTexture(dark) {
-    const c = document.createElement('canvas'); c.width = c.height = 512;
-    const g = c.getContext('2d');
-    g.fillStyle = dark ? '#4c4540' : '#efe6cf';
-    g.fillRect(0, 0, 512, 512);
-    let seedv = dark ? 11 : 29;
-    const rnd = () => { seedv = (seedv * 16807) % 2147483647; return seedv / 2147483647; };
-    for (let i = 0; i < 900; i++) {
-      const x = rnd() * 512, y = rnd() * 512, len = 20 + rnd() * 110, ang = (rnd() - 0.5) * 0.9 + (rnd() > 0.82 ? Math.PI / 2 : 0);
-      const wdt = 2 + rnd() * 9;
-      const light = rnd() > 0.5;
-      g.save();
-      g.translate(x, y); g.rotate(ang);
-      g.fillStyle = dark
-        ? (light ? 'rgba(210,190,170,' + (0.03 + rnd() * 0.06) + ')' : 'rgba(8,5,6,' + (0.05 + rnd() * 0.10) + ')')
-        : (light ? 'rgba(255,252,240,' + (0.10 + rnd() * 0.16) + ')' : 'rgba(150,130,95,' + (0.04 + rnd() * 0.09) + ')');
-      g.beginPath(); g.ellipse(0, 0, len, wdt, 0, 0, 6.283); g.fill();
-      g.restore();
-    }
-    // пятна
-    for (let i = 0; i < 26; i++) {
-      const x = rnd() * 512, y = rnd() * 512, r = 20 + rnd() * 80;
-      const gr = g.createRadialGradient(x, y, 2, x, y, r);
-      if (dark) { gr.addColorStop(0, 'rgba(10,4,6,' + (0.10 + rnd() * 0.16) + ')'); gr.addColorStop(1, 'rgba(10,4,6,0)'); }
-      else { gr.addColorStop(0, rnd() > 0.6 ? 'rgba(120,20,24,' + (0.04 + rnd() * 0.05) + ')' : 'rgba(255,251,238,' + (0.12 + rnd() * 0.14) + ')'); gr.addColorStop(1, 'rgba(255,251,238,0)'); }
-      g.fillStyle = gr; g.beginPath(); g.arc(x, y, r, 0, 6.283); g.fill();
-    }
-    // трещины / тонкие линии
-    g.lineWidth = 1;
-    for (let i = 0; i < (dark ? 26 : 14); i++) {
-      let x = rnd() * 512, y = rnd() * 512;
-      g.strokeStyle = dark ? 'rgba(5,3,4,0.5)' : 'rgba(110,95,70,0.35)';
-      g.beginPath(); g.moveTo(x, y);
-      const seg = 4 + (rnd() * 6 | 0);
-      for (let s = 0; s < seg; s++) { x += (rnd() - 0.5) * 70; y += rnd() * 36; g.lineTo(x, y); }
-      g.stroke();
-    }
-    // зерно
-    for (let i = 0; i < 2600; i++) {
-      g.fillStyle = dark ? 'rgba(0,0,0,0.16)' : 'rgba(120,100,70,0.10)';
-      g.fillRect(rnd() * 512, rnd() * 512, 1.4, 1.4);
-    }
-    return c;
-  }
-  function uploadCanvasTexture(cv) {
-    const tex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.generateMipmap(gl.TEXTURE_2D);
-    return tex;
-  }
-  function makeTextures() {
-    texDark = uploadCanvasTexture(paintedTexture(true));
-    texLight = uploadCanvasTexture(paintedTexture(false));
-    const pc = document.createElement('canvas'); pc.width = pc.height = 4;
-    const pg = pc.getContext('2d'); pg.fillStyle = '#241a1c'; pg.fillRect(0, 0, 4, 4);
-    texPlaceholder = uploadCanvasTexture(pc);
-  }
-  function loadExhibitTexture(ex) {
-    const im = new Image();
-    im.crossOrigin = 'anonymous';
-    im.onload = () => {
-      try {
-        const tex = gl.createTexture();
-        gl.bindTexture(gl.TEXTURE_2D, tex);
-        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true); // v=1 вверху квада = верх изображения
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, im);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-        gl.generateMipmap(gl.TEXTURE_2D);
-        ex.tex = tex; ex.loaded = true; ex.imgEl = im;
-      } catch (e) { /* останется placeholder */ }
-    };
-    im.onerror = () => { ex.loaded = false; };
-    im.src = ex.imgUrl;
-    ex.img = im;
-  }
-
-  /* ---------- геометрия сцены (дерево/пол/потолок/столбы/арки/рамы/пятна памяти) ---------- */
-  const S_POS = [], S_UV = [], S_COL = [], S_ZONE = [];
-  function sQuad(p1, p2, p3, p4, tint, uvScale) {
-    // p: [x,y,z]; порядок: левый-низ, правый-низ, правый-верх, левый-верх (локально)
-    const order = [p1, p2, p3, p1, p3, p4];
-    order.forEach(p => {
-      S_POS.push(p[0], p[1], p[2]);
-      const u = (p[2] || 0) * (uvScale || 0.14);
-      const v = ((p[0] || 0) * 0.55 + (p[1] || 0)) * 0.16;
-      S_UV.push(u, v);
-      const zn = zoneFactor(p[2] || 0);
-      S_ZONE.push(zn);
-      const m = mixc([1, 1, 1], [1, 1, 1], 0); // tint задаётся множителем ниже через col
-      S_COL.push(tint[0], tint[1], tint[2]);
-    });
-  }
-  function tintFor(base, f) { return mixc(base[0], base[1], f); }
-  function buildStaticGeometry() {
-    S_POS.length = S_UV.length = S_COL.length = S_ZONE.length = 0;
-    const step = 4;
-    for (let z = 0; z < 152; z += step) {
-      const z2 = z + step;
-      const f = zoneFactor(z + step / 2);
-      const wallTint = tintFor([[0.62, 0.42, 0.46], [1.05, 1.02, 0.97]], f);
-      const wallHiTint = tintFor([[0.85, 0.55, 0.55], [1.12, 1.10, 1.05]], f);
-      const floorTint = tintFor([[0.40, 0.28, 0.30], [1.02, 1.0, 0.95]], f);
-      const ceilTint = tintFor([[0.30, 0.22, 0.24], [1.08, 1.06, 1.02]], f);
-      const runTint = tintFor([[1.35, 0.38, 0.42], [0.95, 0.90, 0.78]], f);
-      [-1, 1].forEach(side => {
-        const x = side * HALF_W;
-        sQuad([x, 0, z], [x, 0, z2], [x, 5.6, z2], [x, 5.6, z], wallTint);
-        sQuad([x, 5.6, z], [x, 5.6, z2], [x, HEIGHT, z2], [x, HEIGHT, z], wallHiTint);
-        // красная линия-акцент внизу стены в тени, исчезает к свету
-        if (f < 0.85) {
-          const lt = tintFor([[1.5, 0.35, 0.4], [1.0, 1.0, 1.0]], f);
-          sQuad([x, 0.55, z], [x, 0.55, z2], [x, 0.72, z2], [x, 0.72, z], lt);
-        }
-      });
-      sQuad([-HALF_W, 0, z], [HALF_W, 0, z], [HALF_W, 0, z2], [-HALF_W, 0, z2], floorTint);
-      sQuad([-1.8, 0.03, z], [1.8, 0.03, z], [1.8, 0.03, z2], [-1.8, 0.03, z2], runTint);
-      sQuad([-HALF_W, HEIGHT, z], [HALF_W, HEIGHT, z], [HALF_W, HEIGHT, z2], [-HALF_W, HEIGHT, z2], ceilTint);
-    }
-    // дальняя и ближняя стены
-    const fEnd = zoneFactor(150);
-    sQuad([-HALF_W, 0, 152], [HALF_W, 0, 152], [HALF_W, HEIGHT, 152], [-HALF_W, HEIGHT, 152], tintFor([[0.6, 0.4, 0.45], [1.08, 1.05, 1]], fEnd));
-    sQuad([HALF_W, 0, 0], [-HALF_W, 0, 0], [-HALF_W, HEIGHT, 0], [HALF_W, HEIGHT, 0], [0.5, 0.36, 0.38]);
-    // столбы
-    for (let z = 8; z <= 144; z += 12) {
-      const f = zoneFactor(z);
-      const cP = tintFor([[0.34, 0.24, 0.26], [0.82, 0.79, 0.70]], f);
-      const cCap = tintFor([[0.9, 0.45, 0.4], [1.15, 1.02, 0.72]], f);
-      [-1, 1].forEach(side => {
-        const xi = side * (HALF_W - 0.62), xo = side * (HALF_W - 0.06);
-        sQuad([xi, 0, z], [xo, 0, z], [xo, HEIGHT, z], [xi, HEIGHT, z], cP); // фронтальная грань (uv по z не критичен)
-        sQuad([xo - (xo - xi), 0, z], [xo, 0, z], [xo, HEIGHT, z], [xo - (xo - xi), HEIGHT, z], cP);
-        sQuad([xi - 0.14, HEIGHT * 0.84, z], [xo + 0.14, HEIGHT * 0.84, z], [xo + 0.14, HEIGHT * 0.92, z], [xi - 0.14, HEIGHT * 0.92, z], cCap);
-      });
-    }
-    // арки перехода
-    [56, 84].forEach(z => {
-      const f = zoneFactor(z);
-      const cA = tintFor([[1.05, 0.5, 0.5], [1.18, 1.05, 0.75]], f);
-      const N = 16;
-      for (let i = 0; i < N; i++) {
-        const xa = -HALF_W + (i / N) * HALF_W * 2;
-        const xb = -HALF_W + ((i + 1) / N) * HALF_W * 2;
-        const ya = 4.9 + (1 - (xa / HALF_W) * (xa / HALF_W)) * 1.9;
-        const yb = 4.9 + (1 - (xb / HALF_W) * (xb / HALF_W)) * 1.9;
-        sQuad([xa, ya - 0.55, z - 0.3], [xb, yb - 0.55, z - 0.3], [xb, yb, z - 0.3], [xa, ya, z - 0.3], cA);
-        sQuad([xa, ya - 0.55, z + 0.3], [xb, yb - 0.55, z + 0.3], [xb, yb, z + 0.3], [xa, ya, z + 0.3], cA);
-      }
-    });
-    // пятна памяти в светлой зоне
-    let seedv = 12345;
-    const rnd = () => { seedv = (seedv * 16807) % 2147483647; return seedv / 2147483647; };
-    for (let i = 0; i < 16; i++) {
-      const side = i % 2 === 0 ? -1 : 1;
-      const x = side * (HALF_W - 0.02);
-      const z = 92 + rnd() * 52, w = 1.2 + rnd() * 2.2, y0 = 0.8 + rnd() * 2.4, h = 1.2 + rnd() * 2.0;
-      sQuad([x, y0, z], [x, y0, z + w], [x, y0 + h, z + w], [x, y0 + h, z], [0.5, 0.22, 0.22]);
-    }
-    const buf = gl.createBuffer();
-    bufScene = buf;
-    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-    const interleaved = new Float32Array(S_POS.length / 3 * 9);
-    for (let i = 0, j = 0; i < S_POS.length; i += 3, j += 9) {
-      interleaved[j] = S_POS[i]; interleaved[j + 1] = S_POS[i + 1]; interleaved[j + 2] = S_POS[i + 2];
-      interleaved[j + 3] = S_UV[i / 3 * 2]; interleaved[j + 4] = S_UV[i / 3 * 2 + 1];
-      interleaved[j + 5] = S_COL[i]; interleaved[j + 6] = S_COL[i + 1]; interleaved[j + 7] = S_COL[i + 2];
-      interleaved[j + 8] = S_ZONE[i / 3];
-    }
-    gl.bufferData(gl.ARRAY_BUFFER, interleaved, gl.STATIC_DRAW);
-    sceneCount = S_POS.length / 3;
-  }
-  function frameGeometry() {
-    // рамы экспонатов — в отдельный динамический буфер (позиции+uv+col+zone, та же раскладка)
-    const saved = { P: S_POS.slice(), U: S_UV.slice(), C: S_COL.slice(), Z: S_ZONE.slice() };
-    S_POS.length = S_UV.length = S_COL.length = S_ZONE.length = 0;
-    exhibits.forEach(ex => {
-      const xw = ex.side * HALF_W;
-      const xf = ex.side * (HALF_W - 0.2);
-      const z0 = ex.z - ex.w / 2, z1 = ex.z + ex.w / 2;
-      const yT = ex.yc + ex.h / 2, yB = ex.yc - ex.h / 2;
-      const b = 0.2;
-      const tint = ex.frame === 'gold' ? [1.3, 1.08, 0.55] : (ex.frame === 'dark' ? [0.16, 0.11, 0.12] : [0.85, 0.8, 0.7]);
-      sQuad([xf, yT + b, z0 - b], [xf, yT + b, z1 + b], [xf, yT, z1 + b], [xf, yT, z0 - b], tint);
-      sQuad([xf, yB, z0 - b], [xf, yB, z1 + b], [xf, yB - b, z1 + b], [xf, yB - b, z0 - b], tint);
-      sQuad([xf, yB - b, z0 - b], [xf, yB, z0 - b], [xf, yT, z0 - b], [xf, yT + b, z0 - b], tint);
-      sQuad([xf, yB - b, z1 + b], [xf, yB, z1 + b], [xf, yT, z1 + b], [xf, yT + b, z1 + b], tint);
-      // глубина к стене сверху/снизу
-      sQuad([xw, yT, z0], [xw, yT, z1], [xf, yT, z1], [xf, yT, z0], tint);
-      sQuad([xw, yB, z0], [xw, yB, z1], [xf, yB, z1], [xf, yB, z0], tint);
-    });
-    const buf = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-    const inter = new Float32Array(S_POS.length / 3 * 9);
-    for (let i = 0, j = 0; i < S_POS.length; i += 3, j += 9) {
-      inter[j] = S_POS[i]; inter[j + 1] = S_POS[i + 1]; inter[j + 2] = S_POS[i + 2];
-      inter[j + 3] = S_UV[i / 3 * 2]; inter[j + 4] = S_UV[i / 3 * 2 + 1];
-      inter[j + 5] = S_COL[i]; inter[j + 6] = S_COL[i + 1]; inter[j + 7] = S_COL[i + 2];
-      inter[j + 8] = S_ZONE[i / 3];
-    }
-    gl.bufferData(gl.ARRAY_BUFFER, inter, gl.STATIC_DRAW);
-    const count = S_POS.length / 3;
-    S_POS.length = 0; S_UV.length = 0; S_COL.length = 0; S_ZONE.length = 0;
-    S_POS.push.apply(S_POS, saved.P); S_UV.push.apply(S_UV, saved.U);
-    S_COL.push.apply(S_COL, saved.C); S_ZONE.push.apply(S_ZONE, saved.Z);
-    return { buf, count };
-  }
-  let frameBuf = null, frameCount = 0;
-
-  /* ---------- частицы ---------- */
-  let ptsBuf = null, particles = [];
-  function buildParticles() {
-    particles = [];
-    const n = quality === 'lite' ? 0 : 130;
-    for (let i = 0; i < n; i++) particles.push({
-      x: (Math.random() * 2 - 1) * (HALF_W - 0.7), y: Math.random() * HEIGHT,
-      z: Math.random() * 150, r: 2 + Math.random() * 5, ph: Math.random() * 6.28, sp: 0.2 + Math.random() * 0.7,
-    });
-    ptsBuf = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, ptsBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(Math.max(1, particles.length) * 8), gl.DYNAMIC_DRAW);
-  }
-  function updateParticles(t, dt) {
-    if (!ptsBuf || !particles.length) return;
-    const arr = new Float32Array(particles.length * 8);
-    particles.forEach((p, i) => {
-      p.y += Math.sin(t * 0.0004 + p.ph) * 0.002;
-      p.z -= p.sp * dt * (zoneFactor(p.z) > 0.5 ? -1 : 1) * 0.4;
-      if (p.z < cam.z - 30) p.z += 80;
-      if (p.z > cam.z + 60) p.z -= 80;
-      if (p.y > HEIGHT - 0.2) p.y = 0.3;
-      if (p.y < 0.2) p.y = HEIGHT - 0.3;
-      const f = zoneFactor(p.z);
-      const c = mixc([255, 110, 60], [190, 150, 60], f);
-      const j = i * 8;
-      arr[j] = p.x; arr[j + 1] = p.y; arr[j + 2] = p.z;
-      arr[j + 3] = p.r;
-      arr[j + 4] = c[0] / 255; arr[j + 5] = c[1] / 255; arr[j + 6] = c[2] / 255;
-      arr[j + 7] = 0.5;
-    });
-    gl.bindBuffer(gl.ARRAY_BUFFER, ptsBuf);
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, arr);
-  }
-
-  /* ---------- камера / проекция (JS-зеркало шейдера) ---------- */
-  let VW = 0, VH = 0;
-  function resize() {
-    const dpr = quality === 'lite' ? 1 : Math.min(window.devicePixelRatio || 1, window.innerWidth < 760 ? 1.6 : 1.9);
-    VW = window.innerWidth; VH = window.innerHeight;
-    canvas.width = Math.floor(VW * dpr); canvas.height = Math.floor(VH * dpr);
-    canvas.style.width = VW + 'px'; canvas.style.height = VH + 'px';
-    if (gl) gl.viewport(0, 0, canvas.width, canvas.height);
-  }
-  function camBasis() {
-    const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
-    const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
-    const fwd = [sy * cp, sp, cy * cp];
-    const right = [cy, 0, -sy];
-    const up = [fwd[1] * right[2] - fwd[2] * right[1], fwd[2] * right[0] - fwd[0] * right[2], fwd[0] * right[1] - fwd[1] * right[0]];
-    return { fwd, right, up };
-  }
-  function project(x, y, z) {
-    const b = camBasis();
-    const dx = x - cam.x, dy = y - cam.y, dz = z - cam.z;
-    const vx = dx * b.right[0] + dy * b.right[1] + dz * b.right[2];
-    const vy = dx * b.up[0] + dy * b.up[1] + dz * b.up[2];
-    const vz = dx * b.fwd[0] + dy * b.fwd[1] + dz * b.fwd[2];
-    if (vz <= 0.15) return null;
-    const tan = Math.tan(0.595); // fov/2 ≈ 34°
-    const Fpx = (VH * 0.5) / tan;
-    return { x: VW / 2 + (vx / vz) * Fpx, y: VH / 2 - (vy / vz) * Fpx, z: vz };
-  }
-  function setCamUniforms(prog) {
-    const b = camBasis();
-    const aspect = VW / Math.max(1, VH);
-    const f = 1 / Math.tan(0.595);
-    const near = 0.1, far = 240;
-    gl.uniform3f(U(prog, 'uCam'), cam.x, cam.y, cam.z);
-    gl.uniform3f(U(prog, 'uRight'), b.right[0], b.right[1], b.right[2]);
-    gl.uniform3f(U(prog, 'uUp'), b.up[0], b.up[1], b.up[2]);
-    gl.uniform3f(U(prog, 'uFwd'), b.fwd[0], b.fwd[1], b.fwd[2]);
-    gl.uniform1f(U(prog, 'uScaleX'), f / aspect);
-    gl.uniform1f(U(prog, 'uScaleY'), f);
-    gl.uniform1f(U(prog, 'uProjA'), (far + near) / (far - near));
-    gl.uniform1f(U(prog, 'uProjB'), -(2 * far * near) / (far - near));
-  }
-  function bindSceneAttrs(prog) {
-    const aPos = AL(prog, 'aPos');
-    const aUv = AL(prog, 'aUv');
-    const aCol = AL(prog, 'aCol');
-    const aZone = AL(prog, 'aZone');
-    const stride = 9 * 4;
-    if (aPos >= 0) { gl.enableVertexAttribArray(aPos); gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, stride, 0); }
-    if (aUv >= 0) { gl.enableVertexAttribArray(aUv); gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, stride, 12); }
-    if (aCol >= 0) { gl.enableVertexAttribArray(aCol); gl.vertexAttribPointer(aCol, 3, gl.FLOAT, false, stride, 20); }
-    if (aZone >= 0) { gl.enableVertexAttribArray(aZone); gl.vertexAttribPointer(aZone, 1, gl.FLOAT, false, stride, 32); }
-  }
-
-  function exhibitQuad(ex) {
-    const xf = ex.side * (HALF_W - 0.2);
-    const z0 = ex.z - ex.w / 2, z1 = ex.z + ex.w / 2;
-    const yT = ex.yc + ex.h / 2, yB = ex.yc - ex.h / 2;
-    const u0 = ex.side < 0 ? 0 : 1, u1 = ex.side < 0 ? 1 : 0;
-    const pos = new Float32Array([
-      xf, yT, z0, u0, 1,  xf, yT, z1, u1, 1,  xf, yB, z1, u1, 0,
-      xf, yT, z0, u0, 1,  xf, yB, z1, u1, 0,  xf, yB, z0, u0, 0,
-    ]);
-    if (!exQuadBuf) exQuadBuf = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, exQuadBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, pos, gl.DYNAMIC_DRAW);
-    return exQuadBuf;
-  }
-
   /* ================= Глобальный плеер ================= */
   function safePlay(audio, onOk, onErr) {
     try {
@@ -475,6 +93,7 @@
         this.audio = new Audio();
         this.audio.preload = 'metadata';
         try { this.audio.volume = Math.min(1, Number(localStorage.getItem('gal_vol') ?? 0.85)); } catch (e) { this.audio.volume = 0.85; }
+        try { this.connectAnalyser(); } catch (e) { this._analyser = null; }
         this.audio.addEventListener('timeupdate', () => this.render());
         this.audio.addEventListener('loadedmetadata', () => { if (this.status === 'loading') this.setStatus(this.pendingPlay ? 'playing' : 'paused'); this.render(); });
         this.audio.addEventListener('play', () => { this.setStatus('playing'); });
@@ -483,6 +102,40 @@
         this.audio.addEventListener('error', () => { if (this.current && this.current.kind === 'audio') this.setStatus('error', 'Не удалось загрузить превью в этом браузере. Полная версия — на официальной платформе.'); });
       }
       return this.audio;
+    },
+    /* Web Audio Analyser: только для источников с CORS (Apple preview отдаёт Access-Control-Allow-Origin: *).
+       Для SoundCloud (iframe, сигнал недоступен) аудиореактивность честно отключена. */
+    connectAnalyser() {
+      if (this._analyser || this._analyserFailed || !this.audio) return;
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) { this._analyserFailed = true; return; }
+      try {
+        this._actx = new AC();
+        this._source = this._actx.createMediaElementSource(this.audio);
+        this._gain = this._actx.createGain();
+        this._gain.gain.value = this.audio.volume;
+        this._analyser = this._actx.createAnalyser();
+        this._analyser.fftSize = 256;
+        this._analyser.smoothingTimeConstant = 0.72;
+        this._source.connect(this._gain);
+        this._gain.connect(this._analyser);
+        this._analyser.connect(this._actx.destination);
+        this._graphOn = true;
+        this.audio.volume = 1; // громкостью управляет GainNode, чтобы не было двойного затухания
+        this._freq = new Uint8Array(this._analyser.frequencyBinCount);
+      } catch (e) { this._analyser = null; this._analyserFailed = true; this._graphOn = false; }
+    },
+    resumeAudio() {
+      if (this._actx && this._actx.state === 'suspended') { try { const p = this._actx.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* ignore */ } }
+    },
+    getAudioLevel() {
+      if (!this._analyser || !this.audio || this.audio.paused || !this._freq) return 0;
+      try {
+        this._analyser.getByteFrequencyData(this._freq);
+        let sum = 0; const n = Math.min(10, this._freq.length);
+        for (let i = 1; i < n; i++) sum += this._freq[i];
+        return clamp(sum / Math.max(1, (n - 1) * 255), 0, 1);
+      } catch (e) { return 0; }
     },
     setStatus(st, msg) {
       this.status = st;
@@ -517,6 +170,7 @@
       if (src.kind === 'audio') {
         this.stopSC(false);
         const a = this.ensureAudio();
+        this.resumeAudio();
         a.src = src.src;
         safePlay(a, () => this.setStatus('playing'), () => this.setStatus('paused'));
       } else {
@@ -593,7 +247,8 @@
     },
     setVolume(v) {
       try { localStorage.setItem('gal_vol', String(v)); } catch (e) { /* ignore */ }
-      if (this.audio) this.audio.volume = v;
+      if (this._gain) this._gain.gain.value = v;
+      else if (this.audio) this.audio.volume = v;
       this.scSend('setVolume', Math.round(v * 100));
     },
     fmt(msOrSec, isMs) {
@@ -632,7 +287,7 @@
         '<div class="gp-prog-wrap"><span class="gp-time">' + posLabel + '</span>' +
         '<input class="gp-prog" id="gp-prog" type="range" min="0" max="1000" value="' + Math.round(pos * 1000) + '" aria-label="Прогресс">' +
         '<span class="gp-time">' + durLabel + '</span></div>' +
-        '<label class="gp-vol">🔊 <input id="gp-vol" type="range" min="0" max="1" step="0.05" value="' + (this.audio ? this.audio.volume : 0.85) + '" aria-label="Громкость"></label>' +
+        '<label class="gp-vol">🔊 <input id="gp-vol" type="range" min="0" max="1" step="0.05" value="' + (this._gain ? this._gain.gain.value : (this.audio ? this.audio.volume : 0.85)) + '" aria-label="Громкость"></label>' +
         (c.extUrl && c.extUrl.startsWith('http') ? '<a class="gp-btn small" style="text-decoration:none" href="' + esc(c.extUrl) + '" target="_blank" rel="noopener" aria-label="Открыть на официальной платформе">↗</a>' : '') +
         '<button class="gp-btn small" id="gp-close" type="button" aria-label="Остановить и закрыть плеер">✕</button>' +
         '</div>' +
@@ -741,240 +396,1224 @@
     currentEx = null;
   }
 
-  /* ================= фокус / хит-тест ================= */
-  function pointInQuad(x, y, q) {
-    const pts = [q.A, q.B, q.C, q.D];
-    let inside = false;
-    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
-      const xi = pts[i].x, yi = pts[i].y, xj = pts[j].x, yj = pts[j].y;
-      if (((yi > y) !== (yj > y)) && (x < ((xj - xi) * (y - yi)) / (yj - yi) + xi)) inside = !inside;
+  /* ================= Three.js сцена ================= */
+  let renderer = null, scene = null, camera = null, curve = null, curveSamples = [];
+  let hemiLight = null, keyLight = null, headLight = null;
+  const zoneLights = [];
+  let shellMesh = null, pointsObj = null, pointsMat = null;
+  const membraneMats = [], shaftMats = [], displayMeshes = [];
+  let rt = null, postScene = null, postCam = null, postMat = null, postPass = true, needsRt = true;
+  let freePos = null, freeVel = null;
+  let transActive = false, transT = 0, transDur = 0.85, transFromPos = null, transFromQuat = null;
+  let _v1 = null, _v2 = null, _v3 = null, _q1 = null, _e1 = null, _c1 = null, _c2 = null;
+  const DARK_FOG = null; // инициализируются в initThree (нужен THREE.Color)
+  let fogDark = null, fogLight = null;
+  const PRESETS = {
+    ultra: { dpr: 2, shadows: true, shadowSize: 2048, post: true, samples: 4, particles: 900 },
+    high: { dpr: 1.75, shadows: true, shadowSize: 1024, post: true, samples: 2, particles: 450 },
+    mobile: { dpr: 1.4, shadows: false, shadowSize: 0, post: false, samples: 0, particles: 0 },
+  };
+
+  /* --- параметрическое сечение зала: центр, ширина, высота и глубина ниш меняются по маршруту --- */
+  function sectionAt(z) {
+    const cx = Math.sin(z * 0.045) * 1.5 + Math.sin(z * 0.013 + 1.2) * 0.9;
+    const hw = clamp(6.1 + Math.sin(z * 0.055 + 0.8) * 0.9 + Math.sin(z * 0.021) * 0.5, 5.1, 7.2);
+    const h = clamp(7.2 + Math.sin(z * 0.04 + 2.1) * 0.7 + (z > 84 ? 0.5 : 0), 6.4, 8.1);
+    const ridge = cx + Math.sin(z * 0.05 + 0.4) * 1.25;
+    const depthL = 0.25 + 0.75 * Math.pow(0.5 + 0.5 * Math.sin(z * 0.11), 2);
+    const depthR = 0.25 + 0.75 * Math.pow(0.5 + 0.5 * Math.sin(z * 0.1 + 2.0), 2);
+    const pts = [
+      [cx - hw, 0], [cx - hw - depthL, h * 0.3], [cx - hw * 0.86, h * 0.64], [cx - hw * 0.66, h * 0.84],
+      [ridge, h],
+      [cx + hw * 0.66, h * 0.84], [cx + hw * 0.86, h * 0.64], [cx + hw + depthR, h * 0.3], [cx + hw, 0],
+      [cx - hw, 0],
+    ];
+    const cum = [0];
+    for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+    return { cx, hw, h, ridge, depthL, depthR, pts, cum };
+  }
+  function arcForZ(z) {
+    if (!curveSamples.length) return clamp(z, 3, 140);
+    let best = 0, bd = 1e18;
+    for (let i = 0; i < curveSamples.length; i++) { const d = Math.abs(curveSamples[i].z - z); if (d < bd) { bd = d; best = i; } }
+    return (best / (curveSamples.length - 1)) * curveLen;
+  }
+  function pathPoseAt(s) {
+    const u = clamp(s / Math.max(1, curveLen), 0, 1);
+    const p = curve.getPointAt(u);
+    const p2 = curve.getPointAt(clamp(u + 7 / Math.max(1, curveLen), 0, 1));
+    const fx = p2.x - p.x, fy = p2.y - p.y, fz = p2.z - p.z;
+    const len = Math.max(0.001, Math.hypot(fx, fy, fz));
+    return { pos: p, yaw: Math.atan2(fx, fz), pitch: Math.asin(clamp(fy / len, -1, 1)) };
+  }
+  function wrapAngle(a) { while (a > Math.PI) a -= Math.PI * 2; while (a < -Math.PI) a += Math.PI * 2; return a; }
+
+  /* --- процедурные поверхности: albedo (тень/свет), высота -> normal, шероховатость --- */
+  function makeCanvas(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+  function paintSurface(base, blotches, crackAlpha, seedOff) {
+    const c = makeCanvas(512, 512), g = c.getContext('2d');
+    g.fillStyle = base; g.fillRect(0, 0, 512, 512);
+    let sd = 1234567 + seedOff;
+    const rnd = () => { sd = (sd * 16807) % 2147483647; return sd / 2147483647; };
+    for (let i = 0; i < 520; i++) { // мазки и пятна материала
+      const x = rnd() * 512, y = rnd() * 512, len = 14 + rnd() * 130, ang = (rnd() - 0.5) * 1.1 + (rnd() > 0.85 ? Math.PI / 2 : 0);
+      g.save(); g.translate(x, y); g.rotate(ang);
+      g.fillStyle = blotches[(rnd() * blotches.length) | 0].replace(/A/g, (0.04 + rnd() * 0.10).toFixed(3));
+      g.beginPath(); g.ellipse(0, 0, len, 2 + rnd() * 10, 0, 0, 6.283); g.fill(); g.restore();
     }
-    return inside;
-  }
-  function uvOnQuad(x, y, q) {
-    const distSeg = (px, py, ax, ay, bx, by) => {
-      const dx = bx - ax, dy = by - ay;
-      const t = clamp(((px - ax) * dx + (py - ay) * dy) / Math.max(1e-6, dx * dx + dy * dy), 0, 1);
-      return { t, cx: ax + dx * t, cy: ay + dy * t };
-    };
-    const top = distSeg(x, y, q.A.x, q.A.y, q.B.x, q.B.y);
-    const left = distSeg(x, y, q.A.x, q.A.y, q.D.x, q.D.y);
-    return { u: q.ex.side < 0 ? top.t : 1 - top.t, v: 1 - left.t };
-  }
-  function activateAt(x, y) {
-    for (let i = lastQuads.length - 1; i >= 0; i--) {
-      if (pointInQuad(x, y, lastQuads[i])) { openExhibit(lastQuads[i].ex, true); return true; }
+    for (let i = 0; i < 40; i++) { // локальные повреждения
+      const x = rnd() * 512, y = rnd() * 512, r = 16 + rnd() * 90;
+      const gr = g.createRadialGradient(x, y, 2, x, y, r);
+      gr.addColorStop(0, blotches[(rnd() * blotches.length) | 0].replace(/A/g, (0.10 + rnd() * 0.16).toFixed(3)));
+      gr.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = gr; g.beginPath(); g.arc(x, y, r, 0, 6.283); g.fill();
     }
-    if (focused && Math.hypot(x - VW / 2, y - VH / 2) < 120) { openExhibit(focused.ex, true); return true; }
-    return false;
+    g.lineWidth = 1;
+    for (let i = 0; i < 34; i++) { // микротрещины
+      let x = rnd() * 512, y = rnd() * 512;
+      g.strokeStyle = 'rgba(10,8,8,' + crackAlpha + ')';
+      g.beginPath(); g.moveTo(x, y);
+      const seg = 4 + (rnd() * 6 | 0);
+      for (let k = 0; k < seg; k++) { x += (rnd() - 0.5) * 70; y += rnd() * 38; g.lineTo(x, y); }
+      g.stroke();
+    }
+    for (let i = 0; i < 3000; i++) { // пористость / зерно
+      g.fillStyle = 'rgba(0,0,0,' + (0.05 + rnd() * 0.12) + ')';
+      g.fillRect(rnd() * 512, rnd() * 512, 1.5, 1.5);
+    }
+    return c;
   }
-  function updateFocusAndHover(t) {
-    let best = null, bestScore = 1e18;
-    lastQuads.forEach(q => {
-      const vx = q.cx - VW / 2, vy = q.cy - VH / 2;
-      const score = Math.abs(vx) * 1.4 + Math.abs(vy) + q.dist * 7;
-      if (q.dist < 20 && Math.abs(vx) < VW * 0.26 && score < bestScore) { best = q; bestScore = score; }
+  function normalFromHeight(heightCanvas, strength) {
+    const w = heightCanvas.width, h = heightCanvas.height;
+    const src = heightCanvas.getContext('2d').getImageData(0, 0, w, h).data;
+    const out = makeCanvas(w, h), g = out.getContext('2d');
+    const img = g.createImageData(w, h), dst = img.data;
+    const hv = (x, y) => src[((((y + h) % h) * w) + ((x + w) % w)) * 4] / 255;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const dx = (hv(x + 1, y) - hv(x - 1, y)) * strength;
+      const dy = (hv(x, y + 1) - hv(x, y - 1)) * strength;
+      const inv = 1 / Math.sqrt(dx * dx + dy * dy + 1);
+      const j = (y * w + x) * 4;
+      dst[j] = (-dx * inv * 0.5 + 0.5) * 255;
+      dst[j + 1] = (dy * inv * 0.5 + 0.5) * 255;
+      dst[j + 2] = inv * 255;
+      dst[j + 3] = 255;
+    }
+    g.putImageData(img, 0, 0);
+    return out;
+  }
+  function canvasTex(cv, srgb, maxAniso) {
+    const t = new THREE.CanvasTexture(cv);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = Math.min(8, maxAniso || 4);
+    return t;
+  }
+  let surfDark = null, surfLight = null, surfHeight = null, surfNormal = null, surfRough = null, memoryTex = null;
+  function makeSurfaceTextures(maxAniso) {
+    const darkCv = paintSurface('#2b1d20', ['rgba(6,2,4,A)', 'rgba(84,18,22,A)', 'rgba(160,120,110,A)', 'rgba(30,10,12,A)'], 0.5, 11);
+    const lightCv = paintSurface('#e6dbc3', ['rgba(255,252,240,A)', 'rgba(168,148,112,A)', 'rgba(120,90,64,A)', 'rgba(196,180,150,A)'], 0.28, 29);
+    const heightCv = paintSurface('#808080', ['rgba(0,0,0,A)', 'rgba(255,255,255,A)', 'rgba(70,70,70,A)', 'rgba(200,200,200,A)'], 0.6, 47);
+    const roughCv = paintSurface('#b0b0b0', ['rgba(60,60,60,A)', 'rgba(230,230,230,A)', 'rgba(120,120,120,A)'], 0.15, 71);
+    surfDark = canvasTex(darkCv, true, maxAniso);
+    surfLight = canvasTex(lightCv, true, maxAniso);
+    surfHeight = canvasTex(heightCv, false, maxAniso);
+    surfNormal = canvasTex(normalFromHeight(heightCv, 2.4), false, maxAniso);
+    surfRough = canvasTex(roughCv, false, maxAniso);
+    // пятна памяти: мягкие irregular blobs (alphaMap)
+    const mc = makeCanvas(256, 256), mg = mc.getContext('2d');
+    mg.fillStyle = '#000'; mg.fillRect(0, 0, 256, 256);
+    let sd = 4242; const rnd = () => { sd = (sd * 16807) % 2147483647; return sd / 2147483647; };
+    for (let i = 0; i < 26; i++) {
+      const x = 30 + rnd() * 196, y = 30 + rnd() * 196, r = 18 + rnd() * 70;
+      const gr = mg.createRadialGradient(x, y, 2, x, y, r);
+      gr.addColorStop(0, 'rgba(255,255,255,' + (0.55 + rnd() * 0.45) + ')');
+      gr.addColorStop(1, 'rgba(255,255,255,0)');
+      mg.fillStyle = gr; mg.beginPath(); mg.ellipse(x, y, r * (0.7 + rnd() * 0.8), r * (0.5 + rnd() * 0.7), rnd() * 3, 0, 6.283); mg.fill();
+    }
+    memoryTex = canvasTex(mc, false, maxAniso);
+    memoryTex.wrapS = memoryTex.wrapT = THREE.ClampToEdgeWrapping;
+  }
+  function surfaceMaterial(roughness, metalness, envInt) {
+    const m = new THREE.MeshStandardMaterial({
+      map: surfDark, normalMap: surfNormal, normalScale: new THREE.Vector2(0.85, 0.85),
+      bumpMap: surfHeight, bumpScale: 0.6, roughnessMap: surfRough,
+      roughness: roughness, metalness: metalness, envMapIntensity: envInt, side: THREE.DoubleSide,
     });
-    focused = best;
-    let hov = null;
-    if (pointer.inside) {
-      for (let i = lastQuads.length - 1; i >= 0; i--) {
-        if (pointInQuad(pointer.x, pointer.y, lastQuads[i])) { hov = lastQuads[i]; break; }
+    m.onBeforeCompile = sh => {
+      sh.uniforms.uMapLight = { value: surfLight };
+      sh.vertexShader = 'attribute float aZone;\nvarying float vZone;\n' + sh.vertexShader.replace(
+        '#include <begin_vertex>', '#include <begin_vertex>\n vZone = aZone;');
+      sh.fragmentShader = 'uniform sampler2D uMapLight;\nvarying float vZone;\n' + sh.fragmentShader.replace(
+        '#include <map_fragment>',
+        '#ifdef USE_MAP\n vec4 darkS = texture2D( map, vMapUv );\n vec4 lightS = texture2D( uMapLight, vMapUv );\n diffuseColor *= mix( darkS, lightS, vZone );\n#endif');
+      m.userData.shader = sh;
+    };
+    m.customProgramCacheKey = () => 'surface-zone-v1';
+    return m;
+  }
+  function addZoneAttr(geo, val) {
+    const n = geo.attributes.position.count;
+    const arr = new Float32Array(n).fill(val);
+    geo.setAttribute('aZone', new THREE.BufferAttribute(arr, 1));
+    return geo;
+  }
+
+  /* --- геометрия оболочки: параметрические стены/пол/потолок одним непрерывным телом --- */
+  function buildShell() {
+    const pos = [], uv = [], zone = [];
+    const secs = [];
+    for (let z = -6; z <= 158; z += 4) secs.push({ z, s: sectionAt(z) });
+    const pt = (sec, i) => sec.s.pts[i];
+    const quad = (a, b, c, d, ua, ub, va, vb, za, zb) => {
+      const P = [a, b, c, a, c, d];
+      const U = [ua, ub, ub, ua, ub, ua];
+      const V = [va, vb, vb, va, vb, va];
+      const Z = [za, zb, zb, za, zb, za];
+      P.forEach((p, k) => { pos.push(p[0], p[1], p[2]); uv.push(U[k], V[k]); zone.push(Z[k]); });
+    };
+    for (let k = 0; k < secs.length - 1; k++) {
+      const A = secs[k], B = secs[k + 1];
+      for (let i = 0; i < 9; i++) {
+        const pa = pt(A, i), pb = pt(B, i), pa2 = pt(A, i + 1), pb2 = pt(B, i + 1);
+        quad(
+          [pa[0], pa[1], A.z], [pb[0], pb[1], B.z], [pb2[0], pb2[1], B.z], [pa2[0], pa2[1], A.z],
+          A.z * 0.16, B.z * 0.16, A.s.cum[i] * 0.16, A.s.cum[i + 1] * 0.16,
+          zoneFactor(A.z), zoneFactor(B.z));
       }
     }
-    exhibits.forEach(ex => { ex.hoverTarget = (hov && hov.ex === ex) || (best && best.ex === ex) ? 1 : 0; });
-    if (hov && hovered !== hov.ex) {
-      const uv = uvOnQuad(pointer.x, pointer.y, hov);
-      hov.ex.ripOx = uv.u; hov.ex.ripOy = uv.v;
-      hov.ex.ripStart = t / 1000;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    geo.setAttribute('aZone', new THREE.Float32BufferAttribute(zone, 1));
+    geo.computeVertexNormals();
+    const mat = surfaceMaterial(0.92, 0.05, 0.35);
+    shellMesh = new THREE.Mesh(geo, mat);
+    shellMesh.receiveShadow = true;
+    scene.add(shellMesh);
+    // торцевые стены
+    const capMat = surfaceMaterial(0.95, 0.02, 0.25);
+    [[-6.2, 0, 0], [158.4, Math.PI, zoneFactor(150)]].forEach(cfg => {
+      const g2 = addZoneAttr(new THREE.PlaneGeometry(17, 9.5, 1, 1), cfg[2]);
+      const mesh = new THREE.Mesh(g2, capMat);
+      const sec = sectionAt(cfg[0]);
+      mesh.position.set(sec.cx, 4.4, cfg[0]);
+      mesh.rotation.y = cfg[1];
+      mesh.receiveShadow = true;
+      scene.add(mesh);
+    });
+    // красная дорожка-ось маршрута: к свету переходит в золотую
+    const rpos = [], rcol = [], ruv = [], ridx = [];
+    const cDark = new THREE.Color(0x6e141c), cLight = new THREE.Color(0xb99c5e);
+    secs.forEach((e, k) => {
+      const c = _c1 ? _c1.copy(cDark).lerp(cLight, zoneFactor(e.z)) : new THREE.Color().copy(cDark).lerp(cLight, zoneFactor(e.z));
+      rpos.push(e.s.cx - 1.7, 0.03, e.z, e.s.cx + 1.7, 0.03, e.z);
+      rcol.push(c.r, c.g, c.b, c.r, c.g, c.b);
+      ruv.push(0, e.z * 0.2, 1, e.z * 0.2);
+      if (k > 0) { const a = (k - 1) * 2; ridx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+    });
+    const rgeo = new THREE.BufferGeometry();
+    rgeo.setAttribute('position', new THREE.Float32BufferAttribute(rpos, 3));
+    rgeo.setAttribute('color', new THREE.Float32BufferAttribute(rcol, 3));
+    rgeo.setAttribute('uv', new THREE.Float32BufferAttribute(ruv, 2));
+    rgeo.setIndex(ridx);
+    rgeo.computeVertexNormals();
+    const runner = new THREE.Mesh(rgeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.25, envMapIntensity: 0.7, side: THREE.DoubleSide }));
+    runner.receiveShadow = true;
+    scene.add(runner);
+  }
+
+  function gradientColor(darkHex, lightHex, t) {
+    return new THREE.Color(darkHex).lerp(new THREE.Color(lightHex), t);
+  }
+  function buildArchitecture() {
+    const group = new THREE.Group();
+    scene.add(group);
+    const dummy = new THREE.Object3D();
+    // колонны (инстансинг) с градиентом материала по маршруту
+    const colZs = [];
+    for (let z = 4; z <= 152; z += 8) colZs.push(z);
+    const colGeo = new THREE.CylinderGeometry(0.24, 0.36, 1, 10);
+    colGeo.translate(0, 0.5, 0);
+    const colMat = new THREE.MeshStandardMaterial({ roughness: 0.5, metalness: 0.45, envMapIntensity: 0.8 });
+    const cols = new THREE.InstancedMesh(colGeo, colMat, colZs.length * 2);
+    const capGeo = new THREE.BoxGeometry(0.95, 0.22, 0.6);
+    const capMat = new THREE.MeshStandardMaterial({ roughness: 0.38, metalness: 0.7, envMapIntensity: 1.0 });
+    const caps = new THREE.InstancedMesh(capGeo, capMat, colZs.length * 2);
+    let ci = 0;
+    colZs.forEach(z => {
+      const sec = sectionAt(z), f = zoneFactor(z);
+      [-1, 1].forEach(side => {
+        const hh = sec.h * 0.62;
+        dummy.position.set(sec.cx + side * (sec.hw - 0.5), 0, z);
+        dummy.rotation.set(0, 0, -side * 0.02);
+        dummy.scale.set(1, hh, 1);
+        dummy.updateMatrix();
+        cols.setMatrixAt(ci, dummy.matrix);
+        cols.setColorAt(ci, gradientColor(0x2b1418, 0xd9c9a3, f));
+        dummy.position.y = hh + 0.08;
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        caps.setMatrixAt(ci, dummy.matrix);
+        caps.setColorAt(ci, gradientColor(0x7a1620, 0xcaa64a, f));
+        ci++;
+      });
+    });
+    cols.castShadow = true; cols.receiveShadow = true;
+    group.add(cols); group.add(caps);
+    // арки: полукружия через весь зал, масштаб дышит по маршруту
+    const archZs = [];
+    for (let z = 10; z <= 154; z += 12) archZs.push(z);
+    const archGeo = new THREE.TorusGeometry(1, 0.05, 10, 36, Math.PI);
+    const archMat = new THREE.MeshStandardMaterial({ roughness: 0.42, metalness: 0.5, envMapIntensity: 0.9 });
+    const arches = new THREE.InstancedMesh(archGeo, archMat, archZs.length);
+    archZs.forEach((z, i) => {
+      const sec = sectionAt(z);
+      dummy.position.set(sec.cx, sec.h * 0.56, z);
+      dummy.rotation.set(0, 0, (srand() - 0.5) * 0.02);
+      dummy.scale.set(sec.hw - 0.1, sec.h * 0.44, 1);
+      dummy.updateMatrix();
+      arches.setMatrixAt(i, dummy.matrix);
+      arches.setColorAt(i, gradientColor(0x3a1116, 0xe3d3a5, zoneFactor(z)));
+    });
+    group.add(arches);
+    // светлые рёбра-пилястры в третьей зоне
+    const finZs = [];
+    for (let z = 88; z <= 150; z += 6) finZs.push(z);
+    const finGeo = new THREE.BoxGeometry(0.16, 1, 0.7);
+    finGeo.translate(0, 0.5, 0);
+    const finMat = new THREE.MeshStandardMaterial({ roughness: 0.45, metalness: 0.35, envMapIntensity: 0.9 });
+    const fins = new THREE.InstancedMesh(finGeo, finMat, finZs.length * 2);
+    let fi = 0;
+    finZs.forEach(z => {
+      const sec = sectionAt(z);
+      [-1, 1].forEach(side => {
+        dummy.position.set(sec.cx + side * (sec.hw - 0.35), 0.9, z);
+        dummy.rotation.set(0, -side * 0.18 + (srand() - 0.5) * 0.15, 0);
+        dummy.scale.set(1, 2.1 + srand() * 1.3, 1);
+        dummy.updateMatrix();
+        fins.setMatrixAt(fi, dummy.matrix);
+        fins.setColorAt(fi, gradientColor(0xd9c9a3, 0xf0e3c0, clamp((z - 88) / 62, 0, 1)));
+        fi++;
+      });
+    });
+    group.add(fins);
+    // органические массы тёмной зоны (деформация вершин, не примитивы)
+    const rockGeo = makeRockGeometry(3.1);
+    const rockMat = new THREE.MeshPhysicalMaterial({ color: 0x1a090c, roughness: 0.38, metalness: 0.08, clearcoat: 0.55, clearcoatRoughness: 0.5, envMapIntensity: 0.7 });
+    for (let i = 0; i < 10; i++) {
+      const z = 6 + i * 5 + srand() * 3;
+      const sec = sectionAt(z), side = i % 2 === 0 ? -1 : 1;
+      const rock = new THREE.Mesh(i % 3 === 0 ? makeRockGeometry(1 + i) : rockGeo, rockMat);
+      rock.position.set(sec.cx + side * (sec.hw - 1.3 - srand()), 0.25 + srand() * 0.7, z);
+      rock.scale.set(0.7 + srand() * 1.1, 0.55 + srand() * 0.9, 0.8 + srand() * 1.3);
+      rock.rotation.set(srand() * 3, srand() * 3, srand() * 3);
+      rock.castShadow = true; rock.receiveShadow = true;
+      group.add(rock);
     }
-    hovered = hov ? hov.ex : null;
-    const label = document.getElementById('gal-focus');
-    if (label) {
-      const show = best || hov;
-      if (show) {
-        const q = show === hov ? hov : best;
-        const topY = Math.min(q.A.y, q.B.y);
-        label.style.opacity = '1';
-        label.style.transform = 'translate(-50%,-100%) translate(' + q.cx + 'px,' + (topY - 12) + 'px)';
-        const key = q.ex.title;
-        if (label.__key !== key) { label.__key = key; label.innerHTML = '<b>' + esc(q.ex.title) + '</b><span>нажмите — открыть и слушать</span>'; }
-      } else { label.style.opacity = '0'; label.__key = ''; }
+    // щупальца-жилы вдоль тёмных стен
+    const tendrilMat = new THREE.MeshPhysicalMaterial({ color: 0x120406, roughness: 0.3, metalness: 0.05, clearcoat: 0.7, clearcoatRoughness: 0.4, envMapIntensity: 0.6 });
+    for (let i = 0; i < 7; i++) {
+      const side = i % 2 === 0 ? -1 : 1;
+      const z0 = 4 + i * 6 + srand() * 3;
+      const pts = [];
+      for (let k = 0; k < 6; k++) {
+        const zz = z0 + k * (2.2 + srand() * 1.4);
+        const sec = sectionAt(zz);
+        pts.push(new THREE.Vector3(sec.cx + side * (sec.hw - 0.5 - srand() * 0.9), 0.4 + (k % 2 ? 1.7 : 0.5) + srand() * 1.2, zz));
+      }
+      const tube = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 40, 0.05 + srand() * 0.05, 6), tendrilMat);
+      group.add(tube);
+    }
+    // пятна памяти в светлой зоне (следы тёмного мира)
+    const patchMat = new THREE.MeshStandardMaterial({ color: 0x331016, alphaMap: memoryTex, transparent: true, roughness: 1, metalness: 0, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, envMapIntensity: 0.2 });
+    for (let i = 0; i < 12; i++) {
+      const z = 90 + srand() * 58, sec = sectionAt(z), side = i % 2 === 0 ? -1 : 1;
+      const p = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), patchMat);
+      p.position.set(sec.cx + side * (sec.hw - 0.28), 1.2 + srand() * 2.6, z);
+      p.rotation.y = side < 0 ? Math.PI / 2 : -Math.PI / 2;
+      p.scale.set(1.6 + srand() * 2.2, 1.1 + srand() * 1.8, 1);
+      group.add(p);
+    }
+    for (let i = 0; i < 4; i++) {
+      const z = 96 + srand() * 48, sec = sectionAt(z);
+      const p = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), patchMat);
+      p.position.set(sec.cx + (srand() - 0.5) * 4, 0.045, z);
+      p.rotation.set(-Math.PI / 2, 0, srand() * 3);
+      p.scale.set(2.2 + srand() * 2, 1.6 + srand() * 1.6, 1);
+      group.add(p);
+    }
+    // финальный портал и входное кольцо
+    const endSec = sectionAt(150);
+    const ringMat = new THREE.MeshStandardMaterial({ color: 0xcaa64a, emissive: 0x8a6d2a, emissiveIntensity: 0.8, metalness: 0.9, roughness: 0.3, envMapIntensity: 1.2 });
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(2.7, 0.09, 12, 64), ringMat);
+    ring.position.set(endSec.cx, 3.4, 150);
+    group.add(ring);
+    const disc = new THREE.Mesh(new THREE.CircleGeometry(2.55, 48), new THREE.MeshBasicMaterial({ color: 0xf3e8cf, transparent: true, opacity: 0.13, side: THREE.DoubleSide, depthWrite: false }));
+    disc.position.copy(ring.position);
+    group.add(disc);
+    const startRing = new THREE.Mesh(new THREE.TorusGeometry(2.2, 0.07, 10, 48), new THREE.MeshStandardMaterial({ color: 0x5a141c, emissive: 0x3d0a10, emissiveIntensity: 0.7, metalness: 0.6, roughness: 0.4 }));
+    const stSec = sectionAt(-4);
+    startRing.position.set(stSec.cx, 3.1, -4);
+    group.add(startRing);
+    return group;
+  }
+  function makeRockGeometry(sd) {
+    const geo = new THREE.IcosahedronGeometry(1, 2);
+    const posA = geo.attributes.position;
+    const v = new THREE.Vector3();
+    for (let i = 0; i < posA.count; i++) {
+      v.fromBufferAttribute(posA, i);
+      const n = v.clone().normalize();
+      const k = 1 + 0.3 * Math.sin(5 * n.x + sd) * Math.sin(4 * n.y + sd * 1.7) + 0.16 * Math.sin(9 * n.z + sd * 2.3);
+      v.multiplyScalar(k);
+      posA.setXYZ(i, v.x, v.y * 0.8, v.z);
+    }
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  /* --- мембраны: органические поверхности с доменным варпом (тёмная зона) и дымкой (светлая) --- */
+  const MEMBRANE_FRAG = `
+    uniform float uTime, uSeed, uZone, uIntensity, uAudio;
+    uniform vec3 uDeep, uPale, uFogColor;
+    uniform float uFogNear, uFogFar;
+    varying vec2 vUv; varying vec3 vN; varying vec3 vV; varying float vDepth;
+    float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    float noise(vec2 p){
+      vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+      return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+    }
+    float fbm(vec2 p){
+      float s = 0.0, a = 0.55;
+      for(int k = 0; k < 3; k++){ s += a * noise(p); p = p * 2.03 + vec2(17.3, 9.1); a *= 0.5; }
+      return s;
+    }
+    void main(){
+      vec2 q = vUv * vec2(3.0, 2.0) + uSeed;
+      float warp = noise(q * 1.4 + vec2(uTime * 0.05, -uTime * 0.032));
+      float n = fbm(q + warp * 1.3 + vec2(0.0, uTime * 0.02));
+      float edge = smoothstep(0.0, 0.18, vUv.x) * smoothstep(1.0, 0.82, vUv.x) * smoothstep(0.0, 0.22, vUv.y) * smoothstep(1.0, 0.78, vUv.y);
+      float fres = pow(1.0 - abs(dot(normalize(vN), normalize(vV))), 2.0);
+      vec3 col = mix(uDeep, uPale, clamp(uZone + (n - 0.5) * 0.35, 0.0, 1.0));
+      col += fres * 0.3 * mix(vec3(0.55, 0.08, 0.08), vec3(0.95, 0.85, 0.6), uZone);
+      float alpha = edge * uIntensity * (0.16 + 0.55 * n) * (1.0 + uAudio * 0.25) + fres * 0.14 * edge;
+      float fogF = smoothstep(uFogNear, uFogFar, vDepth);
+      col = mix(col, uFogColor, fogF * 0.7);
+      gl_FragColor = vec4(col, alpha);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`;
+  const MEMBRANE_VERT = `
+    uniform float uTime, uSeed;
+    varying vec2 vUv; varying vec3 vN; varying vec3 vV; varying float vDepth;
+    void main(){
+      vUv = uv;
+      vec3 pos = position;
+      float w = sin(pos.x * 1.8 + uTime * 0.7 + uSeed) * sin(pos.y * 1.5 - uTime * 0.5);
+      pos.z += w * 0.14;
+      vec4 mv = modelViewMatrix * vec4(pos, 1.0);
+      vN = normalMatrix * normal;
+      vV = -mv.xyz;
+      vDepth = -mv.z;
+      gl_Position = projectionMatrix * mv;
+    }`;
+  function buildMembranes() {
+    const spots = [
+      { z: 20, side: -1 }, { z: 38, side: 1 }, { z: 56, side: -1 },
+      { z: 72, side: 1 }, { z: 96, side: -1 }, { z: 118, side: 1 },
+    ];
+    const geoBase = new THREE.PlaneGeometry(4.6, 2.8, 20, 12);
+    const pa = geoBase.attributes.position;
+    for (let i = 0; i < pa.count; i++) {
+      const x = pa.getX(i), y = pa.getY(i);
+      const bulge = Math.sin((x / 4.6 + 0.5) * Math.PI) * Math.sin((y / 2.8 + 0.5) * Math.PI);
+      pa.setZ(i, bulge * 0.4);
+    }
+    geoBase.computeVertexNormals();
+    spots.forEach(sp => {
+      const sec = sectionAt(sp.z);
+      const mat = new THREE.ShaderMaterial({
+        vertexShader: MEMBRANE_VERT, fragmentShader: MEMBRANE_FRAG,
+        uniforms: {
+          uTime: { value: 0 }, uSeed: { value: srand() * 20 }, uZone: { value: zoneFactor(sp.z) },
+          uIntensity: { value: sp.z < 84 ? 0.95 : 0.55 }, uAudio: { value: 0 },
+          uDeep: { value: new THREE.Color(0x2e0a12) }, uPale: { value: new THREE.Color(0xdccdaa) },
+          uFogColor: { value: new THREE.Color(0x0b0206) }, uFogNear: { value: 16 }, uFogFar: { value: 95 },
+        },
+        transparent: true, depthWrite: false, side: THREE.DoubleSide,
+      });
+      membraneMats.push(mat);
+      const mesh = new THREE.Mesh(geoBase, mat);
+      mesh.position.set(sec.cx + sp.side * (sec.hw - 1.0), 3.4, sp.z);
+      mesh.rotation.set(0.05, sp.side < 0 ? Math.PI / 2 : -Math.PI / 2, 0.04 * sp.side);
+      mesh.renderOrder = 5;
+      scene.add(mesh);
+    });
+  }
+
+  /* --- столбы света в переходе и светлой зоне --- */
+  function buildShafts() {
+    const geo = new THREE.CylinderGeometry(0.5, 2.0, 10, 18, 1, true);
+    const spots = [60, 78, 96, 114, 132];
+    spots.forEach((z, i) => {
+      const sec = sectionAt(z);
+      const mat = new THREE.ShaderMaterial({
+        uniforms: {
+          uTime: { value: 0 }, uIntensity: { value: zoneFactor(z) }, uAudio: { value: 0 },
+          uColor: { value: new THREE.Color(z < 84 ? 0xd98a5a : 0xf0dcb0) },
+        },
+        vertexShader: `
+          varying vec2 vUv; varying vec3 vN; varying vec3 vV;
+          void main(){ vUv = uv; vec4 mv = modelViewMatrix * vec4(position, 1.0); vN = normalMatrix * normal; vV = -mv.xyz; gl_Position = projectionMatrix * mv; }`,
+        fragmentShader: `
+          uniform float uTime, uIntensity, uAudio; uniform vec3 uColor;
+          varying vec2 vUv; varying vec3 vN; varying vec3 vV;
+          void main(){
+            float len = pow(vUv.y, 1.6);
+            float facing = abs(dot(normalize(vN), normalize(vV)));
+            float a = len * pow(facing, 1.3) * uIntensity * (0.7 + 0.3 * sin(uTime * 0.4 + vUv.y * 6.0)) * (1.0 + uAudio * 0.35);
+            gl_FragColor = vec4(uColor * a, a);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+          }`,
+        transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+      });
+      mat.userData.base = 0.16 + zoneFactor(z) * 0.22;
+      shaftMats.push(mat);
+      const mesh = new THREE.Mesh(geo, mat);
+      const side = i % 2 === 0 ? -1 : 1;
+      mesh.position.set(sec.cx + side * 1.4, 4.4, z);
+      mesh.rotation.set(0.18, 0, side * 0.38);
+      mesh.renderOrder = 6;
+      scene.add(mesh);
+    });
+  }
+
+  /* --- частицы: GPU-шейдер с псевдо-curl движением, плотность по профилю качества --- */
+  function buildParticles() {
+    const N = 900;
+    const pos = new Float32Array(N * 3), seed = new Float32Array(N), size = new Float32Array(N), zoneA = new Float32Array(N);
+    for (let i = 0; i < N; i++) {
+      const z = srand() * 152, sec = sectionAt(z);
+      pos[i * 3] = sec.cx + (srand() * 2 - 1) * (sec.hw - 1);
+      pos[i * 3 + 1] = 0.3 + srand() * 6.2;
+      pos[i * 3 + 2] = z;
+      seed[i] = srand() * 100;
+      size[i] = 0.5 + srand() * 1.1;
+      zoneA[i] = zoneFactor(z);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('aSeed', new THREE.BufferAttribute(seed, 1));
+    geo.setAttribute('aSize', new THREE.BufferAttribute(size, 1));
+    geo.setAttribute('aZone', new THREE.BufferAttribute(zoneA, 1));
+    pointsMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 }, uScale: { value: 800 }, uAudio: { value: 0 },
+        uColA: { value: new THREE.Color(0xff7a4a) }, uColB: { value: new THREE.Color(0xd8b96a) },
+      },
+      vertexShader: `
+        attribute float aSeed; attribute float aSize; attribute float aZone;
+        uniform float uTime, uScale, uAudio;
+        varying float vZone; varying float vFade;
+        void main(){
+          vZone = aZone;
+          vec3 p = position;
+          p.x += sin(uTime * 0.31 + aSeed * 1.7) * 0.35;
+          p.y += sin(uTime * 0.23 + aSeed * 2.3) * 0.28;
+          p.z += cos(uTime * 0.27 + aSeed * 1.3) * 0.35;
+          vec4 mv = modelViewMatrix * vec4(p, 1.0);
+          float dist = max(0.5, -mv.z);
+          gl_PointSize = clamp(aSize * (0.03 + uAudio * 0.02) * uScale / dist, 1.0, 7.0);
+          vFade = smoothstep(70.0, 30.0, dist);
+          gl_Position = projectionMatrix * mv;
+        }`,
+      fragmentShader: `
+        uniform vec3 uColA, uColB;
+        varying float vZone; varying float vFade;
+        void main(){
+          vec2 c = gl_PointCoord * 2.0 - 1.0;
+          float a = smoothstep(1.0, 0.15, length(c)) * 0.5 * vFade;
+          gl_FragColor = vec4(mix(uColA, uColB, vZone), a);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }`,
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    });
+    pointsObj = new THREE.Points(geo, pointsMat);
+    pointsObj.frustumCulled = false;
+    pointsObj.renderOrder = 7;
+    scene.add(pointsObj);
+  }
+
+  /* --- экспонаты: панели в нишах, парящие в переходе, с жидкой рябью у курсора --- */
+  const EXHIBIT_VERT = `
+    varying vec2 vUv; varying float vDist;
+    void main(){ vUv = uv; vec4 mv = modelViewMatrix * vec4(position, 1.0); vDist = -mv.z; gl_Position = projectionMatrix * mv; }`;
+  const EXHIBIT_FRAG = `
+    uniform sampler2D uMap;
+    uniform float uTime, uHover, uRipAge, uAlpha, uAspect, uAudio, uFogNear, uFogFar;
+    uniform vec2 uRipOrigin;
+    uniform vec3 uTint, uFogColor;
+    varying vec2 vUv; varying float vDist;
+    void main(){
+      vec2 uv = vUv;
+      vec2 asp = vec2(uAspect, 1.0);
+      vec2 dv = (uv - uRipOrigin) * asp;
+      float d = length(dv);
+      float decay = exp(-uRipAge * 1.35) * exp(-d * 3.0);
+      float wave = sin(d * 28.0 - uRipAge * 7.0);
+      vec2 dir = d > 0.0001 ? dv / d : vec2(0.0, 1.0);
+      uv += dir * wave * decay * uHover * 0.018;
+      uv.x += sin(uv.y * 13.0 + uTime * 0.7) * 0.0012 * uHover;
+      uv.y += cos(uv.x * 11.0 + uTime * 0.55) * 0.0012 * uHover;
+      vec3 col = texture2D(uMap, clamp(uv, 0.001, 0.999)).rgb;
+      float edge = smoothstep(0.0, 0.04, vUv.x) * smoothstep(1.0, 0.96, vUv.x) * smoothstep(0.0, 0.04, vUv.y) * smoothstep(1.0, 0.96, vUv.y);
+      col *= mix(0.82, 1.0, edge);
+      col *= (0.92 + uHover * 0.14 + uAudio * 0.16);
+      float fogF = smoothstep(uFogNear, uFogFar, vDist);
+      col = mix(col, uFogColor, fogF * 0.85);
+      gl_FragColor = vec4(col * uTint, uAlpha);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`;
+  function buildExhibits3D(maxAniso) {
+    const loader = new THREE.TextureLoader();
+    loader.setCrossOrigin('anonymous');
+    const phCanvas = makeCanvas(256, 256);
+    const pg = phCanvas.getContext('2d');
+    pg.fillStyle = '#1d1216'; pg.fillRect(0, 0, 256, 256);
+    pg.strokeStyle = 'rgba(240,220,190,0.5)'; pg.lineWidth = 3; pg.strokeRect(14, 14, 228, 228);
+    pg.fillStyle = 'rgba(240,220,190,0.75)'; pg.font = '600 20px sans-serif'; pg.textAlign = 'center';
+    pg.fillText('AMWAPOSOL', 128, 122); pg.font = '13px sans-serif'; pg.fillText('изображение недоступно', 128, 148);
+    const placeholderTex = (() => { const t = new THREE.CanvasTexture(phCanvas); t.colorSpace = THREE.SRGBColorSpace; return t; })();
+    const frameMats = {
+      dark: new THREE.MeshStandardMaterial({ color: 0x201218, roughness: 0.45, metalness: 0.6, envMapIntensity: 0.9 }),
+      gold: new THREE.MeshStandardMaterial({ color: 0x9a7a38, roughness: 0.3, metalness: 0.95, envMapIntensity: 1.3 }),
+      pale: new THREE.MeshStandardMaterial({ color: 0xcbbda0, roughness: 0.5, metalness: 0.4, envMapIntensity: 0.9 }),
+    };
+    const stripColors = { posolosop: 0xd43a2e, amwaposol: 0xd8b25a, shared: 0xcfc4a8 };
+    const rockGeoSmall = makeRockGeometry(7.7);
+    const rockMatSmall = new THREE.MeshPhysicalMaterial({ color: 0x180a0d, roughness: 0.4, clearcoat: 0.5, envMapIntensity: 0.6 });
+    exhibits.forEach((ex, idx) => {
+      const sec = sectionAt(ex.z);
+      const floating = ex.overlay > 0 || window.innerWidth < 760; // на узких экранах экспонаты выносятся ближе к маршруту
+      const x = sec.cx + ex.side * (sec.hw - (floating ? 2.0 : 0.55));
+      const group = new THREE.Group();
+      group.position.set(x, ex.yc, ex.z);
+      const baseRotY = (ex.side < 0 ? Math.PI / 2 : -Math.PI / 2) + (floating ? -ex.side * 0.35 : -ex.side * 0.12);
+      group.rotation.set((srand() - 0.5) * 0.05, baseRotY, (srand() - 0.5) * 0.04);
+      const frameMat = frameMats[ex.frame] || frameMats.dark;
+      const back = new THREE.Mesh(new THREE.BoxGeometry(ex.w + 0.36, ex.h + 0.36, 0.14), frameMat);
+      back.castShadow = true; back.receiveShadow = true;
+      group.add(back);
+      const mat = new THREE.ShaderMaterial({
+        vertexShader: EXHIBIT_VERT, fragmentShader: EXHIBIT_FRAG,
+        uniforms: {
+          uMap: { value: placeholderTex }, uTime: { value: 0 }, uHover: { value: 0 }, uRipAge: { value: 10 },
+          uRipOrigin: { value: new THREE.Vector2(0.5, 0.5) }, uAlpha: { value: ex.alpha },
+          uTint: { value: new THREE.Color(1, 1, 1) }, uAspect: { value: ex.w / ex.h }, uAudio: { value: 0 },
+          uFogColor: { value: new THREE.Color(0x0b0206) }, uFogNear: { value: 16 }, uFogFar: { value: 95 },
+        },
+        transparent: ex.alpha < 0.999, depthWrite: true,
+      });
+      ex.material = mat;
+      const display = new THREE.Mesh(new THREE.PlaneGeometry(ex.w, ex.h), mat);
+      display.position.z = 0.09;
+      display.userData.exhibit = ex;
+      group.add(display);
+      const strip = new THREE.Mesh(new THREE.PlaneGeometry(ex.w + 0.36, 0.07), new THREE.MeshBasicMaterial({ color: stripColors[ex.world] || 0xcccccc }));
+      strip.position.set(0, -(ex.h / 2 + 0.18), 0.08);
+      group.add(strip);
+      const mountGeo = new THREE.CylinderGeometry(0.035, 0.035, 0.6, 6);
+      [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(cn => {
+        const mnt = new THREE.Mesh(mountGeo, frameMat);
+        mnt.position.set(cn[0] * ex.w * 0.3, cn[1] * ex.h * 0.28, -0.32);
+        mnt.rotation.x = Math.PI / 2;
+        group.add(mnt);
+      });
+      if (ex.overlay > 0) {
+        const ov = new THREE.Mesh(new THREE.PlaneGeometry(ex.w, ex.h),
+          new THREE.MeshBasicMaterial({ color: 0x180a0c, alphaMap: memoryTex, transparent: true, opacity: ex.overlay * 0.9, depthWrite: false }));
+        ov.position.z = 0.105;
+        ov.renderOrder = 3;
+        group.add(ov);
+      }
+      if (ex.world === 'posolosop' && ex.z < 56 && idx % 3 === 0) {
+        [-1, 1].forEach(s2 => {
+          const rk = new THREE.Mesh(rockGeoSmall, rockMatSmall);
+          rk.position.set(s2 * (ex.w / 2 + 0.08), ex.h / 2 + 0.02, 0.05);
+          rk.scale.setScalar(0.16 + srand() * 0.08);
+          rk.rotation.set(srand() * 3, srand() * 3, 0);
+          group.add(rk);
+        });
+      }
+      if (ex.frame === 'gold') {
+        [-1, 1].forEach(s2 => {
+          const fin = new THREE.Mesh(new THREE.BoxGeometry(0.12, ex.h + 0.5, 0.1), frameMats.gold);
+          fin.position.set(s2 * (ex.w / 2 + 0.28), 0, 0.02);
+          group.add(fin);
+        });
+      }
+      scene.add(group);
+      group.updateMatrixWorld(true);
+      ex.group = group;
+      ex.mesh = display;
+      ex.basePos = group.position.clone();
+      ex.inward = group.getWorldDirection(new THREE.Vector3());
+      ex.topLocal = new THREE.Vector3(0, ex.h / 2 + 0.35, 0);
+      displayMeshes.push(display);
+      const tex = loader.load(ex.imgUrl, t => {
+        t.colorSpace = THREE.SRGBColorSpace;
+        t.anisotropy = Math.min(8, maxAniso || 4);
+        if (mat.uniforms.uMap.value === placeholderTex) mat.uniforms.uMap.value = t;
+      }, undefined, () => { ex.loaded = false; });
+      tex.colorSpace = THREE.SRGBColorSpace;
+      if (mat.uniforms.uMap.value === placeholderTex) mat.uniforms.uMap.value = tex;
+    });
+  }
+
+  /* --- среда для отражений: маленькая HDR-сцена (красная панель / свет / золото) --- */
+  function buildEnvironment() {
+    const es = new THREE.Scene();
+    const room = new THREE.Mesh(new THREE.BoxGeometry(20, 12, 20),
+      new THREE.MeshBasicMaterial({ side: THREE.BackSide, color: new THREE.Color(0.04, 0.025, 0.03) }));
+    es.add(room);
+    const panel = (w, h, col, x, y, z, ry, rx) => {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: col }));
+      m.position.set(x, y, z); m.rotation.set(rx || 0, ry || 0, 0); es.add(m);
+    };
+    panel(8, 5, new THREE.Color(3.2, 0.35, 0.22), -9.8, 2, 0, Math.PI / 2);
+    panel(8, 5, new THREE.Color(2.4, 2.0, 1.5), 9.8, 2, 0, -Math.PI / 2);
+    panel(10, 4, new THREE.Color(1.7, 1.3, 0.75), 0, 5.9, 0, 0, Math.PI / 2);
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const tex = pmrem.fromScene(es, 0.06).texture;
+    pmrem.dispose();
+    return tex;
+  }
+
+  /* --- пост: HDR -> ACES -> зерно/виньетка/halation/хроматика (без дешёвого VHS) --- */
+  const POST_VERT = `
+    varying vec2 vUv;
+    void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
+  const POST_FRAG = `
+    uniform sampler2D tDiffuse;
+    uniform vec2 uRes;
+    uniform float uTime, uExposure, uGrain, uVig, uCA, uHalation;
+    varying vec2 vUv;
+    float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    vec3 aces(vec3 x){ return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
+    vec3 toSRGB(vec3 c){ return mix(c * 12.92, 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
+    void main(){
+      vec2 uv = vUv;
+      vec2 d = uv - 0.5;
+      float r2 = dot(d, d);
+      float ca = uCA * (0.35 + r2 * 2.4);
+      vec3 col;
+      col.r = texture2D(tDiffuse, uv + d * ca).r;
+      col.g = texture2D(tDiffuse, uv).g;
+      col.b = texture2D(tDiffuse, uv - d * ca).b;
+      vec3 glow = vec3(0.0);
+      glow += texture2D(tDiffuse, uv + vec2(0.006, 0.0) + d * 0.06).rgb;
+      glow += texture2D(tDiffuse, uv - vec2(0.006, 0.0) + d * 0.06).rgb;
+      glow += texture2D(tDiffuse, uv + vec2(0.0, 0.006) + d * 0.06).rgb;
+      glow += texture2D(tDiffuse, uv - vec2(0.0, 0.006) + d * 0.06).rgb;
+      glow *= 0.25;
+      float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      col += glow * smoothstep(0.85, 1.7, lum) * uHalation;
+      col = aces(col * uExposure);
+      col *= 1.0 - uVig * smoothstep(0.18, 0.92, r2 * 1.7);
+      float n = hash(uv * uRes * 0.5 + fract(uTime) * 171.31);
+      col += (n - 0.5) * uGrain;
+      gl_FragColor = vec4(toSRGB(col), 1.0);
+    }`;
+  function buildPost() {
+    postScene = new THREE.Scene();
+    postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    postMat = new THREE.ShaderMaterial({
+      vertexShader: POST_VERT, fragmentShader: POST_FRAG,
+      uniforms: {
+        tDiffuse: { value: null }, uRes: { value: new THREE.Vector2(1, 1) },
+        uTime: { value: 0 }, uExposure: { value: 1.05 }, uGrain: { value: 0.045 },
+        uVig: { value: 0.48 }, uCA: { value: 0.0016 }, uHalation: { value: 0.16 },
+        depthTest: false, depthWrite: false,
+      },
+      depthTest: false, depthWrite: false,
+    });
+    const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), postMat);
+    quad.frustumCulled = false;
+    postScene.add(quad);
+  }
+  function ensureRt() {
+    const w = Math.max(2, Math.floor(window.innerWidth * renderer.getPixelRatio()));
+    const h = Math.max(2, Math.floor(window.innerHeight * renderer.getPixelRatio()));
+    const samples = PRESETS[effectiveQuality].samples || 0;
+    if (rt && !needsRt && rt.width === w && rt.height === h) return;
+    if (rt) rt.dispose();
+    rt = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, samples: samples });
+    needsRt = false;
+    if (postMat) { postMat.uniforms.tDiffuse.value = rt.texture; postMat.uniforms.uRes.value.set(w, h); }
+  }
+
+  function resize() {
+    if (!renderer || !camera) return;
+    const w = window.innerWidth, h = window.innerHeight;
+    const preset = PRESETS[effectiveQuality];
+    let dpr = Math.min(window.devicePixelRatio || 1, preset.dpr);
+    if (effectiveQuality === 'mobile' && w < 760) dpr = Math.min(dpr, 1.35);
+    dpr *= qualityState.dynScale;
+    renderer.setPixelRatio(dpr);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / Math.max(1, h);
+    camera.updateProjectionMatrix();
+    if (postPass) ensureRt();
+    if (pointsMat) {
+      const dbh = renderer.domElement.height || h;
+      pointsMat.uniforms.uScale.value = dbh / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)));
+    }
+  }
+  function applyRenderMode() {
+    const P = PRESETS[effectiveQuality];
+    postPass = !!P.post && qualityState.dynPost;
+    if (postPass) {
+      renderer.toneMapping = THREE.NoToneMapping;
+    } else {
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.12;
+    }
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    needsRt = true;
+  }
+  function applyQuality(q) {
+    effectiveQuality = q;
+    if (!renderer) return;
+    const P = PRESETS[q];
+    qualityState.dynScale = 1;
+    qualityState.dynPost = true;
+    qualityState.dynShadows = true;
+    const wantShadow = P.shadows && qualityState.dynShadows;
+    if (renderer.shadowMap.enabled !== wantShadow) {
+      renderer.shadowMap.enabled = wantShadow;
+      scene.traverse(o => { if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => { m.needsUpdate = true; }); });
+    }
+    if (keyLight) {
+      keyLight.castShadow = wantShadow;
+      if (wantShadow) {
+        const sz = P.shadowSize || 1024;
+        if (keyLight.shadow.mapSize.x !== sz) {
+          keyLight.shadow.mapSize.set(sz, sz);
+          if (keyLight.shadow.map) { keyLight.shadow.map.dispose(); keyLight.shadow.map = null; }
+        }
+      }
+    }
+    if (pointsObj) {
+      pointsObj.geometry.setDrawRange(0, P.particles);
+      pointsObj.visible = P.particles > 0;
+    }
+    applyRenderMode();
+    resize();
+  }
+  function adaptiveStep() {
+    qualityState.adaptTimer = 0;
+    if (effectiveQuality === 'mobile') return;
+    const fps = qualityState.fpsEma;
+    if (fps < 42) {
+      if (qualityState.dynScale > 0.62) { qualityState.dynScale = Math.max(0.6, qualityState.dynScale * 0.85); resize(); }
+      else if (qualityState.dynShadows) {
+        qualityState.dynShadows = false;
+        renderer.shadowMap.enabled = false;
+        if (keyLight) keyLight.castShadow = false;
+        scene.traverse(o => { if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => { m.needsUpdate = true; }); });
+      } else if (qualityState.dynPost) { qualityState.dynPost = false; applyRenderMode(); resize(); }
+    } else if (fps > 57 && qualityState.dynScale < 1) {
+      qualityState.dynScale = Math.min(1, qualityState.dynScale * 1.08);
+      resize();
     }
   }
 
-  /* ================= движение ================= */
-  function step(dt) {
-    const sy = Math.sin(cam.yaw), cy = Math.cos(cam.yaw);
-    if (mode === 'free') {
-      const sp = keys['shift'] ? 9.5 : 5.4;
-      let fwd = 0, str = 0;
-      if (keys['w'] || keys['arrowup']) fwd += 1;
-      if (keys['s'] || keys['arrowdown']) fwd -= 1;
-      if (keys['a'] || keys['arrowleft']) str -= 1;
-      if (keys['d'] || keys['arrowright']) str += 1;
-      if (fwd || str) {
-        cam.x = clamp(cam.x + (sy * fwd + cy * str) * sp * dt, -HALF_W + 1.05, HALF_W - 1.05);
-        cam.z = clamp(cam.z + (cy * fwd - sy * str) * sp * dt, Z_MIN, Z_MAX);
-        targetZ = cam.z;
-        hideHintSoon();
-      }
-    } else {
-      // прокрутка: плавное приближение к targetZ + мягкий кинематографичный доводчик к ближайшему экспонату
-      const dz = (targetZ - cam.z) * Math.min(1, dt * 3.2);
-      cam.z = clamp(cam.z + dz, Z_MIN, Z_MAX);
-      cam.x += (0 - cam.x) * Math.min(1, dt * 1.2);
-      if (focused && Math.abs(cam.z - (focused.ex.z - focused.ex.w / 2 - 6)) < 10) {
-        const q = focused;
-        const sway = clamp((q.cx - VW / 2) / Math.max(1, VW) * -0.25, -0.16, 0.16);
-        cam.yaw += ((0 + sway) - cam.yaw) * Math.min(1, dt * 1.1);
-      } else if (!dragging) {
-        cam.yaw += (0 - cam.yaw) * Math.min(1, dt * 0.7);
-      }
-      if (Math.abs(targetZ - cam.z) > 0.4) hideHintSoon();
+  function initThree() {
+    renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, powerPreference: 'high-performance', stencil: false });
+    if (!renderer) throw new Error('renderer failed');
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    scene = new THREE.Scene();
+    fogDark = new THREE.Color(0x0b0206);
+    fogLight = new THREE.Color(0xead9bd);
+    scene.fog = new THREE.Fog(fogDark.clone(), 16, 95);
+    scene.background = scene.fog.color;
+    camera = new THREE.PerspectiveCamera(55, window.innerWidth / Math.max(1, window.innerHeight), 0.1, 280);
+    raycaster = new THREE.Raycaster();
+    scene.add(camera);
+    _v1 = new THREE.Vector3(); _v2 = new THREE.Vector3(); _v3 = new THREE.Vector3();
+    _q1 = new THREE.Quaternion(); _e1 = new THREE.Euler(); _c1 = new THREE.Color(); _c2 = new THREE.Color();
+    // маршрут камеры
+    const pts = [];
+    for (let z = -2; z <= 158; z += 13) {
+      const sec = sectionAt(z);
+      pts.push(new THREE.Vector3(sec.cx, EYE_Y + Math.sin(z * 0.09) * 0.3, z));
     }
-    // тема модалок следует за зоной (без сброса открытых окон)
-    const wantWorld = cam.z > 70 ? 'amwaposol' : 'posolosop';
-    if (window.DualWorld && window.DualWorld.get() !== wantWorld) window.DualWorld.set(wantWorld, true);
-    const zEl = document.getElementById('gal-zone');
-    if (zEl) { const zn = zoneName(cam.z); if (zEl.textContent !== zn) zEl.textContent = zn; }
+    curve = new THREE.CatmullRomCurve3(pts, false, 'catmullrom', 0.5);
+    curveLen = curve.getLength();
+    curveSamples = curve.getSpacedPoints(300);
+    scrollS = clamp(scrollS, 3, curveLen - 6);
+    targetS = scrollS;
+    const maxAniso = renderer.capabilities.getMaxAnisotropy();
+    makeSurfaceTextures(maxAniso);
+    // свет: по залам, плюс фонарь камеры
+    hemiLight = new THREE.HemisphereLight(0x4a3038, 0x140509, 0.4);
+    scene.add(hemiLight);
+    keyLight = new THREE.DirectionalLight(0xffe0d0, 0.4);
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.set(1024, 1024);
+    keyLight.shadow.camera.left = -16; keyLight.shadow.camera.right = 16;
+    keyLight.shadow.camera.top = 16; keyLight.shadow.camera.bottom = -16;
+    keyLight.shadow.camera.near = 1; keyLight.shadow.camera.far = 60;
+    keyLight.shadow.bias = -0.0004;
+    keyLight.shadow.normalBias = 0.03;
+    scene.add(keyLight); scene.add(keyLight.target);
+    headLight = new THREE.SpotLight(0xffc4a3, 55, 46, 0.52, 0.55, 1.5);
+    headLight.position.set(0, 0, 0.15);
+    headLight.target.position.set(0, 0, -6);
+    camera.add(headLight); camera.add(headLight.target);
+    [14, 38, 62, 86, 110, 134].forEach(z => {
+      const sec = sectionAt(z), f = zoneFactor(z);
+      const pl = new THREE.PointLight(gradientColor(0xff5a3a, 0xffe6bb, f).getHex(), 26, 30, 1.8);
+      pl.position.set(sec.cx, sec.h * 0.68, z);
+      pl.userData.base = 20 + f * 12;
+      zoneLights.push(pl);
+      scene.add(pl);
+    });
+    scene.environment = buildEnvironment();
+    buildShell();
+    buildArchitecture();
+    buildMembranes();
+    buildShafts();
+    buildParticles();
+    buildExhibits3D(maxAniso);
+    buildPost();
+    freePos = curve.getPointAt(clamp(scrollS / curveLen, 0, 1));
+    freeVel = new THREE.Vector3();
+    if (mode === 'free') {
+      const pp = pathPoseAt(scrollS);
+      cam.yaw += pp.yaw; cam.pitch += pp.pitch;
+    }
+    applyQuality(effectiveQuality);
+    const pp0 = pathPoseAt(scrollS);
+    camera.position.copy(pp0.pos);
+    camera.quaternion.setFromEuler(_e1.set(cam.pitch + (mode === 'scroll' ? pp0.pitch : 0), Math.PI + (mode === 'scroll' ? pp0.yaw + cam.yaw : cam.yaw), 0, 'YXZ'));
+    updateCameraPose(0.016, true);
   }
+
+  /* ================= движение и камера ================= */
+  let speedS = 0;
   function hideHintSoon() {
     const h = document.getElementById('gal-hint');
     if (!h || h.classList.contains('gone')) return;
     clearTimeout(hintTimer);
     hintTimer = setTimeout(() => h.classList.add('gone'), 2600);
   }
+  function stepMovement(dt) {
+    if (mode === 'scroll') {
+      if (keys['w'] || keys['arrowup']) targetS += (keys['shift'] ? 11 : 6.5) * dt;
+      if (keys['s'] || keys['arrowdown']) targetS -= 6.5 * dt;
+      targetS = clamp(targetS, 3, curveLen - 6);
+      const prev = scrollS;
+      scrollS += (targetS - scrollS) * Math.min(1, dt * 3.0);
+      speedS = dt > 0 ? (scrollS - prev) / dt : 0;
+      if (!dragging) {
+        cam.yaw += (0 - cam.yaw) * Math.min(1, dt * 1.4);
+        cam.pitch += (0 - cam.pitch) * Math.min(1, dt * 1.4);
+      }
+      if (Math.abs(targetS - scrollS) > 0.5) hideHintSoon();
+      if (!threeReady) cam.z = clamp(scrollS, Z_MIN, Z_MAX);
+    } else if (freePos && freeVel) {
+      const fx = Math.sin(cam.yaw), fz = Math.cos(cam.yaw);
+      // right = forward × up (экранная правая рука при движении к +Z)
+      let rx = -fz, rz = fx;
+      const rl = Math.hypot(rx, rz) || 1; rx /= rl; rz /= rl;
+      let f = 0, s = 0;
+      if (keys['w'] || keys['arrowup']) f += 1;
+      if (keys['s'] || keys['arrowdown']) f -= 1;
+      if (keys['d'] || keys['arrowright']) s += 1;
+      if (keys['a'] || keys['arrowleft']) s -= 1;
+      const sp = keys['shift'] ? 9.5 : 5.2;
+      const wishX = (fx * f + rx * s) * sp, wishZ = (fz * f + rz * s) * sp;
+      const k = 1 - Math.exp(-dt * 6);
+      freeVel.x += (wishX - freeVel.x) * k;
+      freeVel.z += (wishZ - freeVel.z) * k;
+      freePos.x += freeVel.x * dt;
+      freePos.z += freeVel.z * dt;
+      const sec = sectionAt(freePos.z);
+      freePos.x = clamp(freePos.x, sec.cx - (sec.hw - 1.0), sec.cx + (sec.hw - 1.0));
+      freePos.z = clamp(freePos.z, Z_MIN, Z_MAX);
+      freePos.y = EYE_Y;
+      scrollS = targetS = arcForZ(freePos.z);
+      speedS = freeVel.length();
+      if (f || s) hideHintSoon();
+    }
+  }
+  function updateCameraPose(dt, snap) {
+    if (!camera || !curve) return;
+    const u = clamp(scrollS / Math.max(1, curveLen), 0, 1);
+    const pos = curve.getPointAt(u);
+    const ahead = curve.getPointAt(clamp(u + 7 / Math.max(1, curveLen), 0, 1));
+    let desYaw, desPitch, fovTarget;
+    const desPos = _v3.copy(pos);
+    if (mode === 'scroll') {
+      const fx = ahead.x - pos.x, fy = ahead.y - pos.y, fz = ahead.z - pos.z;
+      const fl = Math.max(0.001, Math.hypot(fx, fy, fz));
+      const yawPath = Math.atan2(fx, fz);
+      const pitchPath = Math.asin(clamp(fy / fl, -1, 1));
+      desYaw = yawPath + cam.yaw;
+      desPitch = pitchPath + cam.pitch;
+      if (pointer.inside && !dragging) {
+        // экранная правая рука: f × up
+        let rx = (fy * 0 - fz * 1) / fl, rz = (fx * 1 - fy * 0) / fl;
+        const rl = Math.hypot(rx, rz) || 1; rx /= rl; rz /= rl;
+        desPos.x += rx * pointer.nx * 0.3;
+        desPos.y += -pointer.ny * 0.12;
+        desYaw += pointer.nx * 0.045;
+        desPitch += -pointer.ny * 0.03;
+      }
+      if (focused && focused.group && !dragging) {
+        _v1.copy(focused.group.position).sub(pos);
+        const yawTo = Math.atan2(_v1.x, _v1.z);
+        desYaw += wrapAngle(yawTo - desYaw) * 0.16;
+        const pitchTo = Math.atan2(_v1.y, Math.hypot(_v1.x, _v1.z));
+        desPitch += (pitchTo - desPitch) * 0.1;
+      }
+      fovTarget = 55 + clamp(Math.abs(speedS) * 0.5, 0, 7) - (focused ? 3 : 0);
+    } else {
+      desPos.copy(freePos);
+      desYaw = cam.yaw; desPitch = cam.pitch;
+      fovTarget = 56 + clamp((freeVel ? freeVel.length() : 0) * 0.7, 0, 9);
+    }
+    _e1.set(desPitch, Math.PI + desYaw, 0, 'YXZ');
+    _q1.setFromEuler(_e1);
+    if (snap || transActive) {
+      if (snap) {
+        camera.position.copy(desPos);
+        camera.quaternion.copy(_q1);
+      } else {
+        transT += dt;
+        const k = clamp(transT / transDur, 0, 1);
+        const e = k * k * (3 - 2 * k);
+        camera.position.lerpVectors(transFromPos, desPos, e);
+        camera.quaternion.slerpQuaternions(transFromQuat, _q1, e);
+        if (k >= 1) transActive = false;
+      }
+    } else if (mode === 'scroll') {
+      camera.position.lerp(desPos, Math.min(1, dt * 7));
+      camera.quaternion.slerp(_q1, Math.min(1, dt * 6.5));
+    } else {
+      camera.position.copy(desPos);
+      camera.quaternion.slerp(_q1, Math.min(1, dt * 16));
+    }
+    // лёгкий процедурный шатание от скорости (почти незаметно)
+    const spd = mode === 'scroll' ? Math.abs(speedS) : (freeVel ? freeVel.length() : 0);
+    const amp = clamp(spd / 9, 0, 1) * 0.02;
+    if (amp > 0.001) {
+      camera.position.y += Math.sin(elapsed * 11.3) * amp;
+      camera.position.x += Math.sin(elapsed * 9.1 + 1.7) * amp * 0.7;
+    }
+    if (camera.aspect < 1) fovTarget = Math.min(80, fovTarget + (1 - camera.aspect) * 26);
+    camera.fov += (fovTarget - camera.fov) * Math.min(1, dt * 2.2);
+    camera.updateProjectionMatrix();
+    cam.x = camera.position.x;
+    cam.z = camera.position.z;
+  }
+
+  /* ================= рейкастинг, фокус, атмосфера ================= */
+  let raycaster = null;
+  function pickAt(clientX, clientY) {
+    if (!threeReady || !raycaster) return null;
+    const ndcX = (clientX / Math.max(1, window.innerWidth)) * 2 - 1;
+    const ndcY = -(clientY / Math.max(1, window.innerHeight)) * 2 + 1;
+    _v1.set(ndcX, ndcY, 0.5);
+    raycaster.setFromCamera(_v1, camera);
+    const hits = raycaster.intersectObjects(displayMeshes, false);
+    return hits.length ? hits[0] : null;
+  }
+  function projectWorld(v3) {
+    _v2.copy(v3);
+    const camDir = camera.getWorldDirection(_v1);
+    _v2.sub(camera.position);
+    if (_v2.dot(camDir) <= 0) return null;
+    const dist = _v2.length();
+    _v2.copy(v3).project(camera);
+    return { x: (_v2.x * 0.5 + 0.5) * window.innerWidth, y: (-_v2.y * 0.5 + 0.5) * window.innerHeight, dist };
+  }
+  function updateHoverFocus(dt) {
+    let hov = null;
+    if (pointer.inside && threeReady) {
+      const hit = pickAt(pointer.x, pointer.y);
+      if (hit && hit.object.userData.exhibit) {
+        hov = hit.object.userData.exhibit;
+        if (hovered !== hov && hit.uv) {
+          hov.ripOx = hit.uv.x; hov.ripOy = hit.uv.y; hov.ripStart = elapsed;
+        }
+      }
+    }
+    hovered = hov;
+    const lvl = (window.GalPlayer && GalPlayer.current && GalPlayer.current.kind === 'audio') ? GalPlayer.getAudioLevel() : 0;
+    audioLevelSm += (lvl - audioLevelSm) * Math.min(1, dt * 12);
+    const VW = window.innerWidth, VH = window.innerHeight;
+    let best = null, bestScore = 1e18;
+    exhibits.forEach(ex => {
+      ex.hover += ((hov === ex ? 1 : 0) - ex.hover) * Math.min(1, dt * 10);
+      if (ex.hover < 0.001) ex.hover = 0;
+      if (ex.group) {
+        ex.group.scale.setScalar(1 + ex.hover * 0.03);
+        if (ex.basePos) ex.group.position.copy(ex.basePos).addScaledVector(ex.inward, ex.hover * 0.06);
+      }
+      if (ex.material) {
+        const un = ex.material.uniforms;
+        un.uTime.value = elapsed;
+        un.uHover.value = ex.hover;
+        un.uRipAge.value = Math.max(0, elapsed - ex.ripStart);
+        un.uAudio.value = audioLevelSm;
+        un.uRipOrigin.value.set(ex.ripOx, ex.ripOy);
+        if (scene) {
+          un.uFogColor.value.copy(scene.fog.color);
+          un.uFogNear.value = scene.fog.near;
+          un.uFogFar.value = scene.fog.far;
+        }
+      }
+      if (ex.group && threeReady) {
+        const pr = projectWorld(ex.group.position);
+        if (pr && pr.dist < 24) {
+          const dx = pr.x - VW / 2, dy = pr.y - VH / 2;
+          const score = Math.abs(dx) * 1.3 + Math.abs(dy) + pr.dist * 6;
+          if (Math.abs(dx) < VW * 0.30 && Math.abs(dy) < VH * 0.36 && score < bestScore) { best = ex; bestScore = score; }
+        }
+      }
+    });
+    focused = best;
+    const label = document.getElementById('gal-focus');
+    if (label) {
+      const show = hov || best;
+      if (show && show.group && threeReady) {
+        _v2.copy(show.topLocal);
+        show.group.localToWorld(_v2);
+        const pr = projectWorld(_v2);
+        if (pr) {
+          label.style.opacity = '1';
+          label.style.transform = 'translate(-50%,-100%) translate(' + pr.x.toFixed(1) + 'px,' + (pr.y - 10).toFixed(1) + 'px)';
+          if (label.__key !== show.title) {
+            label.__key = show.title;
+            label.innerHTML = '<b>' + esc(show.title) + '</b><span>нажмите — открыть и слушать</span>';
+          }
+        } else label.style.opacity = '0';
+      } else label.style.opacity = '0';
+    }
+  }
+  function updateAtmosphere() {
+    if (!threeReady) return;
+    const f = zoneFactor(cam.z);
+    scene.fog.color.copy(fogDark).lerp(fogLight, f);
+    scene.fog.near = lerp(14, 20, f);
+    scene.fog.far = lerp(88, 118, f);
+    hemiLight.intensity = lerp(0.4, 1.05, f);
+    hemiLight.color.copy(_c1.setHex(0x4a3038)).lerp(_c2.setHex(0xfff2dd), f);
+    hemiLight.groundColor.copy(_c1.setHex(0x140509)).lerp(_c2.setHex(0x9a8a70), f);
+    keyLight.intensity = lerp(0.35, 1.5, f);
+    headLight.intensity = lerp(55, 26, f) + audioLevelSm * 10;
+    headLight.color.copy(_c1.setHex(0xffc4a3)).lerp(_c2.setHex(0xfff1d8), f);
+    zoneLights.forEach(pl => { pl.intensity = pl.userData.base * (0.6 + 0.45 * zoneFactor(pl.position.z)) + audioLevelSm * 2; });
+    shaftMats.forEach(m => { m.uniforms.uTime.value = elapsed; m.uniforms.uAudio.value = audioLevelSm; });
+    membraneMats.forEach(m => {
+      m.uniforms.uTime.value = elapsed;
+      m.uniforms.uAudio.value = audioLevelSm;
+      m.uniforms.uFogColor.value.copy(scene.fog.color);
+      m.uniforms.uFogNear.value = scene.fog.near;
+      m.uniforms.uFogFar.value = scene.fog.far;
+    });
+    if (pointsMat) { pointsMat.uniforms.uTime.value = elapsed; pointsMat.uniforms.uAudio.value = audioLevelSm; }
+    if (postPass && postMat) {
+      postMat.uniforms.uExposure.value = lerp(1.05, 1.18, f);
+      postMat.uniforms.uGrain.value = lerp(0.05, 0.028, f);
+      postMat.uniforms.uVig.value = lerp(0.5, 0.34, f);
+    } else if (renderer) {
+      renderer.toneMappingExposure = lerp(1.05, 1.18, f);
+    }
+    // ключевой свет следует впереди камеры — архитектура получает тени именно здесь
+    const ahead = camera.getWorldDirection(_v1);
+    keyLight.position.copy(camera.position).addScaledVector(ahead, 16);
+    keyLight.position.y += 9;
+    keyLight.target.position.copy(camera.position).addScaledVector(ahead, 10);
+    keyLight.target.updateMatrixWorld();
+    const wantWorld = cam.z > 70 ? 'amwaposol' : 'posolosop';
+    if (window.DualWorld && window.DualWorld.get() !== wantWorld) window.DualWorld.set(wantWorld, true);
+    const zEl = document.getElementById('gal-zone');
+    if (zEl) { const zn = zoneName(cam.z); if (zEl.textContent !== zn) zEl.textContent = zn; }
+  }
+  function renderFrame() {
+    if (postPass) {
+      ensureRt();
+      if (postMat) postMat.uniforms.uTime.value = elapsed;
+      renderer.setRenderTarget(rt);
+      renderer.render(scene, camera);
+      renderer.setRenderTarget(null);
+      renderer.render(postScene, postCam);
+    } else {
+      renderer.render(scene, camera);
+    }
+  }
+  function loop(t) {
+    if (!running) return;
+    raf = requestAnimationFrame(loop);
+    const dt = clamp((t - lastT) / 1000 || 0.016, 0.001, 0.05);
+    lastT = t;
+    elapsed += dt;
+    if (dt > 0) qualityState.fpsEma += (1 / dt - qualityState.fpsEma) * 0.04;
+    qualityState.adaptTimer += dt;
+    if (qualityState.adaptTimer > 2.5 && threeReady) adaptiveStep();
+    stepMovement(dt);
+    if (threeReady) {
+      updateCameraPose(dt, false);
+      updateHoverFocus(dt);
+      updateAtmosphere();
+      renderFrame();
+    }
+  }
+
+  /* ================= ввод ================= */
   function setMode(m, silent) {
+    const prev = mode;
     mode = m === 'free' ? 'free' : 'scroll';
     try { localStorage.setItem('gal_mode', mode); } catch (e) { /* ignore */ }
-    targetZ = cam.z;
+    if (threeReady && camera && prev !== mode) {
+      transFromPos = camera.position.clone();
+      transFromQuat = camera.quaternion.clone();
+      transT = 0; transActive = true;
+      if (mode === 'free' && freePos) {
+        const pp = pathPoseAt(scrollS);
+        freePos.copy(pp.pos);
+        freeVel.set(0, 0, 0);
+        cam.yaw = pp.yaw + cam.yaw;
+        cam.pitch = pp.pitch + cam.pitch;
+      } else if (mode === 'scroll' && freePos) {
+        targetS = arcForZ(freePos.z);
+        scrollS = targetS;
+        const pp = pathPoseAt(scrollS);
+        cam.yaw = wrapAngle(cam.yaw - pp.yaw);
+        cam.pitch = clamp(cam.pitch - pp.pitch, -0.55, 0.55);
+      }
+    } else if (freePos && mode === 'scroll') {
+      targetS = arcForZ(freePos.z); scrollS = targetS;
+    }
     const b1 = document.getElementById('gal-mode-scroll');
     const b2 = document.getElementById('gal-mode-free');
     if (b1) b1.classList.toggle('on', mode === 'scroll');
     if (b2) b2.classList.toggle('on', mode === 'free');
     const h = document.getElementById('gal-hint');
     if (h) h.innerHTML = mode === 'scroll'
-      ? '<b>Плывите вперёд</b> — колесо мыши или свайп вверх. Движение вбок — осмотр. Клик по работе открывает музыку.'
+      ? '<b>Плывите вперёд</b> — колесо мыши или свайп вверх. Мышь — осмотр. Клик по работе открывает музыку.'
       : '<b>Свободная прогулка</b> — W A S D или стрелки, мышь — осмотр, колесо — ближе/дальше. Клик по работе открывает музыку.';
     if (!silent) { h.classList.remove('gone'); hideHintSoon(); }
   }
-
-  /* ================= рендер ================= */
-  function drawFrame(t) {
-    if (!glOK) return;
-    const b = camBasis();
-    const aspect = VW / Math.max(1, VH);
-    const f = 1 / Math.tan(0.595);
-    const near = 0.1, far = 240;
-    const fogC = mixc([10, 3, 6], [238, 229, 205], zoneFactor(cam.z)).map(v => v / 255);
-    gl.clearColor(fogC[0], fogC[1], fogC[2], 1);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    gl.enable(gl.DEPTH_TEST);
-    gl.disable(gl.CULL_FACE);
-    // сцена
-    gl.useProgram(progScene);
-    setCamUniforms(progScene);
-    gl.uniform1i(U(progScene, 'uTexDark'), 0);
-    gl.uniform1i(U(progScene, 'uTexLight'), 1);
-    gl.uniform3f(U(progScene, 'uFogColor'), fogC[0], fogC[1], fogC[2]);
-    gl.uniform1f(U(progScene, 'uFogNear'), 26);
-    gl.uniform1f(U(progScene, 'uFogFar'), 92);
-    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, texDark);
-    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, texLight);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindBuffer(gl.ARRAY_BUFFER, bufScene);
-    bindSceneAttrs(progScene);
-    gl.drawArrays(gl.TRIANGLES, 0, sceneCount);
-    if (frameBuf) {
-      gl.bindBuffer(gl.ARRAY_BUFFER, frameBuf);
-      bindSceneAttrs(progScene);
-      gl.drawArrays(gl.TRIANGLES, 0, frameCount);
-    }
-    // экспонаты
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    gl.useProgram(progEx);
-    setCamUniforms(progEx);
-    gl.uniform1i(U(progEx, 'uTex'), 0);
-    const aPos = AL(progEx, 'aPos');
-    const aUv = AL(progEx, 'aUv');
-    const quads = [];
-    const sorted = exhibits.filter(ex => ex.z - cam.z > -4 && ex.z - cam.z < 75).sort((x, y) => y.z - x.z);
-    sorted.forEach(ex => {
-      const xf = ex.side * (HALF_W - 0.2);
-      const z0 = ex.z - ex.w / 2, z1 = ex.z + ex.w / 2;
-      const yT = ex.yc + ex.h / 2, yB = ex.yc - ex.h / 2;
-      const A = project(xf, yT, z0), B = project(xf, yT, z1), C = project(xf, yB, z1), D = project(xf, yB, z0);
-      if (!A || !B || !C || !D) return;
-      quads.push({ ex, A, B, C, D, cx: (A.x + B.x + C.x + D.x) / 4, cy: (A.y + B.y + C.y + D.y) / 4, dist: Math.hypot(ex.z - cam.z, xf - cam.x) });
-      // hover-интерполяция и время ряби
-      ex.hover += (ex.hoverTarget - ex.hover) * 0.12;
-      if (ex.hover < 0.001) ex.hover = 0;
-      const buf = exhibitQuad(ex);
-      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-      if (aPos >= 0) { gl.enableVertexAttribArray(aPos); gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 20, 0); }
-      if (aUv >= 0) { gl.enableVertexAttribArray(aUv); gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, 20, 12); }
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, ex.tex || texPlaceholder);
-      gl.uniform1f(U(progEx, 'uTime'), t / 1000);
-      gl.uniform1f(U(progEx, 'uHover'), ex.hover);
-      const ripAge = Math.max(0, t / 1000 - ex.ripStart);
-      gl.uniform1f(U(progEx, 'uRipAge'), ripAge);
-      gl.uniform1f(U(progEx, 'uRipOx'), ex.ripOx);
-      gl.uniform1f(U(progEx, 'uRipOy'), ex.ripOy);
-      gl.uniform1f(U(progEx, 'uAlpha'), ex.alpha);
-      gl.uniform1f(U(progEx, 'uAspect'), ex.w / ex.h);
-      const tint = ex.overlay > 0 ? [1 + ex.overlay * 0.5, 1 + ex.overlay * 0.45, 1 + ex.overlay * 0.4] : [1, 1, 1];
-      gl.uniform3f(U(progEx, 'uTint'), tint[0], tint[1], tint[2]);
-      gl.drawArrays(gl.TRIANGLES, 0, 6);
-    });
-    lastQuads = quads;
-    // частицы
-    if (particles.length) {
-      updateParticles(t, 0.016);
-      gl.useProgram(progPts);
-      setCamUniforms(progPts);
-      gl.uniform1f(U(progPts, 'uPxScale'), VH * 0.5);
-      gl.bindBuffer(gl.ARRAY_BUFFER, ptsBuf);
-      const aP = AL(progPts, 'aPos');
-      const aS = AL(progPts, 'aSize');
-      const aC = AL(progPts, 'aCol');
-      if (aP >= 0) { gl.enableVertexAttribArray(aP); gl.vertexAttribPointer(aP, 3, gl.FLOAT, false, 32, 0); }
-      if (aS >= 0) { gl.enableVertexAttribArray(aS); gl.vertexAttribPointer(aS, 1, gl.FLOAT, false, 32, 12); }
-      if (aC >= 0) { gl.enableVertexAttribArray(aC); gl.vertexAttribPointer(aC, 4, gl.FLOAT, false, 32, 16); }
-      gl.drawArrays(gl.POINTS, 0, particles.length);
-    }
-    gl.disable(gl.BLEND);
-  }
-
-  function loop(t) {
-    if (!running) return;
-    const dt = Math.min(0.05, Math.max(0.001, (t - lastT) / 1000 || 0.016));
-    lastT = t;
-    step(dt);
-    // hover-цели по указателю
-    let hov = null;
-    if (pointer.inside) {
-      for (let i = lastQuads.length - 1; i >= 0; i--) {
-        if (pointInQuad(pointer.x, pointer.y, lastQuads[i])) { hov = lastQuads[i]; break; }
-      }
-    }
-    exhibits.forEach(ex => { ex.hoverTarget = (hov && hov.ex === ex) ? 1 : 0; });
-    if (hov && hovered !== hov.ex) {
-      const uv = uvOnQuad(pointer.x, pointer.y, hov);
-      hov.ex.ripOx = uv.u; hov.ex.ripOy = uv.v; hov.ex.ripStart = t / 1000;
-    }
-    hovered = hov ? hov.ex : null;
-    drawFrame(t);
-    updateFocusAndHover(t);
-    raf = requestAnimationFrame(loop);
-  }
-
-  /* ================= ввод ================= */
-  let dragging = null;
-  const pointers = new Map();
-  let pinchDist = 0;
   function bindInput() {
     canvas.addEventListener('pointerdown', e => {
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -987,14 +1626,20 @@
     });
     canvas.addEventListener('pointermove', e => {
       pointer.x = e.clientX; pointer.y = e.clientY; pointer.inside = true;
+      pointer.nx = (e.clientX / Math.max(1, window.innerWidth)) * 2 - 1;
+      pointer.ny = (e.clientY / Math.max(1, window.innerHeight)) * 2 - 1;
       if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (pointers.size === 2) {
         const p = [...pointers.values()];
         const nd = Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y);
         const delta = nd - pinchDist;
         pinchDist = nd;
-        if (mode === 'free') { cam.z = clamp(cam.z + delta * 0.05, Z_MIN, Z_MAX); targetZ = cam.z; }
-        else targetZ = clamp(targetZ + delta * 0.05, Z_MIN, Z_MAX);
+        if (mode === 'free' && freePos) {
+          freePos.z = clamp(freePos.z + delta * 0.05, Z_MIN, Z_MAX);
+          scrollS = targetS = arcForZ(freePos.z);
+        } else {
+          targetS = clamp(targetS + delta * 0.05, 3, curveLen - 6);
+        }
         hideHintSoon();
         return;
       }
@@ -1002,12 +1647,9 @@
       const dx = e.clientX - dragging.x, dy = e.clientY - dragging.y;
       dragging.moved += Math.abs(dx) + Math.abs(dy);
       if (dragging.moved > 5) {
-        cam.yaw = clamp(cam.yaw + dx * 0.0034, -2.8, 2.8);
+        cam.yaw = clamp(cam.yaw - dx * 0.0032, -2.8, 2.8);
         cam.pitch = clamp(cam.pitch - dy * 0.0022, -0.55, 0.55);
-        if (mode === 'scroll') {
-          // свайп вверх по экрану = движение вперёд
-          targetZ = clamp(targetZ - dy * 0.035, Z_MIN, Z_MAX);
-        }
+        if (mode === 'scroll') targetS = clamp(targetS - dy * 0.035, 3, curveLen - 6);
         hideHintSoon();
       }
       dragging.x = e.clientX; dragging.y = e.clientY;
@@ -1017,7 +1659,12 @@
       pointers.delete(e.pointerId);
       if (pointers.size < 2) pinchDist = 0;
       if (pointers.size === 0) {
-        if (wasDrag && wasDrag.moved <= 6 && performance.now() - wasDrag.t < 500) activateAt(e.clientX, e.clientY);
+        if (wasDrag && wasDrag.moved <= 6 && performance.now() - wasDrag.t < 500) {
+          pointer.x = e.clientX; pointer.y = e.clientY; pointer.inside = true;
+          const hit = pickAt(e.clientX, e.clientY);
+          if (hit && hit.object.userData.exhibit) openExhibit(hit.object.userData.exhibit, true);
+          else if (focused && Math.hypot(e.clientX - window.innerWidth / 2, e.clientY - window.innerHeight / 2) < 140) openExhibit(focused, true);
+        }
         dragging = null;
       }
     };
@@ -1027,8 +1674,8 @@
     canvas.addEventListener('wheel', e => {
       e.preventDefault();
       const d = clamp(e.deltaY, -220, 220);
-      if (mode === 'scroll') targetZ = clamp(targetZ + d * 0.016, Z_MIN, Z_MAX);
-      else { cam.z = clamp(cam.z + d * 0.008, Z_MIN, Z_MAX); targetZ = cam.z; }
+      if (mode === 'scroll') targetS = clamp(targetS + d * 0.016, 3, curveLen - 6);
+      else if (freePos) { freePos.z = clamp(freePos.z + d * 0.008, Z_MIN, Z_MAX); scrollS = targetS = arcForZ(freePos.z); }
       hideHintSoon();
     }, { passive: false });
     window.addEventListener('keydown', e => {
@@ -1042,15 +1689,18 @@
         }
         return;
       }
+      if (k === 'enter' && !modalOpen && !/INPUT|TEXTAREA|SELECT|BUTTON/.test(tag)) {
+        const ev = document.getElementById('exhibit-view');
+        if (focused && ev && ev.hidden) { openExhibit(focused, true); return; }
+      }
       if (modalOpen) return;
       if (/INPUT|TEXTAREA|SELECT/.test(tag)) return;
       if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) e.preventDefault();
       keys[k] = true; keys['shift'] = e.shiftKey;
     });
     window.addEventListener('keyup', e => { keys[(e.key || '').toLowerCase()] = false; keys['shift'] = e.shiftKey; });
-    window.addEventListener('resize', resize);
+    window.addEventListener('resize', () => { if (threeReady) resize(); });
     document.addEventListener('visibilitychange', () => { if (!document.hidden && running && !raf) { lastT = performance.now(); raf = requestAnimationFrame(loop); } });
-    // parallax в раскрытии экспоната
     const ev = document.getElementById('exhibit-view');
     if (ev) ev.addEventListener('pointermove', e => {
       const img = document.getElementById('ex-img');
@@ -1072,76 +1722,82 @@
         '<button class="btn sm" id="gs-mode-free" type="button">Свободно — WASD</button></div></div>' +
         '<div class="f-field full"><span class="f-label">Качество графики</span>' +
         '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
-        '<button class="btn sm" id="gs-q-full" type="button">Полное</button>' +
-        '<button class="btn sm" id="gs-q-lite" type="button">Облегчённое</button></div>' +
-        '<div class="f-hint">Облегчённый режим снижает разрешение и отключает частицы — для слабых устройств.</div></div>' +
+        '<button class="btn sm" data-q="auto" type="button">Авто</button>' +
+        '<button class="btn sm" data-q="ultra" type="button">Ultra</button>' +
+        '<button class="btn sm" data-q="high" type="button">High</button>' +
+        '<button class="btn sm" data-q="mobile" type="button">Mobile</button></div>' +
+        '<div class="f-hint">Ultra — тени 2048, HDR-постобработка и максимум частиц; High — сбалансировано; Mobile — облегчённая сцена для телефонов. При просадке FPS качество само снизится по шагам.</div></div>' +
         '</div>',
       footer: '<button class="btn ghost sm" id="gs-close" type="button">Готово</button>',
     });
     if (!win) return;
     const mark = () => {
       const ms = $('#gs-mode-scroll', win.bodyEl), mf = $('#gs-mode-free', win.bodyEl);
-      const qf = $('#gs-q-full', win.bodyEl), ql = $('#gs-q-lite', win.bodyEl);
       if (ms) ms.className = 'btn sm' + (mode === 'scroll' ? ' primary' : ' ghost');
       if (mf) mf.className = 'btn sm' + (mode === 'free' ? ' primary' : ' ghost');
-      if (qf) qf.className = 'btn sm' + (quality === 'full' ? ' primary' : ' ghost');
-      if (ql) ql.className = 'btn sm' + (quality === 'lite' ? ' primary' : ' ghost');
+      $$('[data-q]', win.bodyEl).forEach(b => {
+        b.className = 'btn sm' + (b.getAttribute('data-q') === quality ? ' primary' : ' ghost');
+      });
     };
     mark();
     $('#gs-mode-scroll', win.bodyEl).addEventListener('click', () => { setMode('scroll'); mark(); });
     $('#gs-mode-free', win.bodyEl).addEventListener('click', () => { setMode('free'); mark(); });
-    $('#gs-q-full', win.bodyEl).addEventListener('click', () => { quality = 'full'; try { localStorage.setItem('gal_quality', quality); } catch (e) { /* ignore */ } resize(); buildParticles(); mark(); });
-    $('#gs-q-lite', win.bodyEl).addEventListener('click', () => { quality = 'lite'; try { localStorage.setItem('gal_quality', quality); } catch (e) { /* ignore */ } resize(); buildParticles(); mark(); });
+    $$('[data-q]', win.bodyEl).forEach(b => b.addEventListener('click', () => {
+      quality = b.getAttribute('data-q');
+      try { localStorage.setItem('gal_quality3', quality); } catch (e) { /* ignore */ }
+      effectiveQuality = quality === 'auto' ? detectQuality() : quality;
+      if (threeReady) applyQuality(effectiveQuality);
+      mark();
+    }));
     $('#gs-close', win.footEl).addEventListener('click', () => window.RR.Modal.closeTopUI());
   }
-
-  document.addEventListener('click', e => {
-    if (e.target.closest('#gal-mode-scroll')) setMode('scroll');
-    else if (e.target.closest('#gal-mode-free')) setMode('free');
-    else if (e.target.closest('#gal-settings-btn')) openGalSettings();
-    else if (e.target.closest('#gal-help')) {
-      const h = document.getElementById('gal-hint');
-      if (h) { h.classList.remove('gone'); hideHintSoon(); }
-    } else if (e.target.closest('#ex-close')) closeExhibit();
-    else if (e.target.closest('#ex-play')) {
-      if (!currentEx) return;
-      if (GalPlayer.current && GalPlayer.current.exhibit === currentEx) GalPlayer.toggle();
-      else GalPlayer.playExhibit(currentEx);
-    } else if (e.target.closest('#ex-more')) {
-      if (currentEx && currentEx.kind === 'release' && window.RR.Route['release']) {
-        window.RR.Route['release'](currentEx.refId, 'release-' + currentEx.refId, { fromClick: true });
-      } else if (currentEx && currentEx.kind === 'photo' && currentEx.refId !== '__ref' && window.RR.Route['photo']) {
-        window.RR.Route['photo'](currentEx.refId, 'photo-' + currentEx.refId, { fromClick: true });
+  function bindHud() {
+    document.addEventListener('click', e => {
+      if (e.target.closest('#gal-mode-scroll')) setMode('scroll');
+      else if (e.target.closest('#gal-mode-free')) setMode('free');
+      else if (e.target.closest('#gal-settings-btn')) openGalSettings();
+      else if (e.target.closest('#gal-help')) {
+        const h = document.getElementById('gal-hint');
+        if (h) { h.classList.remove('gone'); hideHintSoon(); }
+      } else if (e.target.closest('#ex-close')) closeExhibit();
+      else if (e.target.closest('#ex-play')) {
+        if (!currentEx) return;
+        if (GalPlayer.current && GalPlayer.current.exhibit === currentEx) GalPlayer.toggle();
+        else GalPlayer.playExhibit(currentEx);
+      } else if (e.target.closest('#ex-more')) {
+        if (currentEx && currentEx.kind === 'release' && window.RR.Route['release']) {
+          window.RR.Route['release'](currentEx.refId, 'release-' + currentEx.refId, { fromClick: true });
+        } else if (currentEx && currentEx.kind === 'photo' && currentEx.refId !== '__ref' && window.RR.Route['photo']) {
+          window.RR.Route['photo'](currentEx.refId, 'photo-' + currentEx.refId, { fromClick: true });
+        }
       }
-    }
-  });
-  document.addEventListener('keydown', e => {
-    if ((e.key || '').toLowerCase() !== 'enter') return;
-    const ev = document.getElementById('exhibit-view');
-    const modalOpen = window.RR.Modal && window.RR.Modal.isOpen();
-    const tag = (e.target && e.target.tagName) || '';
-    if (modalOpen || /INPUT|TEXTAREA|SELECT|BUTTON/.test(tag)) return;
-    if (focused && ev && ev.hidden) openExhibit(focused.ex, true);
-  });
+    });
+  }
 
   /* ================= старт ================= */
+  async function loadThree() {
+    if (window.THREE) return window.THREE;
+    const url = new URL('vendor/three.module.js', scriptUrl).href;
+    return await import(url);
+  }
   function start() {
-    try {
-      initGL();
-    } catch (e) {
-      console.error('WebGL недоступен:', e);
-      const n = document.getElementById('gal-nogl');
-      if (n) n.hidden = false;
-      return;
-    }
-    if (!frameBuf) { const f = frameGeometry(); frameBuf = f.buf; frameCount = f.count; }
-    resize();
-    setMode(mode, true);
+    buildExhibits();
     bindInput();
+    bindHud();
+    setMode(mode, true);
     running = true;
     lastT = performance.now();
     raf = requestAnimationFrame(loop);
     hideHintSoon();
+    loadThree().then(ns => {
+      THREE = ns;
+      initThree();
+      threeReady = true;
+    }).catch(err => {
+      console.error('Three.js не загрузился:', err);
+      const n = document.getElementById('gal-nogl');
+      if (n) n.hidden = false;
+    });
   }
   let tries = 0;
   const boot = setInterval(() => {
@@ -1151,7 +1807,6 @@
     if (ready || seedReady || tries > 60) {
       clearInterval(boot);
       if (!ready && seedReady) window.RR.state = window.LOV_SEED;
-      buildExhibits();
       start();
     }
   }, 150);
@@ -1159,28 +1814,47 @@
   window.DualGallery = {
     debug() {
       return {
-        x: cam.x, z: cam.z, targetZ, yaw: cam.yaw, pitch: cam.pitch, mode, zone: zoneName(cam.z),
-        exhibits: exhibits.length, focused: focused ? focused.ex.title : null,
-        hovered: hovered ? hovered.title : null, quads: lastQuads.length, glOK,
+        x: cam.x, z: cam.z, targetZ: targetS, yaw: cam.yaw, pitch: cam.pitch, mode, zone: zoneName(cam.z),
+        exhibits: exhibits.length, focused: focused ? focused.title : null,
+        hovered: hovered ? hovered.title : null, quads: displayMeshes.length, glOK: threeReady,
+        quality: effectiveQuality, userQuality: quality, three: !!THREE,
+        drawCalls: renderer ? renderer.info.render.calls : 0,
+        triangles: renderer ? renderer.info.render.triangles : 0,
       };
     },
     teleport(z, x, yaw, pitch) {
-      cam.z = clamp(z, Z_MIN, Z_MAX); targetZ = cam.z;
-      cam.x = clamp(x || 0, -HALF_W + 1.05, HALF_W - 1.05);
-      cam.yaw = yaw || 0; cam.pitch = pitch || 0;
-      if (glOK) drawFrame(performance.now());
+      transActive = false;
+      const zz = clamp(z, Z_MIN, Z_MAX);
+      if (mode === 'free' && freePos) {
+        const sec = sectionAt(zz);
+        freePos.set(clamp(x === undefined ? sec.cx : x, sec.cx - (sec.hw - 1.0), sec.cx + (sec.hw - 1.0)), EYE_Y, zz);
+        if (freeVel) freeVel.set(0, 0, 0);
+        cam.yaw = yaw || 0; cam.pitch = pitch || 0;
+        scrollS = targetS = arcForZ(zz);
+      } else {
+        scrollS = targetS = arcForZ(zz);
+        cam.yaw = yaw || 0; cam.pitch = pitch || 0;
+        if (freePos && curve) freePos.copy(pathPoseAt(scrollS).pos);
+      }
+      cam.z = zz;
+      if (threeReady) updateCameraPose(0.05, true);
     },
     setMode(m) { setMode(m); },
     projectAt(i) {
       const ex = exhibits[i];
-      if (!ex) return null;
-      const q = lastQuads.find(q2 => q2.ex === ex);
-      return q ? { x: q.cx, y: q.cy } : null;
+      if (!ex || !ex.group || !threeReady) return null;
+      const pr = projectWorld(ex.group.position);
+      return pr ? { x: pr.x, y: pr.y } : null;
     },
     openAt(i) { const ex = exhibits[i]; if (ex) openExhibit(ex, true); },
     playerState() {
       const c = GalPlayer.current;
       return { status: GalPlayer.status, kind: c ? c.kind : null, title: c ? c.title : null, ready: GalPlayer.scReady, dur: c && c.kind === 'sc' ? GalPlayer.scDuration : (GalPlayer.audio ? GalPlayer.audio.duration : 0) };
+    },
+    setQuality(q) {
+      quality = q;
+      effectiveQuality = q === 'auto' ? detectQuality() : q;
+      if (threeReady) applyQuality(effectiveQuality);
     },
     isOpen: () => running,
   };
