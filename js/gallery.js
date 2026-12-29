@@ -1078,10 +1078,9 @@
     exhibits.forEach((ex, idx) => {
       const sec = sectionAt(ex.z);
       const narrow = window.innerWidth < 760;
-      let inset = 0.55;
-      if (ex.overlay > 0 || narrow) inset = 2.0;
-      else if (ex.world === 'amwaposol') inset = ex.z >= 122 ? 1.9 : 1.15;
-      const floating = inset > 1.0 && ex.world !== 'amwaposol';
+      let inset = 2.0; // плавающие рамы на ВСЕХ устройствах: раньше на десктопе inset 0.55 садил рамы в стену пещеры (мобильная ветка была 2.0)
+      if (ex.world === 'amwaposol') inset = ex.z >= 122 ? 1.9 : 1.15;
+      const floating = ex.world !== 'amwaposol';
       const x = sec.cx + ex.side * (sec.hw - inset);
       const group = new THREE.Group();
       group.position.set(x, ex.yc, ex.z);
@@ -1764,6 +1763,17 @@
     geo.setIndex(idx);
     return geo;
   }
+  function mergePartsC(parts) {
+    const geo = mergeParts(parts);
+    const cols = [];
+    parts.forEach(p => {
+      const c = p.col || [1, 1, 1];
+      const n = p.geo.attributes.position.count;
+      for (let i = 0; i < n; i++) cols.push(c[0], c[1], c[2]);
+    });
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
+    return geo;
+  }
   function buildCityEnvironmentTex() {
     try {
       const sc = new THREE.Scene();
@@ -2042,7 +2052,7 @@
       const steel = new THREE.MeshStandardMaterial({ color: 0x2b2f34, roughness: 0.5, metalness: 0.75, envMapIntensity: 0.7 });
       const d = fbox(S, 17, 1.1, 8.5, 0, 0.55, 0, deckMat);
       d.castShadow = true;
-      const screenTex = new THREE.TextureLoader().load('media/posolosop/signature-screen.jpg');
+      const screenTex = new THREE.TextureLoader().load('media/posolosop/signature-screen-art.jpg');
       screenTex.colorSpace = THREE.SRGBColorSpace;
       const fascia = new THREE.Mesh(new THREE.PlaneGeometry(16.6, 0.85),
         new THREE.MeshBasicMaterial({ map: screenTex, color: 0x777777 }));
@@ -2147,39 +2157,76 @@
       const skinMat = new THREE.MeshPhysicalMaterial({ color: 0xffffff, map: cityFaceTextureSet()[2], roughness: 0.55, metalness: 0.0, sheen: 0.5, sheenRoughness: 0.6, sheenColor: new THREE.Color(0xff9a6a), emissive: 0x1c0805, emissiveIntensity: 0.15 });
       const hairMatP = new THREE.MeshStandardMaterial({ color: 0x241a12, roughness: 0.92, metalness: 0.0 });
       const skinPlainMat = new THREE.MeshStandardMaterial({ color: 0xd8af8a, roughness: 0.6, metalness: 0.0 });
-      const jacketMat = new THREE.MeshStandardMaterial({ color: 0x14161a, roughness: 0.94, metalness: 0.0, bumpMap: cityFabricTexture(), bumpScale: 0.1 });
+      const jacketMat = new THREE.MeshStandardMaterial({ color: 0x3d4249, roughness: 0.9, metalness: 0.0, bumpMap: cityFabricTexture(), bumpScale: 0.1 });
       const pantsMat = new THREE.MeshStandardMaterial({ color: 0x17181c, roughness: 0.96, metalness: 0.0, bumpMap: cityFabricTexture(), bumpScale: 0.1 });
       const shoeMat = new THREE.MeshStandardMaterial({ color: 0x0d0e11, roughness: 0.7, metalness: 0.05 });
       const limb = (r1, r2, len) => { const g = new THREE.CylinderGeometry(r1, r2, len, 10); g.translate(0, -len / 2, 0); return g; };
-      [-0.11, 0.11].forEach(lx => {
-        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.095, 0.84, 10), pantsMat);
-        leg.position.set(lx, 0.44, 0); leg.castShadow = true;
+      [-1, 1].forEach(sd => {
+        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.082, 0.066, 0.92, 10), pantsMat);
+        leg.position.set(sd * 0.155, 0.47, 0); leg.rotation.z = sd * 0.075; leg.castShadow = true;
         performerGrp.add(leg);
-        const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.07, 0.27), shoeMat);
-        shoe.position.set(lx, 0.035, 0.05);
+        const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.115, 0.07, 0.28), shoeMat);
+        shoe.position.set(sd * 0.185, 0.035, 0.055); shoe.rotation.y = -sd * 0.14;
         performerGrp.add(shoe);
       });
-      const torsoProfP = [[0.02, 0.0], [0.17, 0.04], [0.20, 0.18], [0.18, 0.34], [0.19, 0.48], [0.20, 0.60], [0.14, 0.70], [0.055, 0.75]]
+      const pelvisP = new THREE.Mesh(new THREE.SphereGeometry(0.185, 14, 10), pantsMat);
+      pelvisP.position.set(0, 0.94, 0); pelvisP.scale.set(1.05, 0.72, 0.82); pelvisP.castShadow = true;
+      performerGrp.add(pelvisP);
+      const torsoProfP = [[0.02, 0.0], [0.20, 0.03], [0.215, 0.14], [0.20, 0.32], [0.205, 0.50], [0.195, 0.64], [0.13, 0.74], [0.055, 0.79]]
         .map(p => new THREE.Vector2(p[0], p[1]));
       const torso = new THREE.Mesh(new THREE.LatheGeometry(torsoProfP, 16), jacketMat);
       torso.position.set(0, 0.82, 0); torso.scale.set(1.12, 1, 0.8); torso.castShadow = true;
       performerGrp.add(torso);
-      const armR1 = new THREE.Mesh(limb(0.055, 0.048, 0.34), jacketMat);
-      armR1.position.set(0.26, 1.5, 0); armR1.rotation.set(0.55, 0, -0.15);
-      performerGrp.add(armR1);
-      const armR2 = new THREE.Mesh(limb(0.045, 0.04, 0.3), jacketMat);
-      armR2.position.set(0.3, 1.2, 0.17); armR2.rotation.set(0.95, 0, -0.25);
-      performerGrp.add(armR2);
-      const armL1 = new THREE.Mesh(limb(0.055, 0.048, 0.34), jacketMat);
-      armL1.position.set(-0.26, 1.5, 0); armL1.rotation.set(0.35, 0, 0.85);
-      performerGrp.add(armL1);
-      const armL2 = new THREE.Mesh(limb(0.045, 0.04, 0.3), jacketMat);
-      armL2.position.set(-0.46, 1.32, 0.12); armL2.rotation.set(1.15, 0, 0.5);
-      performerGrp.add(armL2);
-      [[0.24, 1.02, 0.36], [-0.52, 1.48, 0.34]].forEach(hp => {
-        const hand = new THREE.Mesh(new THREE.SphereGeometry(0.05, 10, 8), skinPlainMat);
-        hand.position.set(hp[0], hp[1], hp[2]);
-        performerGrp.add(hand);
+      const zipper = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.54, 0.014), new THREE.MeshStandardMaterial({ color: 0x1d2024, roughness: 0.5, metalness: 0.4 }));
+      zipper.position.set(0, 1.17, 0.162); zipper.rotation.x = -0.05; performerGrp.add(zipper);
+      const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.11, 0.09, 12), jacketMat);
+      collar.position.set(0, 1.60, 0.01); performerGrp.add(collar);
+      const hood = new THREE.Mesh(new THREE.TorusGeometry(0.115, 0.05, 10, 18), new THREE.MeshStandardMaterial({ color: 0x31363e, roughness: 0.95 }));
+      hood.position.set(0, 1.56, -0.06); hood.rotation.x = 1.15; hood.scale.set(1, 0.8, 1); hood.castShadow = true; performerGrp.add(hood);
+      // поза с фото пользователя: руки опущены и слегка отведены от корпуса, кисти расслаблены, пальцы разомкнуты
+      const dirOfP = (ax, az) => [Math.cos(ax) * Math.sin(az), -Math.cos(ax) * Math.cos(az), Math.sin(ax)];
+      const axOfP = d => Math.asin(Math.max(-1, Math.min(1, d[2])));
+      const azOfP = d => Math.atan2(d[0], -d[1]);
+      const limbSegP = (r1, r2, len, d, x, y, z, mat) => {
+        const g = new THREE.CylinderGeometry(r1, r2, len, 10); g.translate(0, -len / 2, 0);
+        if (g.rotateX && g.rotateZ) { g.rotateX(-axOfP(d)); g.rotateZ(azOfP(d)); }
+        const m = new THREE.Mesh(g, mat); m.position.set(x, y, z); m.castShadow = true; performerGrp.add(m); return m;
+      };
+      const handPartsP = (side, axU, azU, axF, azF, foreLen) => {
+        const sh = [side * 0.26, 1.52, 0];
+        const du = dirOfP(axU, azU), df = dirOfP(axF, azF);
+        const el = [sh[0] + du[0] * 0.32, sh[1] + du[1] * 0.32, sh[2] + du[2] * 0.32];
+        const wr = [el[0] + df[0] * foreLen, el[1] + df[1] * foreLen, el[2] + df[2] * foreLen];
+        const wl = Math.hypot(df[0], df[1]) || 1; const w = [df[1] / wl, -df[0] / wl, 0];
+        const parts = [];
+        const palmG = new THREE.BoxGeometry(0.085, 0.11, 0.032); palmG.translate(0, -0.055, 0);
+        if (palmG.rotateX && palmG.rotateZ) { palmG.rotateX(-axOfP(df)); palmG.rotateZ(azOfP(df)); }
+        parts.push({ geo: palmG, x: wr[0], y: wr[1], z: wr[2] });
+        for (let i = 0; i < 4; i++) {
+          const off = (i - 1.5) * 0.0205;
+          const fg = new THREE.CylinderGeometry(0.0098, 0.0078, 0.075, 6); fg.translate(0, -0.0375, 0);
+          if (fg.rotateX && fg.rotateZ) { fg.rotateX(-axOfP(df)); fg.rotateZ(azOfP(df)); }
+          parts.push({ geo: fg, x: wr[0] + df[0] * 0.105 + w[0] * off, y: wr[1] + df[1] * 0.105 + w[1] * off, z: wr[2] + df[2] * 0.105 });
+        }
+        let dt = [df[0] * 0.5 - w[0] * side * 0.3, df[1] * 0.5, df[2] * 0.5 + 0.8];
+        const dl = Math.hypot(dt[0], dt[1], dt[2]) || 1; dt = [dt[0] / dl, dt[1] / dl, dt[2] / dl];
+        const tg = new THREE.CylinderGeometry(0.011, 0.009, 0.065, 6); tg.translate(0, -0.0325, 0);
+        if (tg.rotateX && tg.rotateZ) { tg.rotateX(-axOfP(dt)); tg.rotateZ(azOfP(dt)); }
+        parts.push({ geo: tg, x: wr[0] + df[0] * 0.045 - w[0] * side * 0.02, y: wr[1] + df[1] * 0.045 - w[1] * side * 0.02, z: wr[2] + df[2] * 0.045 });
+        return parts;
+      };
+      [-1, 1].forEach(side => {
+        const sh = [side * 0.26, 1.52, 0];
+        const du = dirOfP(0.05, side * 0.21), df = dirOfP(0.17, side * 0.13);
+        const el = [sh[0] + du[0] * 0.32, sh[1] + du[1] * 0.32, sh[2] + du[2] * 0.32];
+        const cap = new THREE.Mesh(new THREE.SphereGeometry(0.08, 12, 10), jacketMat);
+        cap.position.set(sh[0], sh[1], sh[2]); cap.castShadow = true; performerGrp.add(cap);
+        limbSegP(0.06, 0.052, 0.32, du, sh[0], sh[1], sh[2], jacketMat);
+        const elb = new THREE.Mesh(new THREE.SphereGeometry(0.05, 10, 8), jacketMat);
+        elb.position.set(el[0], el[1], el[2]); elb.castShadow = true; performerGrp.add(elb);
+        limbSegP(0.05, 0.042, 0.30, df, el[0], el[1], el[2], jacketMat);
+        const handM = new THREE.Mesh(mergeParts(handPartsP(side, 0.05, side * 0.21, 0.17, side * 0.13, 0.30)), skinPlainMat);
+        handM.castShadow = true; performerGrp.add(handM);
       });
       const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.055, 0.1, 10), skinPlainMat);
       neck.position.set(0, 1.58, 0);
@@ -2189,9 +2236,18 @@
       const head = new THREE.Mesh(new THREE.SphereGeometry(0.105, 24, 18), skinMat);
       head.scale.set(0.92, 1.14, 0.98); head.castShadow = true;
       performerHead.add(head);
-      const hair = new THREE.Mesh(new THREE.SphereGeometry(0.112, 14, 10), hairMatP);
-      hair.position.set(0, 0.045, -0.02); hair.scale.set(0.98, 0.82, 1.04);
+      const hair = new THREE.Mesh(new THREE.SphereGeometry(0.110, 16, 12, 0, Math.PI * 2, 0, 1.85), hairMatP);
+      hair.position.set(0, 0.012, -0.008); hair.scale.set(0.95, 1.08, 1.0);
       performerHead.add(hair);
+      const capMat = new THREE.MeshStandardMaterial({ color: 0xb01e24, roughness: 0.72, metalness: 0.0 });
+      const capTop = new THREE.Mesh(new THREE.SphereGeometry(0.117, 18, 12, 0, Math.PI * 2, 0, 1.30), capMat);
+      capTop.position.set(0, 0.034, -0.004); capTop.scale.set(0.97, 0.92, 1.01); capTop.castShadow = true;
+      performerHead.add(capTop);
+      const brim = new THREE.Mesh(new THREE.BoxGeometry(0.125, 0.014, 0.095), capMat);
+      brim.position.set(0, 0.052, -0.145); brim.rotation.x = 0.18; brim.castShadow = true;
+      performerHead.add(brim);
+      const strap = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.034, 0.012), new THREE.MeshStandardMaterial({ color: 0x6e1218, roughness: 0.8 }));
+      strap.position.set(0, 0.052, 0.108); performerHead.add(strap);
       const noseP = new THREE.Mesh(new THREE.ConeGeometry(0.016, 0.045, 8), skinPlainMat);
       noseP.position.set(0, -0.012, 0.108); noseP.rotation.x = Math.PI / 2 + 0.35;
       performerHead.add(noseP);
@@ -2229,28 +2285,65 @@
         const du = dirOf(axU, azU);
         const el = [sh[0] + du[0] * 0.30, sh[1] + du[1] * 0.30, sh[2] + du[2] * 0.30];
         return [
-          { geo: segG(0.05, 0.043, 0.30, axU, azU), x: sh[0], y: sh[1], z: sh[2] },
-          { geo: segG(0.042, 0.035, foreLen, axF, azF), x: el[0], y: el[1], z: el[2] },
+          { geo: new THREE.SphereGeometry(0.075, 10, 8), x: sh[0], y: sh[1], z: sh[2] },
+          { geo: segG(0.055, 0.047, 0.30, axU, azU), x: sh[0], y: sh[1], z: sh[2] },
+          { geo: new THREE.SphereGeometry(0.046, 10, 8), x: el[0], y: el[1], z: el[2] },
+          { geo: segG(0.045, 0.036, foreLen, axF, azF), x: el[0], y: el[1], z: el[2] },
         ];
+      };
+      const handPartsFor = (side, axU, azU, axF, azF, foreLen) => {
+        const sh = [side * 0.245, 1.47, 0];
+        const du = dirOf(axU, azU), df = dirOf(axF, azF);
+        const el = [sh[0] + du[0] * 0.30, sh[1] + du[1] * 0.30, sh[2] + du[2] * 0.30];
+        const wr = [el[0] + df[0] * foreLen, el[1] + df[1] * foreLen, el[2] + df[2] * foreLen];
+        const wl = Math.hypot(df[0], df[1]) || 1; const w = [df[1] / wl, -df[0] / wl, 0];
+        const axO = d => Math.asin(Math.max(-1, Math.min(1, d[2]))), azO = d => Math.atan2(d[0], -d[1]);
+        const parts = [];
+        const palmG = new THREE.BoxGeometry(0.080, 0.105, 0.030); palmG.translate(0, -0.0525, 0);
+        if (palmG.rotateX && palmG.rotateZ) { palmG.rotateX(-axO(df)); palmG.rotateZ(azO(df)); }
+        parts.push({ geo: palmG, x: wr[0], y: wr[1], z: wr[2] });
+        for (let i = 0; i < 4; i++) {
+          const off = (i - 1.5) * 0.0195;
+          const fg = new THREE.CylinderGeometry(0.0095, 0.0075, 0.072, 6); fg.translate(0, -0.036, 0);
+          if (fg.rotateX && fg.rotateZ) { fg.rotateX(-axO(df)); fg.rotateZ(azO(df)); }
+          parts.push({ geo: fg, x: wr[0] + df[0] * 0.100 + w[0] * off, y: wr[1] + df[1] * 0.100 + w[1] * off, z: wr[2] + df[2] * 0.100 });
+        }
+        let dt = [df[0] * 0.5 - w[0] * side * 0.3, df[1] * 0.5, df[2] * 0.5 + 0.8];
+        const dl = Math.hypot(dt[0], dt[1], dt[2]) || 1; dt = [dt[0] / dl, dt[1] / dl, dt[2] / dl];
+        const tg = new THREE.CylinderGeometry(0.0105, 0.0088, 0.062, 6); tg.translate(0, -0.031, 0);
+        if (tg.rotateX && tg.rotateZ) { tg.rotateX(-axO(dt)); tg.rotateZ(azO(dt)); }
+        parts.push({ geo: tg, x: wr[0] + df[0] * 0.042 - w[0] * side * 0.018, y: wr[1] + df[1] * 0.042 - w[1] * side * 0.018, z: wr[2] + df[2] * 0.042 });
+        return parts;
       };
       const torsoProfile = [[0.02, 0.80], [0.155, 0.84], [0.185, 0.98], [0.168, 1.12], [0.178, 1.28], [0.188, 1.42], [0.135, 1.52], [0.055, 1.57]]
         .map(p => new THREE.Vector2(p[0], p[1]));
       const torsoGeoC = new THREE.LatheGeometry(torsoProfile, 12);
       const baseParts = (armParts) => ([
-        { geo: new THREE.CylinderGeometry(0.07, 0.052, 0.84, 8), x: -0.095, y: 0.43, rz: -0.05 },
-        { geo: new THREE.CylinderGeometry(0.07, 0.052, 0.84, 8), x: 0.095, y: 0.43, rz: 0.05 },
-        { geo: new THREE.BoxGeometry(0.11, 0.07, 0.27), x: -0.105, y: 0.035, z: 0.045 },
-        { geo: new THREE.BoxGeometry(0.11, 0.07, 0.27), x: 0.105, y: 0.035, z: 0.045 },
-        { geo: torsoGeoC, sz: 0.78 },
-      ].concat(armParts));
-      const armDownC = arm2(1, 0.10, 0.16, 0.32, 0.10, 0.28).concat(arm2(-1, 0.10, -0.16, 0.32, -0.10, 0.28));
-      const armPhoneC = arm2(1, 0.55, 0.5, 2.15, 0.18, 0.28)
-        .concat([{ geo: new THREE.BoxGeometry(0.07, 0.13, 0.018), x: 0.34, y: 1.46, z: 0.40, rx: -0.45 }])
-        .concat(arm2(-1, 0.12, -0.18, 0.25, -0.08, 0.28));
-      const armUpRC = arm2(1, 0.22, 2.5, 0.30, 2.72, 0.28).concat(arm2(-1, 0.10, -0.16, 0.30, -0.10, 0.28));
-      const armUpLC = arm2(-1, 0.22, -2.5, 0.30, -2.72, 0.28).concat(arm2(1, 0.10, 0.16, 0.30, 0.10, 0.28));
-      const bodyGeos = [mergeParts(baseParts(armDownC)), mergeParts(baseParts(armPhoneC)), mergeParts(baseParts(armUpRC)), mergeParts(baseParts(armUpLC))];
-      const headGeo = mergeParts([{ geo: new THREE.SphereGeometry(0.105, 18, 14), sx: 0.92, sy: 1.12, sz: 0.98 }]);
+        { geo: new THREE.SphereGeometry(0.175, 12, 10), x: 0, y: 0.90, sy: 0.78, sz: 0.82, col: [0.32, 0.31, 0.34] },
+        { geo: new THREE.CylinderGeometry(0.072, 0.054, 0.84, 8), x: -0.095, y: 0.43, rz: -0.05, col: [0.34, 0.33, 0.36] },
+        { geo: new THREE.CylinderGeometry(0.072, 0.054, 0.84, 8), x: 0.095, y: 0.43, rz: 0.05, col: [0.34, 0.33, 0.36] },
+        { geo: new THREE.BoxGeometry(0.11, 0.07, 0.27), x: -0.105, y: 0.035, z: 0.045, col: [0.16, 0.16, 0.17] },
+        { geo: new THREE.BoxGeometry(0.11, 0.07, 0.27), x: 0.105, y: 0.035, z: 0.045, col: [0.16, 0.16, 0.17] },
+        { geo: torsoGeoC, sz: 0.78, col: [1, 1, 1] },
+      ].concat(armParts.map(p => ({ geo: p.geo, x: p.x, y: p.y, z: p.z, rx: p.rx, ry: p.ry, rz: p.rz, sx: p.sx, sy: p.sy, sz: p.sz, col: [0.88, 0.88, 0.90] }))));
+      const armSets = [
+        [[1, 0.10, 0.16, 0.32, 0.10, 0.28], [-1, 0.10, -0.16, 0.32, -0.10, 0.28]],
+        [[1, 0.55, 0.5, 2.15, 0.18, 0.28], [-1, 0.12, -0.18, 0.25, -0.08, 0.28]],
+        [[1, 0.22, 2.5, 0.30, 2.72, 0.28], [-1, 0.10, -0.16, 0.30, -0.10, 0.28]],
+        [[-1, 0.22, -2.5, 0.30, -2.72, 0.28], [1, 0.10, 0.16, 0.30, 0.10, 0.28]],
+      ];
+      const bodyGeos = armSets.map((set, v) => {
+        let parts = [];
+        set.forEach(a => { parts = parts.concat(arm2(a[0], a[1], a[2], a[3], a[4], a[5])); });
+        if (v === 1) parts.push({ geo: new THREE.BoxGeometry(0.07, 0.13, 0.018), x: 0.34, y: 1.46, z: 0.40, rx: -0.45 });
+        return mergePartsC(baseParts(parts));
+      });
+      const handGeos = armSets.map(set => {
+        let parts = [];
+        set.forEach(a => { parts = parts.concat(handPartsFor(a[0], a[1], a[2], a[3], a[4], a[5])); });
+        return mergeParts(parts);
+      });
+      const headGeo = mergeParts([{ geo: new THREE.SphereGeometry(0.105, 18, 14), sx: 0.92, sy: 1.12, sz: 0.98 }, { geo: new THREE.CylinderGeometry(0.042, 0.052, 0.14, 10), y: -0.115 }]);
       const hairGeo = mergeParts([{ geo: new THREE.SphereGeometry(0.112, 16, 12), y: 0.062, z: -0.034, sx: 0.98, sy: 0.74, sz: 1.04 }]);
       const isMob = window.innerWidth < 760 || (navigator.userAgent && /Mobi|Android/i.test(navigator.userAgent));
       const persons = [];
@@ -2278,7 +2371,7 @@
           const dirZ = srand() < 0.5 ? -1 : 1;
           persons.push({
             v: Math.floor(srand() * 4),
-            x: s.cx + side * (7.6 + srand() * 1.1),
+            x: s.cx + side * (3.4 + srand() * 1.8), // тротуар у дорожки, не вплотную к фасадам
             z: z + (srand() - 0.5) * 1.4,
             ry: walking ? (dirZ > 0 ? 0 : Math.PI) + (srand() - 0.5) * 0.3 : (side < 0 ? Math.PI / 2 : -Math.PI / 2) + (srand() - 0.5) * 0.9,
             sY: 0.87 + srand() * 0.19, sXZ: 0.86 + srand() * 0.26,
@@ -2318,7 +2411,7 @@
       const clothPal = [0x23262b, 0x2c2f36, 0x4a3a30, 0x33455e, 0x5a4a38, 0x6e2a32, 0x2e4a3a, 0x8a7a5c, 0x9c8a70, 0x55617a, 0xb8ac96, 0x74586e, 0x8c4a2f, 0x3d4a55];
       const skinPal = [0xd9b08c, 0xc79b7f, 0xb9886a, 0xe3c09c, 0xa87a5c];
       const hairPal = [0x1d150f, 0x2e2015, 0x3a2a1a, 0x4a3520, 0x59524a, 0x2a2320];
-      const clothMat = new THREE.MeshStandardMaterial({ color: 0xffffff, map: cityFabricTexture(), bumpMap: cityFabricTexture(), bumpScale: 0.12, roughness: 0.94, metalness: 0.0 });
+      const clothMat = new THREE.MeshStandardMaterial({ color: 0xffffff, map: cityFabricTexture(), bumpMap: cityFabricTexture(), bumpScale: 0.12, roughness: 0.94, metalness: 0.0, vertexColors: true });
       const faceTexSet = cityFaceTextureSet();
       const skinMatsC = faceTexSet.map(ft => new THREE.MeshPhysicalMaterial({ color: 0xffffff, map: ft, roughness: 0.55, metalness: 0.0, sheen: 0.35, sheenRoughness: 0.6, sheenColor: new THREE.Color(0xff9a6a) }));
       const eyesGeo = mergeParts([
@@ -2327,6 +2420,7 @@
       ]);
       const eyesMat = new THREE.MeshStandardMaterial({ color: 0x14100d, roughness: 0.25, metalness: 0.0 });
       const hairMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, metalness: 0.0 });
+      const handMatC = new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.52, metalness: 0.0, sheen: 0.3, sheenRoughness: 0.6, sheenColor: new THREE.Color(0xff9a6a) });
       const perVariant = [[], [], [], []];
       persons.forEach(p => perVariant[p.v].push(p));
       const dummy = new THREE.Object3D();
@@ -2337,28 +2431,30 @@
         const hm = new THREE.InstancedMesh(headGeo, skinMatsC[v % skinMatsC.length], list.length);
         const rm = new THREE.InstancedMesh(hairGeo, hairMat, list.length);
         const em = new THREE.InstancedMesh(eyesGeo, eyesMat, list.length);
-        bm.castShadow = true;
+        const pm = new THREE.InstancedMesh(handGeos[v], handMatC, list.length);
+        bm.castShadow = true; pm.castShadow = true;
         list.forEach((p, i) => {
           p.idx = i;
           dummy.position.set(p.x, 0, p.z);
           dummy.rotation.set(0, p.ry, 0);
           dummy.scale.set(p.sXZ, p.sY, p.sXZ);
           dummy.updateMatrix();
-          bm.setMatrixAt(i, dummy.matrix);
+          bm.setMatrixAt(i, dummy.matrix); pm.setMatrixAt(i, dummy.matrix);
           dummy.position.set(p.x, 1.66 * p.sY, p.z);
           dummy.rotation.set(0, p.ry, 0);
           dummy.updateMatrix();
           hm.setMatrixAt(i, dummy.matrix); rm.setMatrixAt(i, dummy.matrix); em.setMatrixAt(i, dummy.matrix);
           col.setHex(clothPal[Math.floor(srand() * clothPal.length)]); bm.setColorAt(i, col);
-          col.setHex(skinPal[Math.floor(srand() * skinPal.length)]); hm.setColorAt(i, col);
+          const stC = skinPal[Math.floor(srand() * skinPal.length)]; col.setHex(stC); hm.setColorAt(i, col); pm.setColorAt(i, col);
           col.setHex(hairPal[Math.floor(srand() * hairPal.length)]); rm.setColorAt(i, col);
         });
-        bm.instanceMatrix.needsUpdate = true; hm.instanceMatrix.needsUpdate = true; rm.instanceMatrix.needsUpdate = true; em.instanceMatrix.needsUpdate = true;
+        bm.instanceMatrix.needsUpdate = true; hm.instanceMatrix.needsUpdate = true; rm.instanceMatrix.needsUpdate = true; em.instanceMatrix.needsUpdate = true; pm.instanceMatrix.needsUpdate = true;
         if (bm.instanceColor) bm.instanceColor.needsUpdate = true;
         if (hm.instanceColor) hm.instanceColor.needsUpdate = true;
         if (rm.instanceColor) rm.instanceColor.needsUpdate = true;
-        cityGroup.add(bm); cityGroup.add(hm); cityGroup.add(rm); cityGroup.add(em);
-        crowdMeshes.push({ bm: bm, hm: hm, rm: rm, em: em, list: list });
+        if (pm.instanceColor) pm.instanceColor.needsUpdate = true;
+        cityGroup.add(bm); cityGroup.add(hm); cityGroup.add(rm); cityGroup.add(em); cityGroup.add(pm);
+        crowdMeshes.push({ bm: bm, hm: hm, rm: rm, em: em, pm: pm, list: list });
       });
       // плакат AMWAPOSOL на палке (инстансинг, едет за поднятой рукой в updateCrowd)
       if (posterCount > 0) {
@@ -2436,6 +2532,7 @@
         dummy.scale.set(p.sXZ, p.sY, p.sXZ);
         dummy.updateMatrix();
         gr.bm.setMatrixAt(p.idx, dummy.matrix);
+        if (gr.pm) gr.pm.setMatrixAt(p.idx, dummy.matrix);
         const liftH = 1.66 * p.sY;
         dummyH.position.set(
           p.x + (-Math.sin(rzB) * Math.cos(p.ry) + Math.sin(rxB) * Math.sin(p.ry)) * liftH,
@@ -2485,6 +2582,7 @@
       if (gr.em) gr.em.instanceMatrix.needsUpdate = true;
       if (crowdAO) crowdAO.instanceMatrix.needsUpdate = true;
       if (crowdPoster) crowdPoster.instanceMatrix.needsUpdate = true;
+      crowdMeshes.forEach(gr2 => { if (gr2.pm) gr2.pm.instanceMatrix.needsUpdate = true; });
     });
     if (performerGrp) {
       performerGrp.position.y = 1.1 + Math.abs(Math.sin(t * 1.35)) * 0.012 * (0.5 + audioLevelSm);
