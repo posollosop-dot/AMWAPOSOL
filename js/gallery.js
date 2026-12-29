@@ -3450,7 +3450,7 @@
       for (let bi61 = 0; bi61 < perfBoneList61.length; bi61++) { const bb61 = perfBoneList61[bi61]; if (bb61.userData.restQ60) bb61.quaternion.copy(bb61.userData.restQ60); } // каждый кадр — сброс в BindPose
       const sway61 = (nm, ex, ey, ez) => { const b = B61[nm]; if (b && b.userData.restQ60) { perfBoneQ60.setFromEuler(perfBoneE60.set(ex, ey, ez)); b.quaternion.copy(b.userData.restQ60).multiply(perfBoneQ60); } };
       sway61('spine', Math.sin(t * 6.3) * 0.02, Math.sin(t * 0.8) * 0.06, 0.03 + kick * 0.04); // только лёгкое покачивание корпуса (Spine)
-      const aim61 = (bone, childB, targetW) => { // продольная ось кости → мировая точка, минимальная дуга через кватернионы
+      const aim61 = (bone, childB, targetW, maxAng61) => { // патч62: продольная ось кости → мировая точка; maxAng61 — жёсткий лимит угла доворота (рад)
         if (!bone || !targetW) return;
         bone.updateWorldMatrix(true, true);
         bone.getWorldPosition(A61.p0);
@@ -3463,6 +3463,7 @@
         A61.tgt.normalize();
         if (A61.cur.dot(A61.tgt) > 0.9995) return;
         A61.qW.setFromUnitVectors(A61.cur, A61.tgt);
+        if (maxAng61) { const ang61 = Math.acos(Math.max(-1, Math.min(1, A61.cur.dot(A61.tgt)))); if (ang61 > maxAng61 && ang61 > 1e-4) { A61.qP.identity().slerp(A61.qW, maxAng61 / ang61); A61.qW.copy(A61.qP); } } // патч62: дуга длиннее лимита урезается slerp'ом к тождественному
         bone.getWorldQuaternion(A61.qC);
         if (bone.parent) bone.parent.getWorldQuaternion(A61.qP); else A61.qP.identity();
         A61.qN.copy(A61.qP).invert().multiply(A61.qW).multiply(A61.qC);
@@ -3482,20 +3483,20 @@
         if (shL61) {
           const shPos61 = new THREE.Vector3(); shL61.getWorldPosition(shPos61);
           const elbowT61 = new THREE.Vector3().copy(shPos61).addScaledVector(A61.fwd, 0.10).addScaledVector(A61.up, -0.30).addScaledVector(A61.rgt, -0.02); // локоть: чуть вперёд и вниз от груди
-          aim61(shL61, B61.forearmL, elbowT61);
-          aim61(B61.forearmL, B61.handL, mouth61); // предплечье — точно на рот
-          aim61(B61.handL, null, mouth61); // кисть с микрофоном — к рту
+          aim61(shL61, B61.forearmL, elbowT61, 1.5);
+          aim61(B61.forearmL, B61.handL, mouth61, 2.35); // патч62: предплечье на рот, сгиб в локте не глубже ~135°
+          aim61(B61.handL, null, mouth61, 1.2); // кисть с микрофоном — к рту
         }
         const shR61 = B61.shoulderR;
         if (shR61) {
           const shPosR61 = new THREE.Vector3(); shR61.getWorldPosition(shPosR61);
           const shTgtR61 = new THREE.Vector3().copy(shPosR61).addScaledVector(A61.fwd, 0.9).addScaledVector(A61.rgt, 0.36).addScaledVector(A61.up, -0.18); // правое плечо: вперёд + вправо в зал
-          aim61(shR61, B61.forearmR, shTgtR61);
+          aim61(shR61, B61.forearmR, shTgtR61, 1.4);
           const elPosR61 = new THREE.Vector3(); if (B61.forearmR) B61.forearmR.getWorldPosition(elPosR61);
-          const chop61 = 0.55 - kick * 1.05 + wave61 * 0.45; // кач: верх — предплечье согнуто вверх, кик — резкое опускание вниз, снейр — взмах
+          const chop61 = 0.5 - kick * 0.85 + wave61 * 0.4; // патч62: кач мягче — амплитуда опускания в кик ~0.85 рад
           const dirR61 = new THREE.Vector3().addScaledVector(A61.fwd, 0.5).addScaledVector(A61.rgt, 0.20 + wave61 * 0.55).addScaledVector(A61.up, chop61).normalize();
-          aim61(B61.forearmR, B61.handR, new THREE.Vector3().copy(elPosR61).addScaledVector(dirR61, 0.25));
-          aim61(B61.handR, null, new THREE.Vector3().copy(elPosR61).addScaledVector(dirR61, 0.45)); // кисть продолжает направление предплечья — «плоско» в зал
+          aim61(B61.forearmR, B61.handR, new THREE.Vector3().copy(elPosR61).addScaledVector(dirR61, 0.25), 1.9);
+          aim61(B61.handR, null, new THREE.Vector3().copy(elPosR61).addScaledVector(dirR61, 0.45), 1.2); // кисть продолжает направление предплечья — «плоско» в зал
         }
       }
     }
