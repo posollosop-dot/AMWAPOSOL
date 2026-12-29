@@ -2801,26 +2801,25 @@
         if (p.leanX === undefined) { p.leanX = (srand() - 0.5) * 0.10; p.leanZ = (srand() - 0.5) * 0.10; }
       });
       {
-        const SN = 3; // точек на фигуру (патч33: ~7,5 тыс. на всю сцену; дальше 30 м — размер 0)
+        const SN = 1; // патч34: одна искра над головой у ~75% фигур — всего ≈1,9 тыс. точек (< 2000), силуэты не перекрывают
         const sPos = [], sOrg = [], sFig = [], sPart = [], sEdge = [], sSize = [], sSeed = [], sWalk = [];
-        persons.forEach(p => {
+        persons.forEach((p, pi) => {
+          if (pi % 4 === 3) return;
           const ox = p.x, oy = p.baseY || 0, oz = p.z;
           const fx = Math.sin(p.ry), fz = Math.cos(p.ry), rx = Math.cos(p.ry), rz = -Math.sin(p.ry);
           const sideR = p.v === 2 ? 1 : (p.v === 3 ? -1 : 0);
-          const handL = sideR === 1 ? [0.44, 2.12, 0.16] : sideR === -1 ? [-0.44, 2.12, 0.16] : p.v === 1 ? [0.33, 1.66, 0.44] : [0.27, 0.90, 0.08];
           const wRange = p.walk ? ((p.zMax || p.z) - (p.zMin || p.z)) / 2 : 0;
-          const pushPt = (lx, ly, lz, part, edge, size) => {
-            sPos.push(ox + rx * lx + fx * lz, oy + ly, oz + rz * lx + fz * lz);
-            sOrg.push(ox, oy, oz);
-            sFig.push(p.sY || 1, p.sp || 1, p.ph || 0);
-            sPart.push(part); sEdge.push(edge);
-            sSize.push(size * (0.8 + srand() * 0.5)); sSeed.push(srand() * 100);
-            sWalk.push(p.walk ? 1 : 0, p.walk ? wRange * Math.sign(p.walk) : 0, p.walk ? Math.abs(p.walk) : 0, 0);
-          };
-          pushPt((srand() - 0.5) * 0.08 * p.sXZ, 1.76 * p.sY, (srand() - 0.5) * 0.08 * p.sXZ, 2, 0.8, 0.016); // искра у макушки
-          pushPt(handL[0] * p.sXZ + (srand() - 0.5) * 0.05, handL[1] * p.sY + (srand() - 0.5) * 0.05, handL[2] * p.sXZ + (srand() - 0.5) * 0.05, 3, 0.75, 0.015); // свет в кисти (у плаката)
+          const fromHead = srand() < 0.65;
           const sSide = sideR !== 0 ? sideR : (srand() < 0.5 ? -1 : 1);
-          pushPt(sSide * (0.14 + srand() * 0.08) * p.sXZ, (1.50 + srand() * 0.05) * p.sY, (srand() - 0.5) * 0.08 * p.sXZ, 4, 0.55, 0.011); // искра от плеча
+          const lx = (fromHead ? (srand() - 0.5) * 0.10 : sSide * (0.13 + srand() * 0.08)) * p.sXZ;
+          const ly = (fromHead ? 1.80 : 1.56 + srand() * 0.05) * p.sY;
+          const lz = (srand() - 0.5) * 0.10 * p.sXZ;
+          sPos.push(ox + rx * lx + fx * lz, oy + ly, oz + rz * lx + fz * lz);
+          sOrg.push(ox, oy, oz);
+          sFig.push(p.sY || 1, p.sp || 1, p.ph || 0);
+          sPart.push(4); sEdge.push(0.55);
+          sSize.push(0.011 * (0.8 + srand() * 0.5)); sSeed.push(srand() * 100);
+          sWalk.push(p.walk ? 1 : 0, p.walk ? wRange * Math.sign(p.walk) : 0, p.walk ? Math.abs(p.walk) : 0, 0);
         });
         const mkA = (arr, item) => new THREE.Float32BufferAttribute(new Float32Array(arr), item);
         const sGeo = new THREE.BufferGeometry();
@@ -2900,12 +2899,12 @@
         const fixGeo32 = (g) => { try { const at = g.attributes; if (at && !at.normal && at.position) at.normal = at.position; } catch (e) {} return g; }; // патч33c: у стаба в jsdom у икосаэдра нет normal
         const shellBodyParts = () => [ // общее тело для всех поз (патч33: низкополигон, открытые цилиндры)
           { geo: fixGeo32(new THREE.IcosahedronGeometry(0.115, 1)), y: 1.66, sy: 1.18, sz: 1.05 },
-          { geo: new THREE.CylinderGeometry(0.046, 0.055, 0.16, 6, 1, true), y: 1.52 },
-          { geo: new THREE.CylinderGeometry(0.175, 0.145, 0.66, 8, 1, true), y: 1.17, sz: 0.68 },
-          { geo: new THREE.CylinderGeometry(0.145, 0.20, 0.48, 8, 1, true), y: 0.70, sz: 0.72 },
-          { geo: new THREE.CylinderGeometry(0.052, 0.045, 0.52, 5, 1, true), x: -0.088, y: 0.26 },
-          { geo: new THREE.CylinderGeometry(0.052, 0.045, 0.52, 5, 1, true), x: 0.088, y: 0.26 },
-          { geo: new THREE.CylinderGeometry(0.085, 0.085, 0.44, 6, 1, true), y: 1.465, rz: Math.PI / 2, sz: 0.72 },
+          { geo: new THREE.CylinderGeometry(0.046, 0.055, 0.16, 6), y: 1.52 },
+          { geo: new THREE.CylinderGeometry(0.175, 0.145, 0.66, 8), y: 1.17, sz: 0.68 },
+          { geo: new THREE.CylinderGeometry(0.145, 0.20, 0.48, 8), y: 0.70, sz: 0.72 },
+          { geo: new THREE.CylinderGeometry(0.052, 0.045, 0.52, 5), x: -0.088, y: 0.26 },
+          { geo: new THREE.CylinderGeometry(0.052, 0.045, 0.52, 5), x: 0.088, y: 0.26 },
+          { geo: new THREE.CylinderGeometry(0.085, 0.085, 0.44, 6), y: 1.465, rz: Math.PI / 2, sz: 0.72 },
         ];
         const shellArmParts = (pose) => { // руки по позам: 0 вниз, 1 вперёд, 2 правая вверх, 3 левая вверх
           const parts = [];
@@ -2914,7 +2913,7 @@
               const A = segA[0], B = segA[1];
               const dx = B[0] - A[0], dy = B[1] - A[1], dz = B[2] - A[2];
               const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
-              parts.push({ geo: new THREE.CylinderGeometry(segA[2], segA[3], len, 5, 1, true), x: (A[0] + B[0]) / 2, y: (A[1] + B[1]) / 2, z: (A[2] + B[2]) / 2, rx: Math.atan2(dz, dy), rz: -Math.atan2(dx, dy) });
+              parts.push({ geo: new THREE.CylinderGeometry(segA[2], segA[3], len, 5), x: (A[0] + B[0]) / 2, y: (A[1] + B[1]) / 2, z: (A[2] + B[2]) / 2, rx: Math.atan2(dz, dy), rz: -Math.atan2(dx, dy) });
             });
             parts.push({ geo: fixGeo32(new THREE.IcosahedronGeometry(0.045, 0)), x: ha[0], y: ha[1], z: ha[2], sy: 1.25 });
           };
@@ -2972,20 +2971,18 @@
             void main(){
               vec3 V = normalize(uCamPos - vWp);
               float rim = 1.0 - max(dot(normalize(vN), V), 0.0);
-              float outline = smoothstep(0.62, 0.92, rim);
+              float outline = smoothstep(0.68, 0.92, rim); // патч34: тонкая чёткая кромка по ТЗ
               float pulse = 0.9 + 0.1 * sin(uTime * 1.7 + vPh);
-              vec3 innerCol = vec3(0.10, 0.008, 0.025);
-              vec3 edgeCol = vec3(1.55, 0.62, 0.18) * pulse;
-              vec3 col = mix(innerCol, edgeCol, outline);
-              float a = mix(0.45, 0.98, outline);
-              a *= smoothstep(0.02, 0.30, vLy);
+              vec3 innerCol = vec3(0.008, 0.0012, 0.0028); // патч34: глубокий чёрно-рубиновый #120608, почти поглощает свет
+              vec3 edgeCol = vec3(1.65, 0.55, 0.16) * pulse; // патч34: тёплая рубиново-золотистая окантовка под блум
               float camd = length(uCamPos - vWp);
-              a *= 1.0 - smoothstep(130.0, 190.0, camd) * 0.6;
-              gl_FragColor = vec4(col * (0.55 + 0.45 * outline), a);
+              edgeCol *= 1.0 - smoothstep(90.0, 180.0, camd) * 0.45;
+              vec3 col = mix(innerCol, edgeCol, outline);
+              gl_FragColor = vec4(col * (0.55 + 0.45 * outline), 1.0); // патч34: alpha=1, ноги цельные — вертикальных полос больше нет
               #include <tonemapping_fragment>
               #include <colorspace_fragment>
             }`,
-          transparent: true, depthWrite: false, side: THREE.FrontSide,
+          transparent: false, depthWrite: true, side: THREE.FrontSide, // патч34: непрозрачный монолит — передний ряд скрывает задний, без overdraw
         });
         const shellGeoMerged = mergeTagged32([
           { geo: mergeParts(shellBodyParts()), pose: -1 },
@@ -3136,7 +3133,7 @@
       const t = elapsed;
       let d = 999;
       if (camera && camera.position && performerGrp) d = camera.position.distanceTo(performerGrp.position);
-      const target = d < 3 ? 1 : (d > 100 ? 0 : 1 - (d - 3) / 97); // едва слышно уже от входа в толпу, полная громкость у подиума
+      const target = d < 3 ? 1 : (d > 170 ? 0 : 1 - (d - 3) / 167); // патч34: от входа в толпу (z~70, d~97м) громкость ~0,36 — трек слышно, полная у подиума
       const dtS = Math.min(0.05, Math.max(0, t - (updateStageAudio._l === undefined ? t : updateStageAudio._l)));
       updateStageAudio._l = t;
       stageProx += (target - stageProx) * Math.min(1, dtS * 2.2 + 0.001);
@@ -4978,7 +4975,7 @@ function updateCrowd() {
         grain: postMat ? postMat.uniforms.uGrain.value : -1, bloom: postMat && postMat.uniforms.uBloom ? postMat.uniforms.uBloom.value : -1,
         reveal: postMat ? postMat.uniforms.uReveal.value : -1,
         loadedTex: exhibits.filter(e => e.loaded).length,
-        dither: distTotal, distMax: +distMaxInfl.toFixed(3), distOn: !!distObj, cityOn: !!cityGroup, pile: pileTotal, crowd: crowdTotal, souls: crowdTotal * 3, shells: crowdTotal, glowOn: !!glowMesh, shellErr: (typeof window !== 'undefined' && window.__shellErr32) || null, cathedralOn: !!cathedralGroup, performerOn: !!performerGrp, mistOn: !!mistMat, planarOn: !!(waterMat && waterMat.uniforms.uUseRefl && waterMat.uniforms.uUseRefl.value > 0.5),
+        dither: distTotal, distMax: +distMaxInfl.toFixed(3), distOn: !!distObj, cityOn: !!cityGroup, pile: pileTotal, crowd: crowdTotal, souls: (soulPoints && soulPoints.geometry && soulPoints.geometry.attributes && soulPoints.geometry.attributes.position) ? soulPoints.geometry.attributes.position.count : 0, shells: crowdTotal, glowOn: !!glowMesh, shellErr: (typeof window !== 'undefined' && window.__shellErr32) || null, cathedralOn: !!cathedralGroup, performerOn: !!performerGrp, mistOn: !!mistMat, planarOn: !!(waterMat && waterMat.uniforms.uUseRefl && waterMat.uniforms.uUseRefl.value > 0.5),
         camPos: camera ? [camera.position.x, camera.position.y, camera.position.z] : null,
         ex0: (exhibits[0] && exhibits[0].group) ? [exhibits[0].group.position.x, exhibits[0].group.position.y, exhibits[0].group.position.z] : null,
       };
