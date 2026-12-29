@@ -52,28 +52,42 @@
   let qualityState = { dynScale: 1, dynPost: true, dynShadows: true, fpsEma: 60, adaptTimer: 0 };
   /* ================= экспонаты ================= */
   function playsOf(r) { const m = /(\d+)\s+прослуш/.exec(r.desc || ''); return m ? Number(m[1]) : 0; }
+  // Слоты стен пещеры и городских билбордов: та же сетка зашита в кабинете владельца (placement экспоната).
+  const CAVE_SLOTS = Array.from({ length: 16 }, (_, i) => ({ slotId: 'cave-' + (i + 1), z: 8 + i * 4.4, side: i % 2 === 0 ? -1 : 1, w: 3.6, h: 2.6, yc: 3.5 + (i % 2) * 0.35, frame: i % 4 === 3 ? 'pale' : 'dark' }));
+  const CITY_SLOTS = Array.from({ length: 14 }, (_, i) => ({ slotId: 'city-' + (i + 1), z: 90 + i * 4.8, side: i % 2 === 0 ? 1 : -1, w: 3.4, h: 2.5, yc: 3.6, frame: 'gold' }));
   function buildExhibits() {
     const st = window.RR.state || {};
-    const rels = st.releases || [];
-    const pos = [...rels.filter(r => r.world === 'posolosop')].sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
-    const amw = [...rels.filter(r => r.world === 'amwaposol')].sort((a, b) => playsOf(b) - playsOf(a));
-    const gal = {}; (st.gallery || []).forEach(g => { gal[g.id] = g; });
+    // публичная галерея: только опубликованные экспонаты, порядок — sortOrder владельца
+    const rels = (st.releases || []).filter(r => r.isPublished !== false);
+    const byOrder = (a, b) => ((a.sortOrder || 999) - (b.sortOrder || 999)) || String(b.date || '').localeCompare(String(a.date || '')) || String(a.title || '').localeCompare(String(b.title || ''));
+    const pos = [...rels.filter(r => r.world === 'posolosop')].sort(byOrder);
+    const amw = [...rels.filter(r => r.world === 'amwaposol' || r.world === 'shared')].sort(byOrder);
     const list = [];
+    const used = new Set();
     const add = ex => list.push(Object.assign({ hover: 0, hoverTarget: 0, ripStart: -10, ripOx: 0.5, ripOy: 0.5, img: null, tex: null, loaded: false, alpha: 1, overlay: 0 }, ex));
-    pos.slice(0, 8).forEach((r, i) => add({
-      kind: 'release', refId: r.id, title: r.title.replace(/ - Single$/, ''), imgUrl: r.coverUrl, world: 'posolosop',
-      side: i % 2 === 0 ? -1 : 1, z: 12 + i * 6, w: 3.6, h: 2.6, yc: 3.5 + (i % 2) * 0.35, frame: 'dark', release: r,
-    }));
-    if (gal['gal-pos-hero']) add({ kind: 'photo', refId: 'gal-pos-hero', title: 'ПОСОЛОСОП — красная сторона', imgUrl: gal['gal-pos-hero'].url, world: 'posolosop', side: -1, z: 34, w: 4.4, h: 3.0, yc: 3.6, frame: 'dark' });
-    add({ kind: 'photo', refId: '__ref', title: 'Нарисованная галерея — настроение зала', imgUrl: '/media/shared/reference-gallery.jpg', world: 'shared', side: 1, z: 66, w: 4.2, h: 2.8, yc: 3.5, frame: 'pale' });
-    if (pos[12]) add({ kind: 'release', refId: pos[12].id, title: pos[12].title.replace(/ - Single$/, ''), imgUrl: pos[12].coverUrl, world: 'posolosop', side: -1, z: 62, w: 3.2, h: 2.3, yc: 3.5, frame: 'pale', overlay: 0.35, release: pos[12] });
-    if (pos[18]) add({ kind: 'release', refId: pos[18].id, title: pos[18].title.replace(/ - Single$/, ''), imgUrl: pos[18].coverUrl, world: 'posolosop', side: 1, z: 76, w: 3.2, h: 2.3, yc: 3.5, frame: 'pale', overlay: 0.5, release: pos[18] });
-    if (gal['gal-pos-hero']) add({ kind: 'photo', refId: 'gal-pos-hero', title: 'Память о тени', imgUrl: gal['gal-pos-hero'].url, world: 'posolosop', side: -1, z: 80, w: 3.0, h: 2.0, yc: 3.4, frame: 'pale', alpha: 0.85, overlay: 0.45 });
-    amw.slice(0, 8).forEach((r, i) => add({
-      kind: 'release', refId: r.id, title: r.title, imgUrl: r.coverUrl || '/media/amwaposol/images/heaven.jpg', world: 'amwaposol',
-      side: i % 2 === 0 ? 1 : -1, z: 94 + i * 6.5, w: 3.4, h: 2.5, yc: 3.6, frame: 'gold', release: r,
-    }));
-    if (gal['gal-amw-heaven']) add({ kind: 'photo', refId: 'gal-amw-heaven', title: 'Финал маршрута — светлое пространство', imgUrl: gal['gal-amw-heaven'].url, world: 'amwaposol', side: 1, z: 142, w: 5.0, h: 3.2, yc: 3.6, frame: 'gold' });
+    const emit = (r, slot, world) => {
+      add({
+        kind: 'release', refId: r.id, title: (r.title || '').replace(/ - Single$/, ''),
+        imgUrl: r.coverUrl || (world === 'amwaposol' ? '/media/amwaposol/images/heaven.jpg' : '/media/posolosop/images/hero-red.jpg'),
+        world: world, contentWorld: r.world || world, slotId: slot.slotId,
+        side: slot.side, z: slot.z, w: slot.w, h: slot.h, yc: slot.yc, frame: slot.frame, release: r,
+      });
+    };
+    const place = r => {
+      const pid = (r.placement && r.placement.slotId) || '';
+      if (pid) {
+        const c = CAVE_SLOTS.find(s2 => s2.slotId === pid);
+        const ct = CITY_SLOTS.find(s2 => s2.slotId === pid);
+        const found = c ? { slot: c, world: 'posolosop' } : (ct ? { slot: ct, world: 'amwaposol' } : null);
+        if (found && !used.has(pid)) { used.add(pid); emit(r, found.slot, found.world); return; }
+      }
+      const slots = r.world === 'posolosop' ? CAVE_SLOTS : CITY_SLOTS;
+      const slot = slots.find(s2 => !used.has(s2.slotId));
+      if (!slot) return; // экспонат опубликован, но без слота: виден в «Музыке» и кабинете, не в 3D
+      used.add(slot.slotId); emit(r, slot, r.world === 'posolosop' ? 'posolosop' : 'amwaposol');
+    };
+    pos.forEach(place);
+    amw.forEach(place);
     exhibits = list;
     return list;
   }

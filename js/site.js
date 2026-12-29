@@ -278,8 +278,13 @@
       content: '<p class="muted" style="margin-bottom:10px">' + esc(r.title) + ' · ' + esc(WORLDS[r.world] ? WORLDS[r.world].name : '') + (t.duration ? ' · ' + esc(t.duration) : '') + '</p>' + inner,
     });
     if (win && playableSrc) {
+      const ma = $('.track-audio', win.bodyEl);
+      if (ma) ma.addEventListener('play', () => { // единый Audio Manager: превью в модале глушит глобальные плееры
+        try { if (RR.Player && RR.Player.audio) RR.Player.audio.pause(); } catch (e) { /* ignore */ }
+        try { if (window.GalPlayer) window.GalPlayer.stop(); } catch (e) { /* ignore */ }
+      });
       const b = $('#trk-playq', win.bodyEl);
-      if (b) b.addEventListener('click', () => RR.Player.playRelease(r, idx));
+      if (b) b.addEventListener('click', () => { if (ma) ma.pause(); RR.Player.playRelease(r, idx); });
     }
   }
 

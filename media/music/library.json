@@ -1,0 +1,442 @@
+[
+ {
+  "id": "mus-01",
+  "fileName": "AMWA - Гены.mp3",
+  "url": "/media/music/AMWA%20-%20%D0%93%D0%B5%D0%BD%D1%8B.mp3",
+  "title": "Гены",
+  "artist": "AMWA",
+  "duration": "2:02",
+  "size": 2934744,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-02",
+  "fileName": "AMWAPOSOL - FULL.mp3",
+  "url": "/media/music/AMWAPOSOL%20-%20FULL.mp3",
+  "title": "FULL",
+  "artist": "AMWAPOSOL",
+  "duration": "3:38",
+  "size": 5237613,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-03",
+  "fileName": "AMWAPOSOL - Можно.mp3",
+  "url": "/media/music/AMWAPOSOL%20-%20%D0%9C%D0%BE%D0%B6%D0%BD%D0%BE.mp3",
+  "title": "Можно",
+  "artist": "AMWAPOSOL",
+  "duration": "2:14",
+  "size": 3213549,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-04",
+  "fileName": "AMWAREMIX Плавно.mp3",
+  "url": "/media/music/AMWAREMIX%20%D0%9F%D0%BB%D0%B0%D0%B2%D0%BD%D0%BE.mp3",
+  "title": "Плавно",
+  "artist": "AMWAREMIX",
+  "duration": "2:22",
+  "size": 3084909,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-05",
+  "fileName": "AMWAREMIX ПЛАВНО2.mp3",
+  "url": "/media/music/AMWAREMIX%20%D0%9F%D0%9B%D0%90%D0%92%D0%9D%D0%9E2.mp3",
+  "title": "ПЛАВНО2",
+  "artist": "AMWAREMIX",
+  "duration": "1:29",
+  "size": 1851501,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-06",
+  "fileName": "Полосы - Эндшпиль.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D0%BB%D0%BE%D1%81%D1%8B%20-%20%D0%AD%D0%BD%D0%B4%D1%88%D0%BF%D0%B8%D0%BB%D1%8C.mp3",
+  "title": "Эндшпиль",
+  "artist": "Полосы",
+  "duration": "4:30",
+  "size": 10821007,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-07",
+  "fileName": "ПосоЛосоП - Amwa.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%9B%D0%BE%D1%81%D0%BE%D0%9F%20-%20Amwa.mp3",
+  "title": "Amwa",
+  "artist": "ПосоЛосоП",
+  "duration": "2:22",
+  "size": 5664436,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-08",
+  "fileName": "ПосоЛосоП - Intro.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%9B%D0%BE%D1%81%D0%BE%D0%9F%20-%20Intro.mp3",
+  "title": "Intro",
+  "artist": "ПосоЛосоП",
+  "duration": "2:50",
+  "size": 4079853,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-09",
+  "fileName": "ПосоЛосоП - Авторитет.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%9B%D0%BE%D1%81%D0%BE%D0%9F%20-%20%D0%90%D0%B2%D1%82%D0%BE%D1%80%D0%B8%D1%82%D0%B5%D1%82.mp3",
+  "title": "Авторитет",
+  "artist": "ПосоЛосоП",
+  "duration": "2:52",
+  "size": 6884876,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-10",
+  "fileName": "ПосоЛосоП - Альянс.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%9B%D0%BE%D1%81%D0%BE%D0%9F%20-%20%D0%90%D0%BB%D1%8C%D1%8F%D0%BD%D1%81.mp3",
+  "title": "Альянс",
+  "artist": "ПосоЛосоП",
+  "duration": "1:52",
+  "size": 4483701,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-11",
+  "fileName": "ПосоЛосоП - Аминь.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%9B%D0%BE%D1%81%D0%BE%D0%9F%20-%20%D0%90%D0%BC%D0%B8%D0%BD%D1%8C.mp3",
+  "title": "Аминь",
+  "artist": "ПосоЛосоП",
+  "duration": "0:54",
+  "size": 1305837,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-12",
+  "fileName": "ПосоЛосоП - Ауф.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%9B%D0%BE%D1%81%D0%BE%D0%9F%20-%20%D0%90%D1%83%D1%84.mp3",
+  "title": "Ауф",
+  "artist": "ПосоЛосоП",
+  "duration": "1:18",
+  "size": 3141007,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-13",
+  "fileName": "ПосоЛосоП - Блаж.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%9B%D0%BE%D1%81%D0%BE%D0%9F%20-%20%D0%91%D0%BB%D0%B0%D0%B6.mp3",
+  "title": "Блаж",
+  "artist": "ПосоЛосоП",
+  "duration": "1:37",
+  "size": 3873480,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-14",
+  "fileName": "Посолосоп - Валюм.m4a",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%BB%D0%BE%D1%81%D0%BE%D0%BF%20-%20%D0%92%D0%B0%D0%BB%D1%8E%D0%BC.m4a",
+  "title": "Валюм",
+  "artist": "Посолосоп",
+  "duration": "1:07",
+  "size": 2209334,
+  "format": "m4a"
+ },
+ {
+  "id": "mus-15",
+  "fileName": "ПосоЛосоП - Вещай.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%9B%D0%BE%D1%81%D0%BE%D0%9F%20-%20%D0%92%D0%B5%D1%89%D0%B0%D0%B9.mp3",
+  "title": "Вещай",
+  "artist": "ПосоЛосоП",
+  "duration": "0:59",
+  "size": 1423341,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-16",
+  "fileName": "ПосоЛосоП - Вчерашний.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%9B%D0%BE%D1%81%D0%BE%D0%9F%20-%20%D0%92%D1%87%D0%B5%D1%80%D0%B0%D1%88%D0%BD%D0%B8%D0%B9.mp3",
+  "title": "Вчерашний",
+  "artist": "ПосоЛосоП",
+  "duration": "1:33",
+  "size": 3728240,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-17",
+  "fileName": "ПосоЛосоП - Доброе утро.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%9B%D0%BE%D1%81%D0%BE%D0%9F%20-%20%D0%94%D0%BE%D0%B1%D1%80%D0%BE%D0%B5%20%D1%83%D1%82%D1%80%D0%BE.mp3",
+  "title": "Доброе утро",
+  "artist": "ПосоЛосоП",
+  "duration": "3:42",
+  "size": 8872272,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-18",
+  "fileName": "ПосоЛосоП - Итак.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%9B%D0%BE%D1%81%D0%BE%D0%9F%20-%20%D0%98%D1%82%D0%B0%D0%BA.mp3",
+  "title": "Итак",
+  "artist": "ПосоЛосоП",
+  "duration": "1:50",
+  "size": 4406378,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-19",
+  "fileName": "ПосоЛосоП - Картина мира.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%9B%D0%BE%D1%81%D0%BE%D0%9F%20-%20%D0%9A%D0%B0%D1%80%D1%82%D0%B8%D0%BD%D0%B0%20%D0%BC%D0%B8%D1%80%D0%B0.mp3",
+  "title": "Картина мира",
+  "artist": "ПосоЛосоП",
+  "duration": "1:44",
+  "size": 4153513,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-20",
+  "fileName": "ПосоЛосоП - Колесо.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%9B%D0%BE%D1%81%D0%BE%D0%9F%20-%20%D0%9A%D0%BE%D0%BB%D0%B5%D1%81%D0%BE.mp3",
+  "title": "Колесо",
+  "artist": "ПосоЛосоП",
+  "duration": "2:01",
+  "size": 2905389,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-21",
+  "fileName": "ПосоЛосоП - Магдалена.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%9B%D0%BE%D1%81%D0%BE%D0%9F%20-%20%D0%9C%D0%B0%D0%B3%D0%B4%D0%B0%D0%BB%D0%B5%D0%BD%D0%B0.mp3",
+  "title": "Магдалена",
+  "artist": "ПосоЛосоП",
+  "duration": "1:17",
+  "size": 1860525,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-22",
+  "fileName": "Посолосоп - Момент.m4a",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%BB%D0%BE%D1%81%D0%BE%D0%BF%20-%20%D0%9C%D0%BE%D0%BC%D0%B5%D0%BD%D1%82.m4a",
+  "title": "Момент",
+  "artist": "Посолосоп",
+  "duration": "1:15",
+  "size": 2457017,
+  "format": "m4a"
+ },
+ {
+  "id": "mus-23",
+  "fileName": "ПосоЛосоП - На встречу.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%9B%D0%BE%D1%81%D0%BE%D0%9F%20-%20%D0%9D%D0%B0%20%D0%B2%D1%81%D1%82%D1%80%D0%B5%D1%87%D1%83.mp3",
+  "title": "На встречу",
+  "artist": "ПосоЛосоП",
+  "duration": "1:48",
+  "size": 2598381,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-24",
+  "fileName": "Посолосоп - На Плаву.m4a",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%BB%D0%BE%D1%81%D0%BE%D0%BF%20-%20%D0%9D%D0%B0%20%D0%9F%D0%BB%D0%B0%D0%B2%D1%83.m4a",
+  "title": "На Плаву",
+  "artist": "Посолосоп",
+  "duration": "1:34",
+  "size": 3109083,
+  "format": "m4a"
+ },
+ {
+  "id": "mus-25",
+  "fileName": "ПосоЛосоП - Не будет.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%9B%D0%BE%D1%81%D0%BE%D0%9F%20-%20%D0%9D%D0%B5%20%D0%B1%D1%83%D0%B4%D0%B5%D1%82.mp3",
+  "title": "Не будет",
+  "artist": "ПосоЛосоП",
+  "duration": "2:29",
+  "size": 3580461,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-26",
+  "fileName": "Посолосоп - Не Знаю.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%BB%D0%BE%D1%81%D0%BE%D0%BF%20-%20%D0%9D%D0%B5%20%D0%97%D0%BD%D0%B0%D1%8E.mp3",
+  "title": "Не Знаю",
+  "artist": "Посолосоп",
+  "duration": "2:37",
+  "size": 3769965,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-27",
+  "fileName": "Посолосоп - Один.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%BB%D0%BE%D1%81%D0%BE%D0%BF%20-%20%D0%9E%D0%B4%D0%B8%D0%BD.mp3",
+  "title": "Один",
+  "artist": "Посолосоп",
+  "duration": "1:58",
+  "size": 4739701,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-28",
+  "fileName": "ПосоЛосоП - Оущет.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%9B%D0%BE%D1%81%D0%BE%D0%9F%20-%20%D0%9E%D1%83%D1%89%D0%B5%D1%82.mp3",
+  "title": "Оущет",
+  "artist": "ПосоЛосоП",
+  "duration": "1:43",
+  "size": 4123211,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-29",
+  "fileName": "ПосоЛосоП - Помни.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%9B%D0%BE%D1%81%D0%BE%D0%9F%20-%20%D0%9F%D0%BE%D0%BC%D0%BD%D0%B8.mp3",
+  "title": "Помни",
+  "artist": "ПосоЛосоП",
+  "duration": "1:51",
+  "size": 4445040,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-30",
+  "fileName": "ПосоЛосоП - Понятие.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%9B%D0%BE%D1%81%D0%BE%D0%9F%20-%20%D0%9F%D0%BE%D0%BD%D1%8F%D1%82%D0%B8%D0%B5.mp3",
+  "title": "Понятие",
+  "artist": "ПосоЛосоП",
+  "duration": "1:33",
+  "size": 3721970,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-31",
+  "fileName": "ПосоЛосоП - Посол.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%9B%D0%BE%D1%81%D0%BE%D0%9F%20-%20%D0%9F%D0%BE%D1%81%D0%BE%D0%BB.mp3",
+  "title": "Посол",
+  "artist": "ПосоЛосоП",
+  "duration": "2:13",
+  "size": 5322754,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-32",
+  "fileName": "Посолосоп - Правда.m4a",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%BB%D0%BE%D1%81%D0%BE%D0%BF%20-%20%D0%9F%D1%80%D0%B0%D0%B2%D0%B4%D0%B0.m4a",
+  "title": "Правда",
+  "artist": "Посолосоп",
+  "duration": "2:59",
+  "size": 5888704,
+  "format": "m4a"
+ },
+ {
+  "id": "mus-33",
+  "fileName": "ПосоЛосоП - Приветствие.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%9B%D0%BE%D1%81%D0%BE%D0%9F%20-%20%D0%9F%D1%80%D0%B8%D0%B2%D0%B5%D1%82%D1%81%D1%82%D0%B2%D0%B8%D0%B5.mp3",
+  "title": "Приветствие",
+  "artist": "ПосоЛосоП",
+  "duration": "1:14",
+  "size": 2950836,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-34",
+  "fileName": "ПосоЛосоП - Проектор.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%9B%D0%BE%D1%81%D0%BE%D0%9F%20-%20%D0%9F%D1%80%D0%BE%D0%B5%D0%BA%D1%82%D0%BE%D1%80.mp3",
+  "title": "Проектор",
+  "artist": "ПосоЛосоП",
+  "duration": "2:18",
+  "size": 5527725,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-35",
+  "fileName": "Посолосоп - Свой Мир.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%BB%D0%BE%D1%81%D0%BE%D0%BF%20-%20%D0%A1%D0%B2%D0%BE%D0%B9%20%D0%9C%D0%B8%D1%80.mp3",
+  "title": "Свой Мир",
+  "artist": "Посолосоп",
+  "duration": "2:44",
+  "size": 6553965,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-36",
+  "fileName": "ПосоЛосоП - Связь.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%9B%D0%BE%D1%81%D0%BE%D0%9F%20-%20%D0%A1%D0%B2%D1%8F%D0%B7%D1%8C.mp3",
+  "title": "Связь",
+  "artist": "ПосоЛосоП",
+  "duration": "2:54",
+  "size": 6965333,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-37",
+  "fileName": "Посолосоп - Сильнейший.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%BB%D0%BE%D1%81%D0%BE%D0%BF%20-%20%D0%A1%D0%B8%D0%BB%D1%8C%D0%BD%D0%B5%D0%B9%D1%88%D0%B8%D0%B9.mp3",
+  "title": "Сильнейший",
+  "artist": "Посолосоп",
+  "duration": "1:53",
+  "size": 4509823,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-38",
+  "fileName": "Посолосоп - Солнц.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%BB%D0%BE%D1%81%D0%BE%D0%BF%20-%20%D0%A1%D0%BE%D0%BB%D0%BD%D1%86.mp3",
+  "title": "Солнц",
+  "artist": "Посолосоп",
+  "duration": "2:14",
+  "size": 3222765,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-39",
+  "fileName": "ПосоЛосоП - Я не злой.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%9B%D0%BE%D1%81%D0%BE%D0%9F%20-%20%D0%AF%20%D0%BD%D0%B5%20%D0%B7%D0%BB%D0%BE%D0%B9.mp3",
+  "title": "Я не злой",
+  "artist": "ПосоЛосоП",
+  "duration": "3:26",
+  "size": 4950352,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-40",
+  "fileName": "ПосоЛосоП - Я.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%9B%D0%BE%D1%81%D0%BE%D0%9F%20-%20%D0%AF.mp3",
+  "title": "Я",
+  "artist": "ПосоЛосоП",
+  "duration": "1:50",
+  "size": 2205302,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-41",
+  "fileName": "Посолосоп - Ясность.m4a",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%BB%D0%BE%D1%81%D0%BE%D0%BF%20-%20%D0%AF%D1%81%D0%BD%D0%BE%D1%81%D1%82%D1%8C.m4a",
+  "title": "Ясность",
+  "artist": "Посолосоп",
+  "duration": "1:53",
+  "size": 3714654,
+  "format": "m4a"
+ },
+ {
+  "id": "mus-42",
+  "fileName": "ПосоЛосоП-Сигма 2.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%9B%D0%BE%D1%81%D0%BE%D0%9F-%D0%A1%D0%B8%D0%B3%D0%BC%D0%B0%202.mp3",
+  "title": "Сигма 2",
+  "artist": "ПосоЛосоП",
+  "duration": "1:39",
+  "size": 3954982,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-43",
+  "fileName": "ПосоЛосоП-Сигма.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%9B%D0%BE%D1%81%D0%BE%D0%9F-%D0%A1%D0%B8%D0%B3%D0%BC%D0%B0.mp3",
+  "title": "Сигма",
+  "artist": "ПосоЛосоП",
+  "duration": "1:08",
+  "size": 2729317,
+  "format": "mp3"
+ },
+ {
+  "id": "mus-44",
+  "fileName": "Посол-Прогон.mp3",
+  "url": "/media/music/%D0%9F%D0%BE%D1%81%D0%BE%D0%BB-%D0%9F%D1%80%D0%BE%D0%B3%D0%BE%D0%BD.mp3",
+  "title": "Прогон",
+  "artist": "Посол",
+  "duration": "2:12",
+  "size": 2106684,
+  "format": "mp3"
+ }
+]

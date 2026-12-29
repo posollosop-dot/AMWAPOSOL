@@ -25,7 +25,7 @@
     }
     if (blobEnabled) {
       const ext = (file.name.split('.').pop() || '').toLowerCase();
-      const ctMap = { mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav', ogg: 'audio/ogg', mp4: 'video/mp4', webm: 'video/webm', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' };
+      const ctMap = { mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav', ogg: 'audio/ogg', flac: 'audio/flac', mp4: 'video/mp4', webm: 'video/webm', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', avif: 'image/avif' };
       const contentType = ctMap[ext] || file.type || 'application/octet-stream';
       const safe = file.name.replace(/[^\w.\-]+/g, '-').slice(0, 80);
       const pathname = 'uploads/' + folder + '/' + Date.now() + '-' + safe;
@@ -46,7 +46,7 @@
         return res.url;
       } catch (e) { throw new Error('Загрузка в Blob: ' + (e.message || 'ошибка')); }
     }
-    if (file.size > 3200000) throw new Error('Файл больше ~3 МБ, а Blob-хранилище не подключено. Подключите Blob или дайте прямую ссылку на файл.');
+    if (file.size > 90000000) throw new Error('Файл больше 90 МБ — лимит локальной загрузки. Подключите Blob-хранилище.');
     const data = await new Promise((resolve, reject) => {
       const r = new FileReader();
       r.onload = () => resolve(r.result);
@@ -92,7 +92,7 @@
       const err = $('#login-err', v);
       try {
         const r = await window.RR.api('/api/auth/login', { method: 'POST', body: { email, password } });
-        setToken(r.token || '');
+        setToken(''); // сессия — только HttpOnly-cookie: токен в JS/localStorage не храним
         await showCabinet();
       } catch (e) { err.textContent = e.message || 'Неверный логин или пароль.'; err.classList.add('show'); }
     };
@@ -163,7 +163,7 @@
     }
     $('#ed-save', win.footEl).addEventListener('click', async () => {
       try {
-        const payload = opts.collect(win);
+        const payload = await opts.collect(win);
         if (!payload.title && opts.needTitle) { window.RR.toast('Заполните название', true); return; }
         await opts.onSave(payload);
         window.RR.toast('Сохранено');
@@ -174,7 +174,7 @@
     return win;
   }
   async function saveEntity(kind, id, payload) {
-    if (id) await adm('/api/admin/' + kind + '/' + id, 'PUT', payload);
+    if (id) await adm('/api/admin/' + kind + '/' + id, 'PATCH', payload);
     else await adm('/api/admin/' + kind, 'POST', payload);
     if (window.RR.refreshSite) await window.RR.refreshSite();
   }
@@ -184,77 +184,180 @@
   }
 
   /* ---------- редакторы ---------- */
+  /* ---------- CMS экспонатов: слоты билбордов, библиотека, превью, кадрирование ---------- */
+  const CMS_CAVE_SLOTS = Array.from({ length: 16 }, (_, i) => ({ slotId: 'cave-' + (i + 1), z: Math.round((8 + i * 4.4) * 10) / 10, side: i % 2 === 0 ? -1 : 1, label: 'Пещера ' + (i + 1) + ' · z≈' + Math.round(8 + i * 4.4) + 'м' }));
+  const CMS_CITY_SLOTS = Array.from({ length: 14 }, (_, i) => ({ slotId: 'city-' + (i + 1), z: Math.round((90 + i * 4.8) * 10) / 10, side: i % 2 === 0 ? 1 : -1, label: 'Билборд ' + (i + 1) + ' · z≈' + Math.round(90 + i * 4.8) + 'м' }));
+  const CMS_SLOTS = [...CMS_CAVE_SLOTS, ...CMS_CITY_SLOTS];
+  let _cmsLibrary = null;
+  async function cmsLibrary() {
+    if (_cmsLibrary) return _cmsLibrary;
+    try { const r = await fetch('/media/music/library.json'); _cmsLibrary = r.ok ? await r.json() : []; }
+    catch (e) { _cmsLibrary = []; }
+    return _cmsLibrary;
+  }
+  let _cmsPreview = null;
+  function cmsStopPreview() { if (_cmsPreview) { try { _cmsPreview.pause(); } catch (e) { /* ignore */ } _cmsPreview = null; } }
+  function cmsPreview(url) {
+    cmsStopPreview();
+    try { if (window.GalPlayer) window.GalPlayer.stop(); } catch (e) { /* ignore */ }
+    try { if (window.RR.Player && window.RR.Player.audio) window.RR.Player.audio.pause(); } catch (e) { /* ignore */ }
+    const a = new Audio(); a.src = url; a.preload = 'auto'; _cmsPreview = a;
+    a.play().catch(() => { window.RR.toast('Не удалось воспроизвести превью', true); });
+  }
+  const fmtMB = n => n > 1048576 ? (n / 1048576).toFixed(1) + ' МБ' : Math.max(1, Math.round(n / 1024)) + ' КБ';
+  function fileBaseName(url) {
+    try { return decodeURIComponent(String(url || '').split('?')[0].split('/').pop() || ''); }
+    catch (e) { return String(url || '').split('/').pop() || ''; }
+  }
+  async function cropImageTo(file, mode) {
+    if (!mode || mode === 'none') return file;
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((res2, rej2) => { const im = new Image(); im.onload = () => res2(im); im.onerror = rej2; im.src = url; });
+      const target = mode === '4:3' ? 4 / 3 : 1;
+      const iw = img.naturalWidth, ih = img.naturalHeight;
+      let cw = iw, ch = iw / target;
+      if (ch > ih) { ch = ih; cw = ih * target; }
+      const cv = document.createElement('canvas'); cv.width = Math.max(1, Math.round(cw)); cv.height = Math.max(1, Math.round(ch));
+      cv.getContext('2d').drawImage(img, (iw - cw) / 2, (ih - ch) / 2, cw, ch, 0, 0, cv.width, cv.height);
+      const blob = await new Promise(res2 => cv.toBlob(res2, 'image/jpeg', 0.9));
+      return blob ? new File([blob], 'cover.jpg', { type: 'image/jpeg' }) : file;
+    } catch (e) { return file; }
+    finally { URL.revokeObjectURL(url); }
+  }
+
   function openReleaseEditor(r) {
     r = r || {};
-    const plats = r.platforms || {};
-    const tracksInit = (r.tracks || []).length ? r.tracks : [{ title: '', audioUrl: '', duration: '', extUrl: '' }];
+    const t0 = (r.tracks && r.tracks[0]) || {};
+    let pendingImageFile = null, pendingAudioFile = null;
+    const curSlot = (r.placement && r.placement.slotId) || '';
+    const slotOpts = [['', 'Не размещён (только список «Музыка»)']].concat(CMS_SLOTS.map(s2 => [s2.slotId, s2.label + (s2.slotId.indexOf('cave') === 0 ? ' · стена пещеры' : ' · улица')]));
     editorModal({
-      title: r.id ? 'Релиз' : 'Новый релиз', needTitle: true,
-      html: '<div class="f-grid">' +
-        field('Название *', 'er-title', r.title, { full: true, hint: 'У сингла название релиза обычно совпадает с названием трека.' }) +
-        selectField('Тип', 'er-type', [['single', 'Сингл'], ['ep', 'EP'], ['album', 'Альбом'], ['track', 'Трек']], r.type || 'single') +
-        worldSelect('er-world', r.world || 'posolosop') +
-        field('Дата', 'er-date', (r.date || '').slice(0, 10), { ph: 'ГГГГ-ММ-ДД — только если подтверждена' }) +
-        field('Feat / совместная работа', 'er-feat', r.feat) +
-        '<div class="f-field"><label class="f-check" style="margin-top:24px"><input type="checkbox" id="er-new"' + (r.isNew ? ' checked' : '') + '><span>Метка «Новинка» (показывается первой)</span></label></div>' +
-        uploadZone('er-cover', r.coverUrl) +
-        field('URL обложки', 'er-cover-url', r.coverUrl, { full: true }) +
-        field('Описание', 'er-desc', r.desc, { ta: true, full: true }) +
-        field('Источник (откуда атрибуция)', 'er-source', r.source, { full: true, ph: 'Например: Apple Music, ℗ AMWA' }) +
-        '</div><details class="adv-details"><summary>Платформы (ссылки)</summary><div class="f-grid">' +
-        field('Apple Music', 'er-p-apple', plats.apple, { full: true }) +
-        field('SoundCloud', 'er-p-soundcloud', plats.soundcloud, { full: true }) +
-        field('Яндекс Музыка', 'er-p-yandex', plats.yandex, { full: true }) +
-        field('Прочее', 'er-p-other', plats.other, { full: true }) +
-        '</div></details>' +
-        '<div class="h-sec">Треки</div><div id="er-tracks"></div>' +
-        '<button class="btn ghost sm" id="er-track-add" type="button">+ Трек</button>' +
-        '<p class="muted small" style="margin-top:8px">Трек можно загрузить файлом (плеер на сайте) или дать внешнюю ссылку SoundCloud/платформы (официальный embed).</p>',
+      title: r.id ? ('Экспонат: ' + (r.title || '')) : 'Новый экспонат', needTitle: true,
+      html: '<div class="f-grid">'
+        + field('Название *', 'er-title', r.title, { full: true })
+        + field('Исполнитель / автор', 'er-artist', r.artist || r.feat)
+        + selectField('Мир', 'er-world', [['posolosop', 'ПОСОЛОСОП · тьма'], ['amwaposol', 'AMWAPOSOL · свет'], ['shared', 'Общий']], r.world || 'posolosop')
+        + field('Порядок (sortOrder)', 'er-sort', String(r.sortOrder || 0), { ph: 'Число: раньше — выше в галерее' })
+        + field('Feat / совместная работа', 'er-feat', r.feat)
+        + '<div class="f-field"><label class="f-check" style="margin-top:24px"><input type="checkbox" id="er-pub"' + (r.isPublished !== false ? ' checked' : '') + '><span>Опубликован в галерее</span></label></div>'
+        + field('Описание', 'er-desc', r.desc, { ta: true, full: true })
+        + '<div class="f-field full"><label class="f-check"><input type="checkbox" id="er-new"' + (r.isNew ? ' checked' : '') + '><span>Метка «Новинка»</span></label></div>'
+        + '</div>'
+        + '<div class="h-sec">A · Изображение</div>'
+        + '<div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start">'
+        + '<img id="er-cover-prev" alt="" style="width:190px;height:143px;object-fit:cover;border-radius:10px;background:#181818" src="' + esc(r.coverUrl || '') + '">'
+        + '<div style="flex:1;min-width:230px">'
+        + '<label class="btn primary sm" style="cursor:pointer;display:inline-flex">Заменить изображение<input type="file" id="er-cover-file" accept="image/png,image/jpeg,image/webp,image/avif" hidden></label> '
+        + '<button class="btn ghost sm" id="er-cover-cancel" type="button">Отменить замену</button>'
+        + '<p class="muted small" id="er-cover-info" style="margin-top:8px">Пропорции сохраняются: галерея вписывает картинку в раму без растяжения.</p>'
+        + '<div class="f-field" style="margin-top:8px"><label class="f-label">Кадрирование при замене</label><select class="f-input" id="er-cover-crop"><option value="none">Без изменений</option><option value="4:3">Центр → 4:3</option><option value="1:1">Центр → 1:1</option></select></div>'
+        + '</div></div>'
+        + field('URL изображения', 'er-cover-url', r.coverUrl, { full: true })
+        + '<div class="h-sec">B · Музыкальный трек</div>'
+        + '<p class="muted small">Текущий трек: <b>' + esc(fileBaseName(t0.audioUrl) || '—') + '</b>' + (t0.duration ? ' · ' + esc(t0.duration) : '') + '</p>'
+        + '<div class="f-grid" style="margin-top:8px">'
+        + '<div class="f-field full"><label class="f-label">Выбрать из импортированной библиотеки</label><select class="f-input" id="er-audio-lib"><option value="">— не выбрано —</option></select></div>'
+        + field('URL аудио', 'er-audio-url', t0.audioUrl || '', { full: true })
+        + '</div>'
+        + '<div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">'
+        + '<label class="btn ghost sm" style="cursor:pointer;display:inline-flex">Загрузить новый аудиофайл<input type="file" id="er-audio-file" accept="audio/*,.mp3,.m4a,.wav,.ogg,.flac" hidden></label>'
+        + '<button class="btn ghost sm" id="er-audio-preview" type="button">Слушать</button>'
+        + '<button class="btn danger sm" id="er-audio-clear" type="button">Убрать трек</button>'
+        + '<span class="muted small" id="er-audio-info"></span></div>'
+        + '<div class="h-sec">Размещение</div>'
+        + selectField('Билборд / стена', 'er-slot', slotOpts, curSlot)
+        + '<p class="muted small">Замена картинки или трека не меняет геометрию билборда. «Не размещён» — экспонат виден в списке «Музыка» и кабинете, но не на 3D-маршруте.</p>'
+        + '<details class="adv-details"><summary>Дополнительно: источник и дата</summary><div class="f-grid">'
+        + field('Источник', 'er-source', r.source, { full: true })
+        + field('Дата', 'er-date', (r.date || '').slice(0, 10), { ph: 'ГГГГ-ММ-ДД — необязательно' })
+        + '</div></details>',
       wire(win) {
-        const wrap = $('#er-tracks', win.bodyEl);
-        const addRow = t => {
-          const d = document.createElement('div');
-          d.className = 'f-grid er-track-row'; d.style.marginBottom = '10px';
-          d.innerHTML =
-            '<div class="f-field"><label class="f-label">Название трека</label><input class="f-input er-t-title" value="' + esc(t.title || '') + '" placeholder="Из имени файла"></div>' +
-            '<div class="f-field"><label class="f-label">Внешняя ссылка (SoundCloud и др.)</label><input class="f-input er-t-ext" value="' + esc(t.extUrl || '') + '" placeholder="https://soundcloud.com/…"></div>' +
-            '<input type="hidden" class="er-t-url" value="' + esc(t.audioUrl || '') + '">' +
-            '<input type="hidden" class="er-t-dur" value="' + esc(t.duration || '') + '">' +
-            '<div class="f-field full"><label class="btn ghost sm" style="cursor:pointer;display:inline-flex">Загрузить аудиофайл<input type="file" class="er-t-file" accept="audio/*,.m4a,.mp3,.wav,.ogg" hidden></label> ' +
-            '<span class="muted small er-t-info">' + esc(t.duration || '') + '</span> ' +
-            '<button class="btn danger sm er-track-del" type="button">Убрать</button></div>';
-          wrap.appendChild(d);
-          $('.er-track-del', d).addEventListener('click', () => d.remove());
-          $('.er-t-file', d).addEventListener('change', async e => {
-            const file = e.target.files[0]; if (!file) return;
-            try {
-              const url = await uploadMedia(file, 'tracks');
-              $('.er-t-url', d).value = url;
-              const ti = $('.er-t-title', d);
-              if (!ti.value.trim()) ti.value = cleanFileTitle(file.name);
-              const dur = await probeDuration(file);
-              if (dur) $('.er-t-dur', d).value = dur;
-              const info = $('.er-t-info', d);
-              if (info) info.textContent = file.name + (dur ? ' · ' + dur : '');
-              window.RR.toast('Аудио загружено: ' + file.name);
-            } catch (err) { window.RR.toast(err.message || 'Ошибка загрузки', true); }
+        const B = win.bodyEl;
+        cmsLibrary().then(lib => {
+          const sel = $('#er-audio-lib', B); if (!sel) return;
+          lib.forEach(x => {
+            const o = document.createElement('option');
+            o.value = x.url; o.setAttribute('data-dur', x.duration || '');
+            o.textContent = (x.artist ? x.artist + ' — ' : '') + x.title + ' · ' + (x.duration || '') + ' · ' + String(x.format || '').toUpperCase();
+            sel.appendChild(o);
           });
-        };
-        tracksInit.forEach(addRow);
-        $('#er-track-add', win.bodyEl).addEventListener('click', () => addRow({}));
-        wireUpload(win, 'er-cover', 'er-cover-url', 'covers');
+          const cur = $('#er-audio-url', B).value.trim();
+          if (cur) sel.value = cur;
+        });
+        $('#er-audio-lib', B).addEventListener('change', e => {
+          const url = e.target.value;
+          if (url) {
+            $('#er-audio-url', B).value = url; pendingAudioFile = null;
+            const o = e.target.selectedOptions[0];
+            $('#er-audio-info', B).textContent = fileBaseName(url) + (o && o.getAttribute('data-dur') ? ' · ' + o.getAttribute('data-dur') : '');
+          }
+        });
+        $('#er-cover-file', B).addEventListener('change', async e => {
+          const f = e.target.files[0]; if (!f) return;
+          if (!/^image\//.test(f.type) && !/\.(png|jpe?g|webp|avif)$/i.test(f.name)) { window.RR.toast('Нужен файл изображения (PNG/JPG/WebP/AVIF)', true); return; }
+          pendingImageFile = f;
+          const u = URL.createObjectURL(f);
+          $('#er-cover-prev', B).src = u;
+          try {
+            const im = await new Promise((res2, rej2) => { const i2 = new Image(); i2.onload = () => res2(i2); i2.onerror = rej2; i2.src = u; });
+            $('#er-cover-info', B).textContent = f.name + ' · ' + fmtMB(f.size) + ' · ' + im.naturalWidth + '×' + im.naturalHeight + ' — загрузится при сохранении';
+          } catch (e2) { $('#er-cover-info', B).textContent = f.name + ' · ' + fmtMB(f.size); }
+        });
+        $('#er-cover-cancel', B).addEventListener('click', () => {
+          pendingImageFile = null; $('#er-cover-file', B).value = '';
+          $('#er-cover-prev', B).src = r.coverUrl || '';
+          $('#er-cover-info', B).textContent = 'Замена отменена: осталась текущая картинка.';
+        });
+        $('#er-audio-file', B).addEventListener('change', async e => {
+          const f = e.target.files[0]; if (!f) return;
+          pendingAudioFile = f; $('#er-audio-lib', B).value = '';
+          const dur = await probeDuration(f);
+          $('#er-audio-info', B).textContent = f.name + ' · ' + fmtMB(f.size) + (dur ? ' · ' + dur : '');
+          window.RR.toast('Аудиофайл выбран — загрузится при сохранении');
+        });
+        $('#er-audio-clear', B).addEventListener('click', () => {
+          pendingAudioFile = null; cmsStopPreview();
+          $('#er-audio-url', B).value = ''; $('#er-audio-lib', B).value = '';
+          $('#er-audio-info', B).textContent = 'Трек будет убран при сохранении.';
+        });
+        $('#er-audio-preview', B).addEventListener('click', e => {
+          const btn = e.currentTarget;
+          if (_cmsPreview && !_cmsPreview.paused) { cmsStopPreview(); btn.textContent = 'Слушать'; return; }
+          const url = pendingAudioFile ? URL.createObjectURL(pendingAudioFile) : $('#er-audio-url', B).value.trim();
+          if (!url) { window.RR.toast('Нет аудио для прослушивания'); return; }
+          cmsPreview(url); btn.textContent = 'Остановить';
+        });
+        const cancelBtn = $('#ed-cancel', win.footEl);
+        if (cancelBtn) cancelBtn.addEventListener('click', () => cmsStopPreview());
       },
-      collect(win) {
-        const v = id => $(id, win.bodyEl).value.trim();
+      async collect(win) {
+        const B = win.bodyEl;
+        const v = id => $(id, B).value.trim();
+        cmsStopPreview();
+        let coverUrl = v('#er-cover-url');
+        if (pendingImageFile) {
+          const toUp = await cropImageTo(pendingImageFile, $('#er-cover-crop', B).value);
+          coverUrl = await uploadMedia(toUp, 'covers');
+        }
+        let audioUrl = v('#er-audio-url'), duration = '';
+        const libSel = $('#er-audio-lib', B);
+        const lo = libSel && libSel.selectedOptions && libSel.selectedOptions[0];
+        if (lo && lo.getAttribute('data-dur')) duration = lo.getAttribute('data-dur');
+        if (pendingAudioFile) {
+          audioUrl = await uploadMedia(pendingAudioFile, 'tracks');
+          duration = await probeDuration(pendingAudioFile);
+        }
+        const slotDef = CMS_SLOTS.find(s2 => s2.slotId === $('#er-slot', B).value) || null;
+        const title = v('#er-title');
         return {
-          title: v('#er-title'), type: $('#er-type', win.bodyEl).value, world: $('#er-world', win.bodyEl).value,
-          date: v('#er-date'), feat: v('#er-feat'), isNew: $('#er-new', win.bodyEl).checked,
-          coverUrl: v('#er-cover-url'), desc: v('#er-desc'), source: v('#er-source'),
-          platforms: { apple: v('#er-p-apple'), soundcloud: v('#er-p-soundcloud'), yandex: v('#er-p-yandex'), other: v('#er-p-other') },
-          tracks: $$('.er-track-row', win.bodyEl).map(row => ({
-            title: $('.er-t-title', row).value.trim(), audioUrl: $('.er-t-url', row).value.trim(),
-            duration: $('.er-t-dur', row).value.trim(), extUrl: $('.er-t-ext', row).value.trim(),
-          })).filter(x => x.title || x.audioUrl || x.extUrl),
+          title, type: 'single', artist: v('#er-artist'), feat: v('#er-feat'),
+          world: $('#er-world', B).value, date: v('#er-date'), isNew: $('#er-new', B).checked,
+          isPublished: $('#er-pub', B).checked, sortOrder: parseInt(v('#er-sort'), 10) || 0,
+          coverUrl, desc: v('#er-desc'), source: v('#er-source'),
+          placement: slotDef ? { slotId: slotDef.slotId, z: slotDef.z, side: slotDef.side, scale: 1 } : null,
+          platforms: {},
+          tracks: audioUrl ? [{ title, audioUrl, duration, extUrl: '', previewUrl: '' }] : [],
         };
       },
       onSave: p => saveEntity('releases', r.id, p),
@@ -361,7 +464,7 @@
     const st = window.RR.state || {};
     const dash = await adm('/api/admin/dashboard').catch(() => null);
     const counts = (dash && dash.counts) || {};
-    const tabs = [['dash', 'Обзор'], ['releases', 'Релизы'], ['news', 'Новости'], ['gallery', 'Галерея'], ['videos', 'Видео'], ['settings', 'Настройки'], ['inbox', 'Заявки']];
+    const tabs = [['dash', 'Обзор'], ['releases', 'Экспонаты'], ['news', 'Новости'], ['gallery', 'Галерея'], ['videos', 'Видео'], ['settings', 'Настройки'], ['inbox', 'Заявки']];
     v.innerHTML = '<div class="cab-wrap">' +
       '<div class="cab-head"><div class="cab-title">Кабинет — две реальности</div>' +
       '<span class="badge grey">' + esc(user.email) + '</span>' +
@@ -408,19 +511,71 @@
       '</div>';
   }
 
-  function renderReleases(host, st) {
-    const items = [...(st.releases || [])].sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
-    host.innerHTML = '<div class="cab-card"><b>Релизы (' + items.length + ')</b> <button class="btn primary sm" id="rel-new" type="button" style="margin-left:10px">+ Новый релиз</button>' +
-      '<div style="margin-top:8px">' + tbl(items, ['Обложка', 'Название', 'Мир', 'Дата', 'Действия'], r =>
-        '<tr><td>' + (r.coverUrl ? '<img src="' + esc(r.coverUrl) + '" style="width:44px;height:44px;object-fit:cover;border-radius:8px" alt="">' : '—') + '</td>' +
-        '<td><b>' + esc(r.title) + '</b>' + (r.isNew ? ' <span class="badge red">Новинка</span>' : '') + '<div class="muted small">' + esc(r.type || '') + (r.platforms && r.platforms.apple ? ' · Apple' : '') + (r.platforms && r.platforms.soundcloud ? ' · SoundCloud' : '') + '</div></td>' +
-        '<td>' + worldBadge(r.world) + '</td><td>' + esc(r.date || '—') + '</td>' +
-        '<td><button class="btn ghost sm" data-edit-rel="' + esc(r.id) + '">Изменить</button></td></tr>', 'Релизов пока нет.') + '</div></div>';
+  async function renderReleases(host, st) {
+    host.innerHTML = '<div class="cab-card"><b>Экспонаты — загрузка…</b></div>';
+    let items = [];
+    try { const d = await adm('/api/admin/releases'); items = d.items || []; }
+    catch (e) { items = (st.releases || []); }
+    const trackOf = r => ((r.tracks || [])[0] || {});
+    const wName = w => w === 'posolosop' ? 'ПОСОЛОСОП' : (w === 'amwaposol' ? 'AMWAPOSOL' : 'Общий');
+    host.innerHTML = '<div class="cab-card"><b>Экспонаты (' + items.length + ')</b> <button class="btn primary sm" id="rel-new" type="button" style="margin-left:10px">+ Создать экспонат</button>'
+      + '<div class="f-grid" style="margin-top:12px">'
+      + '<div class="f-field"><label class="f-label">Поиск</label><input class="f-input" id="rel-q" type="search" placeholder="Название, исполнитель, файл…"></div>'
+      + '<div class="f-field"><label class="f-label">Мир</label><select class="f-input" id="rel-world"><option value="">Все миры</option><option value="posolosop">ПОСОЛОСОП</option><option value="amwaposol">AMWAPOSOL</option></select></div>'
+      + '<div class="f-field"><label class="f-label">Публикация</label><select class="f-input" id="rel-pub"><option value="">Все</option><option value="1">Опубликованные</option><option value="0">Скрытые</option></select></div>'
+      + '<div class="f-field"><label class="f-label">Сортировка</label><select class="f-input" id="rel-sort"><option value="order">По порядку</option><option value="title">По названию</option><option value="date">Свежие сверху</option></select></div>'
+      + '</div><div id="rel-grid" style="margin-top:14px"></div></div>';
+    const grid = $('#rel-grid', host);
+    const draw = () => {
+      const q = ($('#rel-q', host).value || '').trim().toLowerCase();
+      const wv = $('#rel-world', host).value, pv = $('#rel-pub', host).value, sv = $('#rel-sort', host).value;
+      let list = items.filter(r => {
+        if (wv && r.world !== wv) return false;
+        if (pv === '1' && r.isPublished === false) return false;
+        if (pv === '0' && r.isPublished !== false) return false;
+        if (q) {
+          const t = trackOf(r);
+          const hay = (r.title + ' ' + (r.artist || '') + ' ' + (r.feat || '') + ' ' + fileBaseName(t.audioUrl)).toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+      if (sv === 'title') list.sort((a, b) => String(a.title || '').localeCompare(String(b.title || '')));
+      else if (sv === 'date') list.sort((a, b) => String(b.updatedAt || b.date || '').localeCompare(String(a.updatedAt || a.date || '')));
+      else list.sort((a, b) => ((a.sortOrder || 999) - (b.sortOrder || 999)) || String(a.title || '').localeCompare(String(b.title || '')));
+      if (!list.length) { grid.innerHTML = '<p class="muted">Ничего не найдено.</p>'; return; }
+      grid.innerHTML = '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:14px">'
+        + list.map(r => {
+          const t = trackOf(r); const pub = r.isPublished !== false;
+          return '<div style="border:1px solid rgba(255,255,255,.12);border-radius:12px;overflow:hidden">'
+            + (r.coverUrl ? '<img src="' + esc(r.coverUrl) + '" alt="" style="width:100%;height:130px;object-fit:cover;display:block">' : '<div style="height:130px;background:#181818"></div>')
+            + '<div style="padding:10px 12px"><b>' + esc(r.title || 'Без названия') + '</b>'
+            + '<div class="muted small">' + esc(r.artist || r.feat || '') + ' · ' + esc(wName(r.world)) + '</div>'
+            + '<div class="muted small" style="margin-top:4px">' + (t.audioUrl ? esc(fileBaseName(t.audioUrl)) + (t.duration ? ' · ' + esc(t.duration) : '') : '<span style="color:#e88">трек не привязан</span>') + '</div>'
+            + '<div class="muted small">' + (pub ? '<span class="badge gold">Опубликован</span>' : '<span class="badge grey">Скрыт</span>') + ' · ' + (r.placement && r.placement.slotId ? esc(r.placement.slotId) : 'без билборда') + '</div>'
+            + '<div class="muted small">Изм.: ' + esc((r.updatedAt || '').slice(0, 10) || '—') + '</div>'
+            + '<div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap"><button class="btn primary sm" data-edit-rel="' + esc(r.id) + '">Открыть</button>'
+            + '<button class="btn ghost sm" data-toggle-rel="' + esc(r.id) + '">' + (pub ? 'Скрыть' : 'Показать') + '</button></div>'
+            + '</div></div>';
+        }).join('') + '</div>';
+      $$('[data-edit-rel]', grid).forEach(b => b.addEventListener('click', () => {
+        const r = items.find(x => x.id === b.getAttribute('data-edit-rel'));
+        if (r) openReleaseEditor(JSON.parse(JSON.stringify(r)));
+      }));
+      $$('[data-toggle-rel]', grid).forEach(b => b.addEventListener('click', async () => {
+        const r = items.find(x => x.id === b.getAttribute('data-toggle-rel')); if (!r) return;
+        const wasHidden = r.isPublished === false;
+        try {
+          await saveEntity('releases', r.id, Object.assign({}, r, { isPublished: wasHidden }));
+          window.RR.toast(wasHidden ? 'Опубликовано' : 'Скрыто из галереи');
+          renderReleases(host, st);
+        } catch (e) { window.RR.toast(e.message || 'Ошибка', true); }
+      }));
+    };
+    $('#rel-q', host).addEventListener('input', draw);
+    ['rel-world', 'rel-pub', 'rel-sort'].forEach(id => $('#' + id, host).addEventListener('change', draw));
     $('#rel-new', host).addEventListener('click', () => openReleaseEditor({}));
-    $$('[data-edit-rel]', host).forEach(b => b.addEventListener('click', () => {
-      const r = (window.RR.state.releases || []).find(x => x.id === b.getAttribute('data-edit-rel'));
-      if (r) openReleaseEditor(JSON.parse(JSON.stringify(r)));
-    }));
+    draw();
   }
 
   function renderNews(host, st) {
