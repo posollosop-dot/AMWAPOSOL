@@ -1,0 +1,6352 @@
+/* AMWAPOSOL — трёхмерная галерея между двумя мирами (Three.js / WebGL2).
+   Один непрерывный маршрут: тень → переход → мир без тени с памятью о ней.
+   Экспонаты — музыкальные релизы; воспроизведение: Apple превью (официальные 30 сек,
+   CORS открыт — доступен честный Web Audio Analyser) и SoundCloud через официальный Widget API. */
+(function () {
+  'use strict';
+  const $ = window.RR.$, $$ = window.RR.$$;
+  const esc = window.RR.esc;
+  const view = document.getElementById('gallery-view');
+  const canvas = document.getElementById('gal-canvas');
+  if (!view || !canvas) return;
+  const scriptUrl = (document.currentScript && document.currentScript.src) || location.href;
+
+  const Z_MIN = 3, Z_MAX = 161.5, EYE_Y = 2.65;
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const lerp = (a, b, t) => a + (b - a) * t;
+  function zoneFactor(z) { const t = clamp((z - 56) / 28, 0, 1); return t * t * (3 - 2 * t); }
+  function sstep(a, b, x) { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); }
+  function cityFactor(z) { return sstep(72, 92, z); }
+  function zoneName(z) { return z < 56 ? 'Зал I · Мир тени' : (z < 84 ? 'Переход · выход из пещеры' : (z < 104 ? 'Город · Первая улица' : (z < 124 ? 'Город · Дворы и арки' : (z < 138 ? 'Город · Билборды' : (z < 152 ? 'Город · Набережная' : 'Город · Мостовая площадь'))))); }
+  let seedv = 987654321;
+  function srand() { seedv = (seedv * 16807) % 2147483647; return (seedv - 1) / 2147483646; }
+
+  /* состояние камеры (routeZ/routeX — семантика для отладки и зон; yaw/pitch — свободный обзор) */
+  const cam = { x: 0, z: 6, yaw: 0, pitch: 0 };
+  let scrollS = 8, targetS = 8, curveLen = 160;
+  let mode = 'scroll';
+  try { mode = localStorage.getItem('gal_mode') || 'scroll'; } catch (e) { /* ignore */ }
+  if (mode !== 'free') mode = 'scroll';
+  function detectQuality() {
+    const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+    const small = Math.min(window.screen && screen.width || 999, window.screen && screen.height || 999) < 820;
+    if (coarse && small) return 'mobile';
+    if ((navigator.hardwareConcurrency || 4) >= 8) return 'ultra';
+    return 'high';
+  }
+  let quality = 'auto';
+  try { quality = localStorage.getItem('gal_quality3') || 'auto'; } catch (e) { /* ignore */ }
+  if (['full', 'lite'].indexOf(quality) >= 0) quality = quality === 'lite' ? 'mobile' : 'auto';
+  if (['ultra', 'high', 'mobile', 'auto'].indexOf(quality) < 0) quality = 'auto';
+  let effectiveQuality = 'ultra';
+  let capDprMoving = false;
+  const mobileLite = (() => { try { return !!((window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || window.innerWidth < 820); } catch (e) { return false; } })(); // патч52: облегчённый мобильный профиль // патч33: pixelRatio 1.5 только пока камера едет // патч28: максимум графики по выбору владельца; адаптивная защита в adaptiveStep сохранена
+  let running = false, raf = null, lastT = 0, elapsed = 0;
+  let exhibits = [], hovered = null, focused = null;
+  let THREE = null, threeReady = false;
+  const keys = {};
+  let pointer = { x: -9999, y: -9999, nx: 0, ny: 0, inside: false };
+  let hintTimer = null;
+  let dragging = null;
+  const pointers = new Map();
+  let pinchDist = 0;
+  let audioLevelSm = 0;
+  let qualityState = { dynScale: 1, dynPost: true, dynShadows: true, fpsEma: 60, adaptTimer: 0 };
+  /* ================= экспонаты ================= */
+  function playsOf(r) { const m = /(\d+)\s+прослуш/.exec(r.desc || ''); return m ? Number(m[1]) : 0; }
+  // Слоты стен пещеры и городских билбордов: та же сетка зашита в кабинете владельца (placement экспоната).
+  const CAVE_SLOTS = Array.from({ length: 16 }, (_, i) => ({ slotId: 'cave-' + (i + 1), z: 8 + i * 4.4, side: i % 2 === 0 ? -1 : 1, w: 3.6, h: 2.6, yc: 3.5 + (i % 2) * 0.35, frame: i % 4 === 3 ? 'pale' : 'dark' }));
+  const CITY_SLOTS = Array.from({ length: 14 }, (_, i) => ({ slotId: 'city-' + (i + 1), z: 90 + i * 4.8, side: i % 2 === 0 ? 1 : -1, w: 3.4, h: 2.5, yc: 3.6, frame: 'gold' }));
+  function buildExhibits() {
+    const st = window.RR.state || {};
+    // публичная галерея: только опубликованные экспонаты, порядок — sortOrder владельца
+    const rels = (st.releases || []).filter(r => r.isPublished !== false);
+    const byOrder = (a, b) => ((a.sortOrder || 999) - (b.sortOrder || 999)) || String(b.date || '').localeCompare(String(a.date || '')) || String(a.title || '').localeCompare(String(b.title || ''));
+    const pos = [...rels.filter(r => r.world === 'posolosop')].sort(byOrder);
+    const amw = [...rels.filter(r => r.world === 'amwaposol' || r.world === 'shared')].sort(byOrder);
+    const list = [];
+    const used = new Set();
+    const add = ex => list.push(Object.assign({ hover: 0, hoverTarget: 0, ripStart: -10, ripOx: 0.5, ripOy: 0.5, img: null, tex: null, loaded: false, alpha: 1, overlay: 0 }, ex));
+    const emit = (r, slot, world) => {
+      add({
+        kind: 'release', refId: r.id, title: (r.title || '').replace(/ - Single$/, ''),
+        imgUrl: r.coverUrl || (world === 'amwaposol' ? '/media/amwaposol/images/heaven.jpg' : '/media/posolosop/images/hero-red.jpg'),
+        world: world, contentWorld: r.world || world, slotId: slot.slotId,
+        side: slot.side, z: slot.z, w: slot.w, h: slot.h, yc: slot.yc, frame: slot.frame, release: r,
+      });
+    };
+    const place = r => {
+      const pid = (r.placement && r.placement.slotId) || '';
+      if (pid) {
+        const c = CAVE_SLOTS.find(s2 => s2.slotId === pid);
+        const ct = CITY_SLOTS.find(s2 => s2.slotId === pid);
+        const found = c ? { slot: c, world: 'posolosop' } : (ct ? { slot: ct, world: 'amwaposol' } : null);
+        if (found && !used.has(pid)) { used.add(pid); emit(r, found.slot, found.world); return; }
+      }
+      const slots = r.world === 'posolosop' ? CAVE_SLOTS : CITY_SLOTS;
+      const slot = slots.find(s2 => !used.has(s2.slotId));
+      if (!slot) return; // экспонат опубликован, но без слота: виден в «Музыке» и кабинете, не в 3D
+      used.add(slot.slotId); emit(r, slot, r.world === 'posolosop' ? 'posolosop' : 'amwaposol');
+    };
+    pos.forEach(place);
+    amw.forEach(place);
+    exhibits = list;
+    return list;
+  }
+  /* ================= Глобальный плеер ================= */
+  function safePlay(audio, onOk, onErr) {
+    try {
+      const r = audio.play();
+      if (r && typeof r.then === 'function') r.then(onOk).catch(onErr);
+      else if (onOk) onOk();
+    } catch (e) { if (onErr) onErr(); }
+  }
+  const GalPlayer = {
+    audio: null, scFrame: null, scReady: false, scDuration: 0, scPos: 0,
+    current: null, // {exhibit, kind:'audio'|'sc', srcLabel, extUrl, title, cover, world}
+    status: 'idle', // idle|loading|playing|paused|error
+    timer: null, pendingPlay: false, loadTimer: null,
+    ensureAudio() {
+      if (!this.audio) {
+        this.audio = new Audio();
+        try { this.audio.crossOrigin = 'anonymous'; } catch (e) { /* ignore */ } // патч38: для Web Audio анализа
+        this.audio.preload = 'metadata';
+        try { this.audio.volume = Math.min(1, Number(localStorage.getItem('gal_vol') ?? 0.85)); } catch (e) { this.audio.volume = 0.85; }
+        try { this.connectAnalyser(); } catch (e) { this._analyser = null; }
+        this.audio.addEventListener('timeupdate', () => this.render());
+        this.audio.addEventListener('loadedmetadata', () => { if (this.status === 'loading') this.setStatus(this.pendingPlay ? 'playing' : 'paused'); this.render(); });
+        this.audio.addEventListener('play', () => { this.setStatus('playing'); });
+        this.audio.addEventListener('pause', () => { if (this.status === 'playing') this.setStatus('paused'); });
+        this.audio.addEventListener('ended', () => this.next());
+        this.audio.addEventListener('error', () => { if (this.current && this.current.kind === 'audio') this.setStatus('error', 'Не удалось загрузить превью в этом браузере. Полная версия — на официальной платформе.'); });
+      }
+      return this.audio;
+    },
+    /* Web Audio Analyser: только для источников с CORS (Apple preview отдаёт Access-Control-Allow-Origin: *).
+       Для SoundCloud (iframe, сигнал недоступен) аудиореактивность честно отключена. */
+    connectAnalyser() {
+      if (this._analyser || this._analyserFailed || !this.audio) return;
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) { this._analyserFailed = true; return; }
+      try {
+        this._actx = new AC();
+        this._source = this._actx.createMediaElementSource(this.audio);
+        this._gain = this._actx.createGain();
+        this._gain.gain.value = this.audio.volume;
+        this._analyser = this._actx.createAnalyser();
+        this._analyser.fftSize = 256;
+        this._analyser.smoothingTimeConstant = 0.72;
+        this._source.connect(this._gain);
+        this._gain.connect(this._analyser);
+        this._analyser.connect(this._actx.destination);
+        this._graphOn = true;
+        this.audio.volume = 1; // громкостью управляет GainNode, чтобы не было двойного затухания
+        this._freq = new Uint8Array(this._analyser.frequencyBinCount);
+      } catch (e) { this._analyser = null; this._analyserFailed = true; this._graphOn = false; }
+    },
+    resumeAudio() {
+      if (this._actx && this._actx.state === 'suspended') { try { const p = this._actx.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* ignore */ } }
+    },
+    getAudioLevel() {
+      if (!this._analyser || !this.audio || this.audio.paused || !this._freq) return 0;
+      try {
+        this._analyser.getByteFrequencyData(this._freq);
+        let sum = 0; const n = Math.min(10, this._freq.length);
+        for (let i = 1; i < n; i++) sum += this._freq[i];
+        return clamp(sum / Math.max(1, (n - 1) * 255), 0, 1);
+      } catch (e) { return 0; }
+    },
+    setStatus(st, msg) {
+      this.status = st;
+      this.stateMsg = msg || '';
+      this.render();
+      if (window.__exSync) window.__exSync(st);
+    },
+    playableSrc(ex) {
+      const r = ex.release;
+      if (!r) return null;
+      const t = (r.tracks || [])[0] || {};
+      if (t.audioUrl) return { kind: 'audio', src: t.audioUrl, label: 'аудиофайл на сайте' };
+      if (t.previewUrl) return { kind: 'audio', src: t.previewUrl, label: 'Apple Music · официальное превью 30 сек' };
+      if (t.extUrl && t.extUrl.includes('soundcloud')) return { kind: 'sc', src: t.extUrl, label: 'SoundCloud · официальный плеер' };
+      if (r.platforms && r.platforms.soundcloud) return { kind: 'sc', src: r.platforms.soundcloud, label: 'SoundCloud · официальный плеер' };
+      return null;
+    },
+    playExhibit(ex) {
+      if (window.RR.Player && window.RR.Player.audio) { try { window.RR.Player.audio.pause(); } catch (e) { /* ignore */ } }
+      const src = this.playableSrc(ex);
+      const host = document.getElementById('gal-player');
+      if (host) host.hidden = false;
+      if (!src) {
+        this.current = { exhibit: ex, kind: 'none', title: ex.title, cover: ex.imgUrl, world: ex.world };
+        this.setStatus('error', 'Для этого экспоната нет прямого источника звука. Откройте официальную платформу ниже.');
+        this.render();
+        return;
+      }
+      this.current = { exhibit: ex, kind: src.kind, src: src.src, label: src.label, title: ex.title, cover: ex.imgUrl, world: ex.world, extUrl: src.src };
+      this.pendingPlay = true;
+      this.setStatus('loading', src.kind === 'sc' ? 'Загружаем SoundCloud…' : 'Загружаем аудио…');
+      if (src.kind === 'audio') {
+        this.stopSC(false);
+        const a = this.ensureAudio();
+        this.resumeAudio();
+        a.src = src.src;
+        safePlay(a, () => this.setStatus('playing'), () => this.setStatus('paused'));
+      } else {
+        if (this.audio) { try { this.audio.pause(); } catch (e) { /* ignore */ } }
+        this.loadSC(src.src);
+      }
+      this.render();
+    },
+    loadSC(trackUrl) {
+      this.stopSC(false);
+      this.scReady = false; this.scDuration = 0; this.scPos = 0; this.pendingPlay = true;
+      const host = document.getElementById('gal-sc-host');
+      if (!host) return;
+      const fr = document.createElement('iframe');
+      fr.setAttribute('title', 'SoundCloud player');
+      fr.setAttribute('allow', 'autoplay');
+      fr.width = '320'; fr.height = '90';
+      fr.src = 'https://w.soundcloud.com/player/?url=' + encodeURIComponent(trackUrl) +
+        '&auto_play=false&hide_related=true&show_comments=false&show_user=false&color=%23c9a227&api=true';
+      host.appendChild(fr);
+      this.scFrame = fr;
+      clearTimeout(this.loadTimer);
+      this.loadTimer = setTimeout(() => {
+        if (this.current && this.current.kind === 'sc' && !this.scReady && this.status === 'loading') {
+          this.setStatus('error', 'SoundCloud не ответил вовремя. Проверьте соединение или откройте трек на SoundCloud.');
+        }
+      }, 12000);
+    },
+    stopSC(clearEl) {
+      if (this.scFrame) { try { this.scFrame.remove(); } catch (e) { /* ignore */ } this.scFrame = null; }
+      this.scReady = false;
+      if (clearEl !== false) clearTimeout(this.loadTimer);
+    },
+    scSend(method, value) {
+      if (!this.scFrame || !this.scFrame.contentWindow) return;
+      const msg = { method };
+      if (value !== undefined) msg.value = value;
+      try { this.scFrame.contentWindow.postMessage(JSON.stringify(msg), 'https://w.soundcloud.com'); } catch (e) { /* ignore */ }
+    },
+    toggle() {
+      if (!this.current) return;
+      if (this.current.kind === 'audio') {
+        const a = this.ensureAudio();
+        if (a.paused) { this.pendingPlay = true; safePlay(a, () => this.setStatus('playing'), () => {}); }
+        else a.pause();
+      } else if (this.current.kind === 'sc') {
+        if (this.status === 'playing') this.scSend('pause');
+        else { this.pendingPlay = true; if (this.scReady) this.scSend('play'); }
+      }
+    },
+    stop() {
+      if (this.audio) { try { this.audio.pause(); } catch (e) { /* ignore */ } }
+      this.stopSC(true);
+      this.current = null; this.pendingPlay = false;
+      this.setStatus('idle');
+      const host = document.getElementById('gal-player');
+      if (host) host.hidden = true;
+    },
+    next() { this.stepExhibit(1); },
+    prev() { this.stepExhibit(-1); },
+    stepExhibit(dir) {
+      const playable = exhibits.filter(e => e.kind === 'release' && this.playableSrc(e));
+      if (!playable.length || !this.current) return;
+      let i = playable.findIndex(e => e === this.current.exhibit);
+      if (i < 0) i = 0;
+      const nx = playable[(i + dir + playable.length) % playable.length];
+      this.playExhibit(nx);
+      if (window.__exOpenFor) window.__exOpenFor(nx);
+    },
+    seek(frac) {
+      if (!this.current) return;
+      if (this.current.kind === 'audio' && this.audio && isFinite(this.audio.duration)) this.audio.currentTime = frac * this.audio.duration;
+      else if (this.current.kind === 'sc' && this.scDuration > 0) this.scSend('seekTo', Math.round(frac * this.scDuration));
+    },
+    setVolume(v) {
+      try { localStorage.setItem('gal_vol', String(v)); } catch (e) { /* ignore */ }
+      if (this._gain) this._gain.gain.value = v;
+      else if (this.audio) this.audio.volume = v;
+      this.scSend('setVolume', Math.round(v * 100));
+    },
+    fmt(msOrSec, isMs) {
+      let s = isMs ? Math.round(msOrSec / 1000) : Math.round(msOrSec || 0);
+      if (!isFinite(s) || s < 0) s = 0;
+      return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+    },
+    render() {
+      const host = document.getElementById('gal-player');
+      if (!host) return;
+      if (!this.current) { host.hidden = true; host.innerHTML = ''; return; }
+      host.hidden = false;
+      const c = this.current;
+      let pos = 0, dur = 0, posLabel = '0:00', durLabel = '';
+      if (c.kind === 'audio' && this.audio) {
+        pos = this.audio.duration ? this.audio.currentTime / this.audio.duration : 0;
+        posLabel = this.fmt(this.audio.currentTime);
+        durLabel = isFinite(this.audio.duration) ? this.fmt(this.audio.duration) : '';
+      } else if (c.kind === 'sc') {
+        pos = this.scDuration > 0 ? this.scPos / this.scDuration : 0;
+        posLabel = this.fmt(this.scPos, true);
+        durLabel = this.scDuration > 0 ? this.fmt(this.scDuration, true) : '';
+      }
+      const icon = this.status === 'playing' ? '❚❚' : '▶';
+      const stateText = this.status === 'loading' ? 'Загрузка…' :
+        this.status === 'error' ? (this.stateMsg || 'Ошибка источника') :
+        this.status === 'playing' ? ('Сейчас играет · ' + c.label) :
+        this.status === 'paused' ? ('Пауза · ' + c.label) : c.label;
+      host.innerHTML =
+        '<div class="gp-row">' +
+        '<div class="gp-cover" style="background-image:url(\'' + esc(c.cover || '') + '\')"></div>' +
+        '<div class="gp-meta"><div class="gp-title">' + esc(c.title) + '</div><div class="gp-sub">' + esc(stateText) + '</div></div>' +
+        '<button class="gp-btn small" id="gp-prev" type="button" aria-label="Предыдущий экспонат">⏮</button>' +
+        '<button class="gp-btn" id="gp-toggle" type="button" aria-label="Играть или пауза">' + icon + '</button>' +
+        '<button class="gp-btn small" id="gp-next" type="button" aria-label="Следующий экспонат">⏭</button>' +
+        '<div class="gp-prog-wrap"><span class="gp-time">' + posLabel + '</span>' +
+        '<input class="gp-prog" id="gp-prog" type="range" min="0" max="1000" value="' + Math.round(pos * 1000) + '" aria-label="Прогресс">' +
+        '<span class="gp-time">' + durLabel + '</span></div>' +
+        '<label class="gp-vol">🔊 <input id="gp-vol" type="range" min="0" max="1" step="0.05" value="' + (this._gain ? this._gain.gain.value : (this.audio ? this.audio.volume : 0.85)) + '" aria-label="Громкость"></label>' +
+        (c.extUrl && c.extUrl.startsWith('http') ? '<a class="gp-btn small" style="text-decoration:none" href="' + esc(c.extUrl) + '" target="_blank" rel="noopener" aria-label="Открыть на официальной платформе">↗</a>' : '') +
+        '<button class="gp-btn small" id="gp-close" type="button" aria-label="Остановить и закрыть плеер">✕</button>' +
+        '</div>' +
+        (this.status === 'error' ? '<div class="gp-state err">' + esc(this.stateMsg || '') + '</div>' : '');
+      const t = $('#gp-toggle', host); if (t) t.addEventListener('click', () => this.toggle());
+      const nx = $('#gp-next', host); if (nx) nx.addEventListener('click', () => this.next());
+      const pv = $('#gp-prev', host); if (pv) pv.addEventListener('click', () => this.prev());
+      const cl = $('#gp-close', host); if (cl) cl.addEventListener('click', () => this.stop());
+      const pr = $('#gp-prog', host);
+      if (pr) pr.addEventListener('input', () => this.seek(Number(pr.value) / 1000));
+      const vl = $('#gp-vol', host);
+      if (vl) vl.addEventListener('input', e => this.setVolume(Number(e.target.value)));
+    },
+  };
+  window.GalPlayer = GalPlayer;
+
+  // события виджета SoundCloud (официальный postMessage-протокол)
+  window.addEventListener('message', ev => {
+    if (!ev.origin || ev.origin.indexOf('soundcloud.com') === -1) return;
+    let m = ev.data;
+    if (typeof m === 'string') { try { m = JSON.parse(m); } catch (e) { return; } }
+    if (!m || !m.event) return;
+    const d = m.data || {};
+    if (!GalPlayer.current || GalPlayer.current.kind !== 'sc') return;
+    switch (m.event) {
+      case 'ready':
+        GalPlayer.scReady = true;
+        clearTimeout(GalPlayer.loadTimer);
+        GalPlayer.scSend('setVolume', Math.round((GalPlayer.audio ? GalPlayer.audio.volume : 0.85) * 100));
+        GalPlayer.scSend('getDuration');
+        if (GalPlayer.pendingPlay) { GalPlayer.pendingPlay = false; GalPlayer.scSend('play'); }
+        GalPlayer.setStatus('playing');
+        break;
+      case 'play': GalPlayer.setStatus('playing'); break;
+      case 'pause': if (GalPlayer.status === 'playing') GalPlayer.setStatus('paused'); break;
+      case 'finish': GalPlayer.next(); break;
+      case 'error': GalPlayer.setStatus('error', 'SoundCloud не смог воспроизвести трек. Откройте его на официальном профиле.'); break;
+      case 'playProgress':
+        GalPlayer.scPos = d.currentPosition || 0;
+        if (d.duration) GalPlayer.scDuration = d.duration;
+        GalPlayer.render();
+        break;
+      case 'getDuration':
+      case 'duration': {
+        const v = (d && (d.value || d.duration)) || 0;
+        if (v > 0) GalPlayer.scDuration = v;
+        GalPlayer.render();
+        break;
+      }
+      case 'seeked': GalPlayer.render(); break;
+    }
+  });
+
+  /* ================= раскрытие экспоната ================= */
+  let currentEx = null;
+  function openExhibit(ex, autoplay) {
+    if (!ex) return;
+    currentEx = ex;
+    const ev = document.getElementById('exhibit-view');
+    const rel = ex.release || null;
+    const worldName = ex.world === 'amwaposol' ? 'AMWAPOSOL' : (ex.world === 'posolosop' ? 'ПОСОЛОСОП' : 'Общий экспонат');
+    ev.className = ex.world === 'amwaposol' || ex.world === 'shared' ? 'ex-light' : 'ex-dark';
+    ev.hidden = false;
+    $('#ex-bg', ev).style.backgroundImage = 'url(' + ex.imgUrl + ')';
+    const img = $('#ex-img', ev);
+    img.src = ex.imgUrl;
+    img.alt = ex.title;
+    const badge = $('#ex-world-badge', ev);
+    badge.textContent = worldName;
+    badge.className = 'badge ' + (ex.world === 'amwaposol' ? 'gold' : (ex.world === 'posolosop' ? 'red' : 'grey'));
+    $('#ex-title', ev).textContent = ex.title;
+    const metaParts = [];
+    if (rel) {
+      if (rel.date) metaParts.push(window.RR.fmtDate(rel.date));
+      const t0 = (rel.tracks || [])[0];
+      if (t0 && t0.duration) metaParts.push('длительность ' + t0.duration);
+      if (rel.source) metaParts.push(rel.source);
+    }
+    $('#ex-meta', ev).textContent = metaParts.join(' · ') || worldName;
+    $('#ex-desc', ev).textContent = rel && rel.desc ? rel.desc : 'Художественный экспонат галереи.';
+    const links = $('#ex-links', ev);
+    if (rel && rel.platforms) {
+      const names = { apple: 'Apple Music', soundcloud: 'SoundCloud', yandex: 'Яндекс Музыка', other: 'Официальная ссылка' };
+      links.innerHTML = '<div class="platform-row">' + Object.entries(rel.platforms).filter(([, v]) => v).map(([k, v]) =>
+        '<a class="plat-btn" href="' + esc(v) + '" target="_blank" rel="noopener">' + esc(names[k] || k) + ' ↗</a>').join('') + '</div>';
+    } else links.innerHTML = '';
+    syncExState(GalPlayer.current && GalPlayer.current.exhibit === ex ? GalPlayer.status : 'idle');
+    if (window.__camApproach) { try { window.__camApproach(ex); } catch (e) { /* ignore */ } }
+    if (autoplay && ex.kind === 'release') GalPlayer.playExhibit(ex);
+  }
+  window.__exOpenFor = ex => { if (currentEx) openExhibit(ex, false); else openExhibit(ex, false); };
+  function syncExState(st) {
+    const el = document.getElementById('ex-state');
+    const btn = document.getElementById('ex-play');
+    if (!el || !btn) return;
+    const mine = GalPlayer.current && currentEx && GalPlayer.current.exhibit === currentEx;
+    if (mine && st === 'error') { el.className = 'ex-state err'; el.textContent = GalPlayer.stateMsg || 'Источник недоступен.'; btn.textContent = '▶ Слушать'; }
+    else if (mine && st === 'loading') { el.className = 'ex-state'; el.textContent = 'Загружаем источник…'; btn.textContent = '❚❚ Пауза'; }
+    else if (mine && st === 'playing') { el.className = 'ex-state'; el.textContent = 'Сейчас играет в галерее.'; btn.textContent = '❚❚ Пауза'; }
+    else if (mine && st === 'paused') { el.className = 'ex-state'; el.textContent = 'Пауза — музыка продолжится здесь же.'; btn.textContent = '▶ Слушать'; }
+    else { el.className = 'ex-state'; el.textContent = ''; btn.textContent = '▶ Слушать'; }
+  }
+  window.__exSync = syncExState;
+  function closeExhibit() {
+    const ev = document.getElementById('exhibit-view');
+    if (ev) ev.hidden = true;
+    currentEx = null;
+    if (window.__camReturn) { try { window.__camReturn(); } catch (e) { /* ignore */ } }
+  }
+
+  /* ================= Three.js сцена ================= */
+  let renderer = null, scene = null, camera = null, curve = null, curveSamples = [];
+  let hemiLight = null, keyLight = null, headLight = null;
+  const zoneLights = [];
+  let _clubCol = null; // патч47: переливаемое клубное свечение (THREE на верхнем уровне ещё null — создаём лениво в updateClubLights)
+  const accentSpots = [];
+  const clubLights = { spots: [], points: [], mats: [], beams: [] }; // патч47: клубный свет (споты/точки/лучи)
+  let flamePtsMat = null, smokePtsMat = null, movingHeads91 = null, ledScreenMat91 = null, flagClothMesh = null, flagPoleMesh = null, flagMat93 = null, flagHosts93 = [], flameNozzleMat = null, flameGlowMat = null, runnerMatRef = null; // патч49+86+91: факелы, дым, moving-heads, LED-экран и ковёр
+  const amwVeils = [];
+  let threeElapsed = 0, introActive = true, introDone = false;
+  let camAnim = null, _desPos = null, _desQuat = null;
+  let distObj = null, distMat = null, distGeo = null, distCenters = [], distVecs = [], distTotal = 0, distMaxInfl = 0;
+  let distColDark = null, distColLight = null;
+  let skyMat = null, skyDome = null, rainMat = null, fogCityCol = null, cityGroup = null, pileMesh = null, pileTotal = 0;
+  let cityEnvTex = null, caveEnvTex = null, cathedralGroup = null, performerGrp = null, perfGlbHolder57 = null, perfGlbOn57 = false, perfMic57 = null, perfModel57 = null, perfBones60 = null, perfBoneQ60 = null, perfBoneE60 = null, perfBoneList61 = null, perfAim61 = null, perfPoseU58 = { uArmL1: { value: 0.82 }, uArmL2: { value: 1.30 }, uArmL3: { value: -0.38 }, uArmR1: { value: 0.58 }, uArmR2: { value: 1.02 }, uArmR3: { value: 0 }, uLegPh: { value: 0 }, uLegAmp: { value: 0 } }, crowdTotal = 0, performerArms = null, performerLegs = null, performerBaseX = 0, performerTorsoM = null, perfRimLight = null, flameEnvGlobal = 0, photoCrowdGroups = [];
+  let mistMat = null, waterMat = null, waterMesh = null, reflRT = null, reflCam = null, reflTexMat = null;
+  let shellMesh = null, pointsObj = null, pointsMat = null;
+  const membraneMats = [], shaftMats = [], displayMeshes = [], mediaHitMeshes = [];
+  let rt = null, postScene = null, postCam = null, postMat = null, postPass = true, needsRt = true;
+  let freePos = null, freeVel = null;
+  let transActive = false, transT = 0, transDur = 0.85, transFromPos = null, transFromQuat = null;
+  let _v1 = null, _v2 = null, _v3 = null, _q1 = null, _e1 = null, _c1 = null, _c2 = null;
+  const DARK_FOG = null; // инициализируются в initThree (нужен THREE.Color)
+  let fogDark = null, fogLight = null;
+  const PRESETS = {
+    ultra: { dpr: 2, shadows: true, shadowSize: 2048, post: true, samples: 4, particles: 7600 },
+    high: { dpr: 1.75, shadows: true, shadowSize: 1024, post: true, samples: 2, particles: 5200 },
+    mobile: { dpr: 1.4, shadows: false, shadowSize: 0, post: false, samples: 0, particles: 2600 },
+  };
+
+  /* --- параметрическое сечение зала: центр, ширина, высота и глубина ниш меняются по маршруту --- */
+  function sectionAt(z) {
+    const cx = Math.sin(z * 0.045) * 1.5 + Math.sin(z * 0.013 + 1.2) * 0.9;
+    const cityT = sstep(62, 88, z);
+    const hwC = clamp(6.1 + Math.sin(z * 0.055 + 0.8) * 0.9 + Math.sin(z * 0.021) * 0.5, 5.1, 7.2);
+    const hC = clamp(7.2 + Math.sin(z * 0.04 + 2.1) * 0.7 + (z > 84 ? 0.5 : 0), 6.4, 8.1);
+    const ridgeC = cx + Math.sin(z * 0.05 + 0.4) * 1.25;
+    const dLC = 0.25 + 0.75 * Math.pow(0.5 + 0.5 * Math.sin(z * 0.11), 2);
+    const dRC = 0.25 + 0.75 * Math.pow(0.5 + 0.5 * Math.sin(z * 0.1 + 2.0), 2);
+    const cavePts = [
+      [cx - hwC, 0], [cx - hwC - dLC, hC * 0.3], [cx - hwC * 0.86, hC * 0.64], [cx - hwC * 0.66, hC * 0.84],
+      [ridgeC, hC],
+      [cx + hwC * 0.66, hC * 0.84], [cx + hwC * 0.86, hC * 0.64], [cx + hwC + dRC, hC * 0.3], [cx + hwC, 0],
+      [cx - hwC, 0],
+    ];
+    const hwCity = 15.5 + Math.sin(z * 0.04 + 1.7) * 1.1;
+    const hCity = 23 + Math.sin(z * 0.03) * 1.5;
+    const embT = sstep(132, 138, z) * (1 - sstep(148, 154, z));
+    const cityPts = [
+      [cx - hwCity, 0], [cx - hwCity - 0.2, hCity * 0.5], [cx - hwCity * 0.98, hCity * 0.74], [cx - hwCity * 0.82, hCity * 0.93],
+      [cx, hCity],
+      [cx + hwCity * 0.82, hCity * 0.93], [cx + hwCity * 0.98, hCity * 0.74], [cx + hwCity + 0.2, hCity * 0.5], [cx + hwCity * (1 + 0.55 * embT), 0],
+      [cx - hwCity, 0],
+    ];
+    for (let i = 5; i <= 7; i++) cityPts[i][0] = cx + (cityPts[i][0] - cx) * (1 + 0.55 * embT);
+    const pts = cavePts.map((p, i) => [lerp(p[0], cityPts[i][0], cityT), lerp(p[1], cityPts[i][1], cityT)]);
+    const hw = lerp(hwC, hwCity * (1 + 0.55 * embT), cityT);
+    const h = lerp(hC, hCity, cityT);
+    const cum = [0];
+    for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+    return { cx: cx, hw: hw, h: h, ridge: pts[4][0], depthL: lerp(dLC, 0.15, cityT), depthR: lerp(dRC, 0.15, cityT), pts: pts, cum: cum, cityT: cityT };
+  }
+
+  function arcForZ(z) {
+    if (!curveSamples.length) return clamp(z, 3, 160);
+    let best = 0, bd = 1e18;
+    for (let i = 0; i < curveSamples.length; i++) { const d = Math.abs(curveSamples[i].z - z); if (d < bd) { bd = d; best = i; } }
+    return (best / (curveSamples.length - 1)) * curveLen;
+  }
+  function pathPoseAt(s) {
+    const u = clamp(s / Math.max(1, curveLen), 0, 1);
+    const p = curve.getPointAt(u);
+    const p2 = curve.getPointAt(clamp(u + 7 / Math.max(1, curveLen), 0, 1));
+    const fx = p2.x - p.x, fy = p2.y - p.y, fz = p2.z - p.z;
+    const len = Math.max(0.001, Math.hypot(fx, fy, fz));
+    return { pos: p, yaw: Math.atan2(fx, fz), pitch: Math.asin(clamp(fy / len, -1, 1)) };
+  }
+  function wrapAngle(a) { while (a > Math.PI) a -= Math.PI * 2; while (a < -Math.PI) a += Math.PI * 2; return a; }
+
+  function makeCanvas(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+  function paintSurface(base, blotches, crackAlpha, seedOff) {
+    const c = makeCanvas(512, 512), g = c.getContext('2d');
+    g.fillStyle = base; g.fillRect(0, 0, 512, 512);
+    let sd = 1234567 + seedOff;
+    const rnd = () => { sd = (sd * 16807) % 2147483647; return sd / 2147483647; };
+    for (let i = 0; i < 520; i++) { // мазки и пятна материала
+      const x = rnd() * 512, y = rnd() * 512, len = 14 + rnd() * 130, ang = (rnd() - 0.5) * 1.1 + (rnd() > 0.85 ? Math.PI / 2 : 0);
+      g.save(); g.translate(x, y); g.rotate(ang);
+      g.fillStyle = blotches[(rnd() * blotches.length) | 0].replace(/A/g, (0.04 + rnd() * 0.10).toFixed(3));
+      g.beginPath(); g.ellipse(0, 0, len, 2 + rnd() * 10, 0, 0, 6.283); g.fill(); g.restore();
+    }
+    for (let i = 0; i < 40; i++) { // локальные повреждения
+      const x = rnd() * 512, y = rnd() * 512, r = 16 + rnd() * 90;
+      const gr = g.createRadialGradient(x, y, 2, x, y, r);
+      gr.addColorStop(0, blotches[(rnd() * blotches.length) | 0].replace(/A/g, (0.10 + rnd() * 0.16).toFixed(3)));
+      gr.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = gr; g.beginPath(); g.arc(x, y, r, 0, 6.283); g.fill();
+    }
+    g.lineWidth = 1;
+    for (let i = 0; i < 34; i++) { // микротрещины
+      let x = rnd() * 512, y = rnd() * 512;
+      g.strokeStyle = 'rgba(10,8,8,' + crackAlpha + ')';
+      g.beginPath(); g.moveTo(x, y);
+      const seg = 4 + (rnd() * 6 | 0);
+      for (let k = 0; k < seg; k++) { x += (rnd() - 0.5) * 70; y += rnd() * 38; g.lineTo(x, y); }
+      g.stroke();
+    }
+    for (let i = 0; i < 3000; i++) { // пористость / зерно
+      g.fillStyle = 'rgba(0,0,0,' + (0.05 + rnd() * 0.12) + ')';
+      g.fillRect(rnd() * 512, rnd() * 512, 1.5, 1.5);
+    }
+    return c;
+  }
+  function normalFromHeight(heightCanvas, strength) {
+    const w = heightCanvas.width, h = heightCanvas.height;
+    const src = heightCanvas.getContext('2d').getImageData(0, 0, w, h).data;
+    const out = makeCanvas(w, h), g = out.getContext('2d');
+    const img = g.createImageData(w, h), dst = img.data;
+    const hv = (x, y) => src[((((y + h) % h) * w) + ((x + w) % w)) * 4] / 255;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const dx = (hv(x + 1, y) - hv(x - 1, y)) * strength;
+      const dy = (hv(x, y + 1) - hv(x, y - 1)) * strength;
+      const inv = 1 / Math.sqrt(dx * dx + dy * dy + 1);
+      const j = (y * w + x) * 4;
+      dst[j] = (-dx * inv * 0.5 + 0.5) * 255;
+      dst[j + 1] = (dy * inv * 0.5 + 0.5) * 255;
+      dst[j + 2] = inv * 255;
+      dst[j + 3] = 255;
+    }
+    g.putImageData(img, 0, 0);
+    return out;
+  }
+  function canvasTex(cv, srgb, maxAniso) {
+    const t = new THREE.CanvasTexture(cv);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = Math.min(16, maxAniso || 4); // патч28: 16x на способных GPU
+    return t;
+  }
+  let surfDark = null, surfLight = null, surfHeight = null, surfNormal = null, surfRough = null, memoryTex = null;
+  let surfLight2 = null, surfNormal2 = null;
+  function makeSurfaceTextures(maxAniso) {
+    const darkCv = paintSurface('#2b1d20', ['rgba(6,2,4,A)', 'rgba(84,18,22,A)', 'rgba(160,120,110,A)', 'rgba(30,10,12,A)'], 0.5, 11);
+    const lightCv = paintSurface('#e6dbc3', ['rgba(255,252,240,A)', 'rgba(168,148,112,A)', 'rgba(120,90,64,A)', 'rgba(196,180,150,A)'], 0.28, 29);
+    { // мелкое зерно и короткие поперечные риски поверх — ломают «дощатые» горизонтальные штрихи пола
+      const lg = lightCv.getContext('2d');
+      for (let i = 0; i < 9000; i++) {
+        lg.fillStyle = Math.random() < 0.5 ? 'rgba(90,70,50,' + (0.04 + Math.random() * 0.09).toFixed(3) + ')' : 'rgba(255,250,235,' + (0.04 + Math.random() * 0.09).toFixed(3) + ')';
+        lg.fillRect(Math.random() * 512, Math.random() * 512, 1 + Math.random() * 2, 1 + Math.random() * 2);
+      }
+      lg.lineWidth = 1;
+      for (let i = 0; i < 700; i++) {
+        const x = Math.random() * 512, y = Math.random() * 512;
+        lg.strokeStyle = 'rgba(96,76,54,' + (0.05 + Math.random() * 0.08).toFixed(3) + ')';
+        lg.beginPath(); lg.moveTo(x, y); lg.lineTo(x + (Math.random() - 0.5) * 6, y + 4 + Math.random() * 10); lg.stroke();
+      }
+    }
+    const heightCv = paintSurface('#808080', ['rgba(0,0,0,A)', 'rgba(255,255,255,A)', 'rgba(70,70,70,A)', 'rgba(200,200,200,A)'], 0.6, 47);
+    const roughCv = paintSurface('#b0b0b0', ['rgba(60,60,60,A)', 'rgba(230,230,230,A)', 'rgba(120,120,120,A)'], 0.15, 71);
+    surfDark = canvasTex(darkCv, true, maxAniso);
+    surfLight = canvasTex(lightCv, true, maxAniso);
+    surfHeight = canvasTex(heightCv, false, maxAniso);
+    surfNormal = canvasTex(normalFromHeight(heightCv, 3.2), false, maxAniso);
+    surfRough = canvasTex(roughCv, false, maxAniso);
+    const light2Cv = paintSurface('#ded0b2', ['rgba(255,250,238,A)', 'rgba(176,155,118,A)', 'rgba(120,96,68,A)', 'rgba(205,190,158,A)'], 0.2, 131);
+    const height2Cv = paintSurface('#808080', ['rgba(0,0,0,A)', 'rgba(255,255,255,A)', 'rgba(80,80,80,A)', 'rgba(190,190,190,A)'], 0.5, 149);
+    surfLight2 = canvasTex(light2Cv, true, maxAniso);
+    surfNormal2 = canvasTex(normalFromHeight(height2Cv, 2.0), false, maxAniso);
+    // пятна памяти: мягкие irregular blobs (alphaMap)
+    const mc = makeCanvas(256, 256), mg = mc.getContext('2d');
+    mg.fillStyle = '#000'; mg.fillRect(0, 0, 256, 256);
+    let sd = 4242; const rnd = () => { sd = (sd * 16807) % 2147483647; return sd / 2147483647; };
+    for (let i = 0; i < 26; i++) {
+      const x = 30 + rnd() * 196, y = 30 + rnd() * 196, r = 18 + rnd() * 70;
+      const gr = mg.createRadialGradient(x, y, 2, x, y, r);
+      gr.addColorStop(0, 'rgba(255,255,255,' + (0.55 + rnd() * 0.45) + ')');
+      gr.addColorStop(1, 'rgba(255,255,255,0)');
+      mg.fillStyle = gr; mg.beginPath(); mg.ellipse(x, y, r * (0.7 + rnd() * 0.8), r * (0.5 + rnd() * 0.7), rnd() * 3, 0, 6.283); mg.fill();
+    }
+    memoryTex = canvasTex(mc, false, maxAniso);
+    memoryTex.wrapS = memoryTex.wrapT = THREE.ClampToEdgeWrapping;
+  }
+  function surfaceMaterial(roughness, metalness, envInt) {
+    const m = new THREE.MeshStandardMaterial({
+      map: surfDark, normalMap: surfNormal, normalScale: new THREE.Vector2(1.25, 1.25),
+      bumpMap: surfHeight, bumpScale: 0.6, roughnessMap: surfRough,
+      roughness: roughness, metalness: metalness, envMapIntensity: envInt, side: THREE.DoubleSide,
+    });
+    m.onBeforeCompile = sh => {
+      sh.uniforms.uMapLight = { value: surfLight };
+      sh.vertexShader = 'attribute float aZone;\nattribute float aCity;\nvarying float vZone;\nvarying float vCity;\nvarying float vWorldY;\n' + sh.vertexShader.replace(
+        '#include <begin_vertex>', '#include <begin_vertex>\n vZone = aZone;\n vCity = aCity;\n vWorldY = transformed.y;');
+      sh.fragmentShader = 'uniform sampler2D uMapLight;\nvarying float vZone;\nvarying float vCity;\nvarying float vWorldY;\nfloat gFloorMask = 0.0;\n' + sh.fragmentShader.replace(
+        '#include <map_fragment>',
+        '#ifdef USE_MAP\n vec4 darkS = texture2D( map, vMapUv );\n vec4 lightS = texture2D( uMapLight, vMapUv );\n vec4 baseS = mix( darkS, lightS, vZone );\n float floorMask = 1.0 - smoothstep(0.05, 0.7, vWorldY);\n gFloorMask = floorMask;\n vec3 cityCol = baseS.rgb * vec3(0.40, 0.46, 0.55);\n cityCol = mix(cityCol, vec3(0.05, 0.055, 0.065) * (0.7 + 0.6 * lightS.g), floorMask * 0.85);\n diffuseColor.rgb *= mix(baseS.rgb, cityCol, vCity);\n#endif').replace(
+        '#include <roughnessmap_fragment>',
+        '#include <roughnessmap_fragment>\n roughnessFactor = mix(roughnessFactor, mix(0.40, 0.28, gFloorMask), max(vCity, (1.0 - vZone) * 0.9) * gFloorMask); // патч24: мокрый базальт пещеры');
+      m.userData.shader = sh;
+    };
+    m.customProgramCacheKey = () => 'surface-zone-city-v2';
+    return m;
+  }
+  function addZoneAttr(geo, val) {
+    const n = geo.attributes.position.count;
+    const arr = new Float32Array(n).fill(val);
+    geo.setAttribute('aZone', new THREE.BufferAttribute(arr, 1));
+    geo.setAttribute('aCity', new THREE.BufferAttribute(new Float32Array(n).fill(val), 1));
+    return geo;
+  }
+
+  /* --- геометрия оболочки: параметрические стены/пол/потолок одним непрерывным телом --- */
+  function buildShell() {
+    const secs = [];
+    for (let z = -6; z <= 158; z += 1.25) secs.push({ z, s: sectionAt(z) }); // патч28: плотная скала по всей длине
+    // Сглаженное сечение: Catmull-Rom сплайн через контрольные точки профиля —
+    // стена плавно перетекает в потолок без фасеток и острых углов.
+    const colsOf = sec => {
+      const ctrl = sec.s.pts.slice(0, 9).map(p => new THREE.Vector2(p[0], p[1]));
+      const spline = new THREE.SplineCurve(ctrl);
+      const wall = spline.getPoints(40);
+      const cols = wall.slice();
+      const last = wall[wall.length - 1], first = wall[0];
+      for (let k = 1; k <= 3; k++) {
+        const t = k / 3;
+        cols.push(new THREE.Vector2(last.x + (first.x - last.x) * t, 0));
+      }
+      cols.push(new THREE.Vector2(first.x, first.y));
+      const cum = [0];
+      for (let i = 1; i < cols.length; i++) cum.push(cum[i - 1] + Math.hypot(cols[i].x - cols[i - 1].x, cols[i].y - cols[i - 1].y));
+      return { cols, cum };
+    };
+    const rows = secs.map(colsOf);
+    const NC = rows[0].cols.length;
+    const pos = [], uv = [], zone = [], cityA = [], idx = [];
+    secs.forEach((e, r) => {
+      const { cols, cum } = rows[r];
+      for (let c = 0; c < NC; c++) {
+        pos.push(cols[c].x, cols[c].y, e.z);
+        uv.push(e.z * 0.16, cum[c] * 0.16);
+        zone.push(zoneFactor(e.z));
+        cityA.push(cityFactor(e.z));
+      }
+      if (r > 0) {
+        for (let c = 0; c < NC - 1; c++) {
+          const a = (r - 1) * NC + c, b = a + 1, d = r * NC + c, e2 = d + 1;
+          const cfHere = cityFactor(e.z);
+          const thrC = 0.30 + Math.abs(c - 20) * 0.055; // патч28: центр свода при 40 точках профиля
+          if (cfHere > thrC && c >= 16 && c <= 24) continue; // свод над городом раскрывается в небо
+          idx.push(a, d, b, b, d, e2);
+        }
+      }
+    });
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    geo.setAttribute('aZone', new THREE.Float32BufferAttribute(zone, 1));
+    geo.setAttribute('aCity', new THREE.Float32BufferAttribute(cityA, 1));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    const mat = surfaceMaterial(0.82, 0.08, 0.8);
+    shellMesh = new THREE.Mesh(geo, mat);
+    shellMesh.receiveShadow = true;
+    scene.add(shellMesh);
+    // торцевые стены
+    const capMat = surfaceMaterial(0.95, 0.02, 0.25);
+    [[-6.2, 0, 0]].forEach(cfg => {
+      const g2 = addZoneAttr(new THREE.PlaneGeometry(17, 9.5, 1, 1), cfg[2]);
+      const mesh = new THREE.Mesh(g2, capMat);
+      const sec = sectionAt(cfg[0]);
+      mesh.position.set(sec.cx, 4.4, cfg[0]);
+      mesh.rotation.y = cfg[1];
+      mesh.receiveShadow = true;
+      scene.add(mesh);
+    });
+    // красная дорожка-ось маршрута: к свету переходит в золотую
+    const rpos = [], rcol = [], ruv = [], ridx = [];
+    const cDark = new THREE.Color(0xa82633), cLight = new THREE.Color(0xb99c5e), cWetRed = new THREE.Color(0xc22433);
+    secs.forEach((e, k) => {
+      const c = _c1 ? _c1.copy(cDark).lerp(cLight, zoneFactor(e.z)) : new THREE.Color().copy(cDark).lerp(cLight, zoneFactor(e.z));
+      const cfR = cityFactor(e.z); if (cfR > 0) c.lerp(cWetRed, cfR * 0.96); // в городе ковёр остаётся тёмно-красным и ведёт к сцене
+      const ryY = e.z < 80 ? 0.03 : 0.09; // в городе полотно заметно выше асфальта (0,045): малый зазор на дальней дистанции рвёт дорожку z-fighting'ом
+      rpos.push(e.s.cx - 1.7, ryY, e.z, e.s.cx + 1.7, ryY, e.z);
+      rcol.push(c.r, c.g, c.b, c.r, c.g, c.b);
+      ruv.push(0, e.z * 0.2, 1, e.z * 0.2);
+      if (k > 0) { const a = (k - 1) * 2; ridx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+    });
+    const rgeo = new THREE.BufferGeometry();
+    rgeo.setAttribute('position', new THREE.Float32BufferAttribute(rpos, 3));
+    rgeo.setAttribute('color', new THREE.Float32BufferAttribute(rcol, 3));
+    rgeo.setAttribute('uv', new THREE.Float32BufferAttribute(ruv, 2));
+    rgeo.setIndex(ridx);
+    rgeo.computeVertexNormals();
+    const carpetCv = paintSurface('#c9a6a8', ['rgba(150,52,58,A)', 'rgba(70,18,24,A)', 'rgba(190,120,124,A)', 'rgba(110,34,40,A)'], 0.3, 733);
+    const carpetTex = canvasTex(carpetCv, true, 8);
+    carpetTex.wrapS = carpetTex.wrapT = THREE.RepeatWrapping;
+    if (carpetTex.repeat && carpetTex.repeat.set) carpetTex.repeat.set(2, 1); // UV уже идёт по длине (z*0.2): без ×8 тайлинг не даёт полос на крупном плане
+    const carpetHeightCv = paintSurface('#808080', ['rgba(0,0,0,A)', 'rgba(255,255,255,A)', 'rgba(70,70,70,A)'], 0.35, 907);
+    const carpetRoughCv = paintSurface('#d9d9d9', ['rgba(110,110,110,A)', 'rgba(240,240,240,A)', 'rgba(170,170,170,A)'], 0.12, 911);
+    const carpetNormalTex = canvasTex(normalFromHeight(carpetHeightCv, 1.6), false, 8);
+    if (carpetNormalTex.repeat && carpetNormalTex.repeat.set) carpetNormalTex.repeat.set(2, 1);
+    const carpetRoughTex = canvasTex(carpetRoughCv, false, 8);
+    if (carpetRoughTex.repeat && carpetRoughTex.repeat.set) carpetRoughTex.repeat.set(2, 1);
+    const runnerMat = new THREE.MeshStandardMaterial({ vertexColors: true, map: carpetTex, bumpMap: carpetTex, bumpScale: 0.45, normalMap: carpetNormalTex, normalScale: new THREE.Vector2(0.7, 0.7), roughnessMap: carpetRoughTex, roughness: 0.88, metalness: 0.0, emissive: 0xff6a22, emissiveIntensity: 0.0, envMapIntensity: 0.85, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+    runnerMatRef = runnerMat; // патч49: факелы подсвечивают ковёр через emissive
+    const runner = new THREE.Mesh(rgeo, runnerMat);
+    runner.receiveShadow = true;
+    scene.add(runner);
+    // продолжение ковра от конца оболочки (z=158) прямо до подиума сцены (z=162,8)
+    {
+      const epos = [], ecol = [], euv = [], eidx = [];
+      const cRun = new THREE.Color(0xc22433);
+      let erow = 0;
+      for (let ez = 156; ez <= 162.81; ez += 1.7) {
+        const es = sectionAt(ez);
+        epos.push(es.cx - 1.7, 0.09, ez, es.cx + 1.7, 0.09, ez);
+        ecol.push(cRun.r, cRun.g, cRun.b, cRun.r, cRun.g, cRun.b);
+        euv.push(0, ez * 0.2, 1, ez * 0.2);
+        if (erow > 0) { const ea = (erow - 1) * 2; eidx.push(ea, ea + 2, ea + 1, ea + 1, ea + 2, ea + 3); }
+        erow++;
+      }
+      const egeo = new THREE.BufferGeometry();
+      egeo.setAttribute('position', new THREE.Float32BufferAttribute(epos, 3));
+      egeo.setAttribute('color', new THREE.Float32BufferAttribute(ecol, 3));
+      egeo.setAttribute('uv', new THREE.Float32BufferAttribute(euv, 2));
+      egeo.setIndex(eidx);
+      egeo.computeVertexNormals();
+      const extRunner = new THREE.Mesh(egeo, runnerMat);
+      extRunner.receiveShadow = true;
+      scene.add(extRunner);
+    { // патч48: контактная тень вдоль краёв ковра и линии стоек ограждения (пик затемнения по краю полотна ±1.7 м от оси, уходит под стойки)
+      try {
+        const shCv = makeCanvas(128, 16); const shg = shCv.getContext('2d');
+        const shGrad = shg.createLinearGradient(0, 0, 128, 0);
+        shGrad.addColorStop(0, 'rgba(0,0,0,0)'); shGrad.addColorStop(0.5, 'rgba(0,0,0,0.55)'); shGrad.addColorStop(1, 'rgba(0,0,0,0)');
+        shg.fillStyle = shGrad; shg.fillRect(0, 0, 128, 16);
+        const shTex = canvasTex(shCv, false, 4); shTex.wrapS = THREE.ClampToEdgeWrapping; shTex.wrapT = THREE.RepeatWrapping;
+        const shMat = new THREE.MeshBasicMaterial({ map: shTex, transparent: true, depthWrite: false, side: THREE.DoubleSide });
+        const shRows = [];
+        secs.forEach(e => { shRows.push({ z: e.z, cx: e.s.cx, y: (e.z < 80 ? 0.03 : 0.09) + 0.012 }); });
+        for (let ez = 156; ez <= 162.81; ez += 1.7) { const es2 = sectionAt(ez); shRows.push({ z: ez, cx: es2.cx, y: 0.102 }); }
+        [-1, 1].forEach(sd2 => {
+          const sp2 = [], suv2 = [], sidx2 = [];
+          shRows.forEach((r2, k2) => {
+            sp2.push(r2.cx + sd2 * 2.10, r2.y, r2.z, r2.cx + sd2 * 1.30, r2.y, r2.z);
+            suv2.push(0, r2.z * 0.2, 1, r2.z * 0.2);
+            if (k2 > 0) { const a3 = (k2 - 1) * 2; sidx2.push(a3, a3 + 1, a3 + 2, a3 + 1, a3 + 3, a3 + 2); }
+          });
+          const sgeo2 = new THREE.BufferGeometry();
+          sgeo2.setAttribute('position', new THREE.Float32BufferAttribute(sp2, 3));
+          sgeo2.setAttribute('uv', new THREE.Float32BufferAttribute(suv2, 2));
+          sgeo2.setIndex(sidx2);
+          const strip2 = new THREE.Mesh(sgeo2, shMat);
+          strip2.renderOrder = 2;
+          scene.add(strip2);
+        });
+      } catch (e) { /* контактные тени не критичны */ }
+    }
+    }
+    // подпись теперь одна и живёт волокном ворса у входа (buildCarpetPile), а не принтом по всей длине
+
+  }
+
+  function gradientColor(darkHex, lightHex, t) {
+    return new THREE.Color(darkHex).lerp(new THREE.Color(lightHex), t);
+  }
+  function buildArchitecture() {
+    const group = new THREE.Group();
+    scene.add(group);
+    const dummy = new THREE.Object3D();
+    // колонны (инстансинг) с градиентом материала по маршруту
+    const colZs = [];
+    for (let z = 4; z <= 84; z += 8) colZs.push(z); // колоннада пещеры заканчивается у выхода в город
+    const colGeo = new THREE.CylinderGeometry(0.24, 0.36, 1, 10);
+    colGeo.translate(0, 0.5, 0);
+    const colMat = new THREE.MeshStandardMaterial({ roughness: 0.5, metalness: 0.45, envMapIntensity: 0.8 });
+    const cols = new THREE.InstancedMesh(colGeo, colMat, colZs.length * 2);
+    const capGeo = new THREE.LatheGeometry([
+      new THREE.Vector2(0.3, 0), new THREE.Vector2(0.44, 0.06), new THREE.Vector2(0.34, 0.16),
+      new THREE.Vector2(0.52, 0.26), new THREE.Vector2(0.54, 0.3),
+    ], 12);
+    const capMat = new THREE.MeshStandardMaterial({ roughness: 0.38, metalness: 0.7, envMapIntensity: 1.0 });
+    const caps = new THREE.InstancedMesh(capGeo, capMat, colZs.length * 2);
+    let ci = 0;
+    colZs.forEach(z => {
+      const sec = sectionAt(z), f = zoneFactor(z);
+      [-1, 1].forEach(side => {
+        const hh = sec.h * 0.62;
+        dummy.position.set(sec.cx + side * (sec.hw - 0.5), 0, z);
+        dummy.rotation.set(0, 0, -side * 0.02);
+        dummy.scale.set(1, hh, 1);
+        dummy.updateMatrix();
+        cols.setMatrixAt(ci, dummy.matrix);
+        cols.setColorAt(ci, gradientColor(0x2b1418, 0xd9c9a3, f));
+        dummy.position.y = hh + 0.08;
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        caps.setMatrixAt(ci, dummy.matrix);
+        caps.setColorAt(ci, gradientColor(0x7a1620, 0xcaa64a, f));
+        ci++;
+      });
+    });
+    cols.castShadow = true; cols.receiveShadow = true;
+    group.add(cols); group.add(caps);
+    // арки: полукружия через весь зал, масштаб дышит по маршруту
+    const archZs = [];
+    for (let z = 10; z <= 80; z += 12) archZs.push(z);
+    const archGeo = new THREE.TorusGeometry(1, 0.05, 10, 36, Math.PI);
+    const archMat = new THREE.MeshStandardMaterial({ roughness: 0.42, metalness: 0.5, envMapIntensity: 0.9 });
+    const arches = new THREE.InstancedMesh(archGeo, archMat, archZs.length);
+    archZs.forEach((z, i) => {
+      const sec = sectionAt(z);
+      dummy.position.set(sec.cx, sec.h * 0.56, z);
+      dummy.rotation.set(0, 0, (srand() - 0.5) * 0.02);
+      dummy.scale.set(sec.hw - 0.1, sec.h * 0.44, 1);
+      dummy.updateMatrix();
+      arches.setMatrixAt(i, dummy.matrix);
+      arches.setColorAt(i, gradientColor(0x3a1116, 0xe3d3a5, zoneFactor(z)));
+    });
+    group.add(arches);
+    // щупальца-жилы вдоль тёмных стен
+    const tendrilMat = new THREE.MeshPhysicalMaterial({ color: 0x120406, roughness: 0.3, metalness: 0.05, clearcoat: 0.7, clearcoatRoughness: 0.4, envMapIntensity: 0.6 });
+    for (let i = 0; i < 7; i++) {
+      const side = i % 2 === 0 ? -1 : 1;
+      const z0 = 4 + i * 6 + srand() * 3;
+      const pts = [];
+      for (let k = 0; k < 6; k++) {
+        const zz = z0 + k * (2.2 + srand() * 1.4);
+        const sec = sectionAt(zz);
+        pts.push(new THREE.Vector3(sec.cx + side * (sec.hw - 0.18 - srand() * 0.3), 0.55 + Math.sin(k * 1.3 + i * 1.7) * 0.22 + srand() * 0.18, zz));
+      }
+      const tube = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 40, 0.05 + srand() * 0.05, 6), tendrilMat);
+      group.add(tube);
+    }
+    // пятна памяти в светлой зоне (следы тёмного мира)
+    const patchMat = new THREE.MeshStandardMaterial({ color: 0x331016, alphaMap: memoryTex, transparent: true, roughness: 1, metalness: 0, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, envMapIntensity: 0.2 });
+    for (let i = 0; i < 12; i++) {
+      const z = 90 + srand() * 58, sec = sectionAt(z), side = i % 2 === 0 ? -1 : 1;
+      const p = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), patchMat);
+      p.position.set(sec.cx + side * (sec.hw - 0.28), 1.2 + srand() * 2.6, z);
+      p.rotation.y = side < 0 ? Math.PI / 2 : -Math.PI / 2;
+      p.scale.set(1.6 + srand() * 2.2, 1.1 + srand() * 1.8, 1);
+      group.add(p);
+    }
+    // напольные «пятна памяти» убраны по визуальной приёмке: читались как тёмные пятна на асфальте
+    // кольцо-портал перед финалом убрано по визуальной приёмке: перекрывало обзор сцены целиком
+    const startRing = new THREE.Mesh(new THREE.TorusGeometry(2.2, 0.07, 10, 48), new THREE.MeshStandardMaterial({ color: 0x5a141c, emissive: 0x3d0a10, emissiveIntensity: 0.7, metalness: 0.6, roughness: 0.4 }));
+    const stSec = sectionAt(-4);
+    startRing.position.set(stSec.cx, 3.1, -4);
+    group.add(startRing);
+    return group;
+  }
+
+  /* --- мембраны: органические поверхности с доменным варпом (тёмная зона) и дымкой (светлая) --- */
+  const MEMBRANE_FRAG = `
+    uniform float uTime, uSeed, uZone, uIntensity, uAudio;
+    uniform vec3 uDeep, uPale, uFogColor;
+    uniform float uFogNear, uFogFar;
+    varying vec2 vUv; varying vec3 vN; varying vec3 vV; varying float vDepth;
+    float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    float noise(vec2 p){
+      vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+      return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
+    }
+    float fbm(vec2 p){
+      float s = 0.0, a = 0.55;
+      for(int k = 0; k < 3; k++){ s += a * noise(p); p = p * 2.03 + vec2(17.3, 9.1); a *= 0.5; }
+      return s;
+    }
+    void main(){
+      vec2 q = vUv * vec2(3.0, 2.0) + uSeed;
+      float warp = noise(q * 1.4 + vec2(uTime * 0.05, -uTime * 0.032));
+      float n = fbm(q + warp * 1.3 + vec2(0.0, uTime * 0.02));
+      float edge = smoothstep(0.0, 0.18, vUv.x) * smoothstep(1.0, 0.82, vUv.x) * smoothstep(0.0, 0.22, vUv.y) * smoothstep(1.0, 0.78, vUv.y);
+      float fres = pow(1.0 - abs(dot(normalize(vN), normalize(vV))), 2.0);
+      vec3 col = mix(uDeep, uPale, clamp(uZone + (n - 0.5) * 0.35, 0.0, 1.0));
+      col += fres * 0.3 * mix(vec3(0.55, 0.08, 0.08), vec3(0.95, 0.85, 0.6), uZone);
+      float alpha = edge * uIntensity * (0.16 + 0.55 * n) * (1.0 + uAudio * 0.25) + fres * 0.14 * edge;
+      float fogF = smoothstep(uFogNear, uFogFar, vDepth);
+      col = mix(col, uFogColor, fogF * 0.7);
+      gl_FragColor = vec4(col, alpha);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`;
+  const MEMBRANE_VERT = `
+    uniform float uTime, uSeed;
+    varying vec2 vUv; varying vec3 vN; varying vec3 vV; varying float vDepth;
+    void main(){
+      vUv = uv;
+      vec3 pos = position;
+      float w = sin(pos.x * 1.8 + uTime * 0.7 + uSeed) * sin(pos.y * 1.5 - uTime * 0.5);
+      pos.z += w * 0.14;
+      vec4 mv = modelViewMatrix * vec4(pos, 1.0);
+      vN = normalMatrix * normal;
+      vV = -mv.xyz;
+      vDepth = -mv.z;
+      gl_Position = projectionMatrix * mv;
+    }`;
+  function buildMembranes() {
+    const spots = [
+      { z: 20, side: -1 }, { z: 38, side: 1 }, { z: 56, side: -1 },
+      { z: 72, side: 1 },
+    ];
+    const geoBase = new THREE.PlaneGeometry(4.6, 2.8, 20, 12);
+    const pa = geoBase.attributes.position;
+    for (let i = 0; i < pa.count; i++) {
+      const x = pa.getX(i), y = pa.getY(i);
+      const bulge = Math.sin((x / 4.6 + 0.5) * Math.PI) * Math.sin((y / 2.8 + 0.5) * Math.PI);
+      pa.setZ(i, bulge * 0.4);
+    }
+    geoBase.computeVertexNormals();
+    spots.forEach(sp => {
+      const sec = sectionAt(sp.z);
+      const mat = new THREE.ShaderMaterial({
+        vertexShader: MEMBRANE_VERT, fragmentShader: MEMBRANE_FRAG,
+        uniforms: {
+          uTime: { value: 0 }, uSeed: { value: srand() * 20 }, uZone: { value: zoneFactor(sp.z) },
+          uIntensity: { value: sp.z < 84 ? 0.95 : 0.55 }, uAudio: { value: 0 },
+          uDeep: { value: new THREE.Color(0x2e0a12) }, uPale: { value: new THREE.Color(0xdccdaa) },
+          uFogColor: { value: new THREE.Color(0x0b0206) }, uFogNear: { value: 16 }, uFogFar: { value: 95 },
+        },
+        transparent: true, depthWrite: false, side: THREE.DoubleSide,
+      });
+      membraneMats.push(mat);
+      mat.userData.base = mat.uniforms.uIntensity.value;
+      const mesh = new THREE.Mesh(geoBase, mat);
+      mesh.position.set(sec.cx + sp.side * (sec.hw - 1.0), 3.4, sp.z);
+      mesh.rotation.set(0.05, sp.side < 0 ? Math.PI / 2 : -Math.PI / 2, 0.04 * sp.side);
+      mesh.renderOrder = 5;
+      scene.add(mesh);
+    });
+  }
+
+  /* --- столбы света в переходе и светлой зоне --- */
+  function buildShafts() {
+    const geo = new THREE.CylinderGeometry(0.5, 2.0, 10, 18, 1, true);
+    const spots = [38, 54, 70, 88, 110, 132];
+    spots.forEach((z, i) => {
+      const sec = sectionAt(z);
+      const mat = new THREE.ShaderMaterial({
+        uniforms: {
+          uTime: { value: 0 }, uIntensity: { value: 0.42 + zoneFactor(z) * 0.22 }, uAudio: { value: 0 },
+          uColor: { value: new THREE.Color(z < 56 ? 0xaec6dd : z < 84 ? 0xd9b48a : 0xf0dcb0) },
+        },
+        vertexShader: `
+          varying vec2 vUv; varying vec3 vN; varying vec3 vV;
+          void main(){ vUv = uv; vec4 mv = modelViewMatrix * vec4(position, 1.0); vN = normalMatrix * normal; vV = -mv.xyz; gl_Position = projectionMatrix * mv; }`,
+        fragmentShader: `
+          uniform float uTime, uIntensity, uAudio; uniform vec3 uColor;
+          varying vec2 vUv; varying vec3 vN; varying vec3 vV;
+          void main(){
+            float len = pow(vUv.y, 1.6);
+            float facing = abs(dot(normalize(vN), normalize(vV)));
+            float a = len * pow(facing, 1.3) * uIntensity * (0.7 + 0.3 * sin(uTime * 0.4 + vUv.y * 6.0)) * (1.0 + uAudio * 0.35);
+            gl_FragColor = vec4(uColor * a, a);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+          }`,
+        transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+      });
+      mat.userData.base = 0.42 + zoneFactor(z) * 0.22;
+      shaftMats.push(mat);
+      const mesh = new THREE.Mesh(geo, mat);
+      const side = i % 2 === 0 ? -1 : 1;
+      mesh.position.set(sec.cx + side * 1.4, 4.4, z);
+      mesh.rotation.set(0.18, 0, side * 0.38);
+      mesh.renderOrder = 6;
+      scene.add(mesh);
+    });
+  }
+
+  /* --- частицы: искры AMWA на полу у стоек пещеры + разрежённая объёмная взвесь (патч24) --- */
+  function buildParticles() {
+    // патч37: глифы A M W A векторными отрезками штрихов (локально: x — ширина слова, y — высота буквы 0..1)
+    const GLYPH_SEGS = [];
+    const glyphLetters = [
+      [[0.02, 0, 0.36, 1], [0.36, 1, 0.70, 0], [0.15, 0.38, 0.57, 0.38]],                 // A
+      [[0.02, 0, 0.02, 1], [0.02, 1, 0.43, 0.42], [0.43, 0.42, 0.84, 1], [0.84, 1, 0.84, 0]], // M
+      [[0.02, 1, 0.26, 0], [0.26, 0, 0.48, 0.62], [0.48, 0.62, 0.71, 0], [0.71, 0, 0.93, 1]], // W
+      [[0.02, 0, 0.36, 1], [0.36, 1, 0.70, 0], [0.15, 0.38, 0.57, 0.38]],                 // A
+    ];
+    const GLYPH_W = [0.72, 0.86, 0.95, 0.72], GLYPH_GAP = 0.14;
+    let glyphTotalW = 0;
+    glyphLetters.forEach((segsL, gi) => {
+      const xOff = glyphTotalW;
+      segsL.forEach(sg => GLYPH_SEGS.push([xOff + sg[0], sg[1], xOff + sg[2], sg[3]]));
+      glyphTotalW += GLYPH_W[gi] + GLYPH_GAP;
+    });
+    glyphTotalW -= GLYPH_GAP;
+    let glyphPathLen = 0;
+    GLYPH_SEGS.forEach(sg => { glyphPathLen += Math.hypot(sg[2] - sg[0], sg[3] - sg[1]); });
+    const P = [];
+    const pushP = (x, y, z, size, zone, kind) => P.push({ x, y, z, size, zone, kind, seed: srand() * 100 });
+    // патч53: AMWA ровно вертикально под картинами (без рампы 38°), равномерный масштаб букв, толстые штрихи
+    CAVE_SLOTS.forEach(slot => {
+      const secF = sectionAt(slot.z);
+      const cxF = secF.cx + slot.side * Math.max(2.45, secF.hw - 2.55);
+      const S = 4.3 / glyphTotalW;                // равномерный масштаб: слово 4.3 м, буква ~1.17 м высотой (проп. 1:1)
+      const planeX = cxF - slot.side * 0.30, by = 0.15, bz = slot.z;
+      GLYPH_SEGS.forEach(sg => {
+        const dxU = sg[2] - sg[0], dyU = sg[3] - sg[1];
+        const lenU = Math.hypot(dxU, dyU);
+        const n = Math.max(2, Math.round(1320 * lenU / glyphPathLen));
+        const perpZ = (-dyU / lenU) * slot.side, perpY = dxU / lenU;
+        for (let i = 0; i <= n; i++) {
+          const t = i / n;
+          const gz = (sg[0] + dxU * t - glyphTotalW / 2) * S;
+          const gy = (sg[1] + dyU * t) * S;
+          const jt = (srand() - 0.5) * 0.10; // толщина штриха: разброс ±0.05 м перпендикулярно штриху
+          pushP(planeX + (srand() - 0.5) * 0.01,
+                by + gy + perpY * jt,
+                bz + slot.side * gz + perpZ * jt,
+                2.1 + srand() * 1.5, 0, 2);
+        }
+      });
+    });
+    for (let i = 0; i < 450; i++) { // патч36: пыли у оснований стоек меньше
+      const z = 2 + srand() * 76, sec = sectionAt(z), side = srand() < 0.5 ? -1 : 1;
+      pushP(sec.cx + side * (1.9 + srand() * Math.max(0.4, sec.hw - 2.4)), 0.85 + srand() * 3.0, z, 0.4 + srand() * 0.8, zoneFactor(z), 0); // патч36: не у пола
+    }
+    for (let i = 0; i < 250; i++) {
+      const z = 84 + srand() * 70, sec = sectionAt(z);
+      pushP(sec.cx + (srand() * 2 - 1) * Math.max(1, sec.hw - 2), 0.4 + srand() * 5, z, 0.35 + srand() * 0.6, 1, 0);
+    }
+    for (let i = P.length - 1; i > 0; i--) { const j = (srand() * (i + 1)) | 0, t = P[i]; P[i] = P[j]; P[j] = t; }
+    const N = P.length;
+    const pos = new Float32Array(N * 3), seed = new Float32Array(N), size = new Float32Array(N), zoneA = new Float32Array(N), kindA = new Float32Array(N);
+    P.forEach((p, i) => { pos[i * 3] = p.x; pos[i * 3 + 1] = p.y; pos[i * 3 + 2] = p.z; seed[i] = p.seed; size[i] = p.size; zoneA[i] = p.zone; kindA[i] = p.kind; });
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('aSeed', new THREE.BufferAttribute(seed, 1));
+    geo.setAttribute('aSize', new THREE.BufferAttribute(size, 1));
+    geo.setAttribute('aZone', new THREE.BufferAttribute(zoneA, 1));
+    geo.setAttribute('aKind', new THREE.BufferAttribute(kindA, 1));
+    pointsMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 }, uScale: { value: 800 }, uAudio: { value: 0 }, uOpacity: { value: 0 },
+        uColA: { value: new THREE.Color(0xff6a3d) }, uColB: { value: new THREE.Color(0xffb03a) }, uKick: { value: 0 }, uSnare: { value: 0 }, uBeatPhase: { value: 0 }, // патч40
+      },
+      vertexShader: `
+        attribute float aSeed; attribute float aSize; attribute float aZone; attribute float aKind;
+        uniform float uTime, uScale, uAudio, uKick, uSnare, uBeatPhase;
+        varying float vZone; varying float vFade; varying float vKind; varying float vSeed;
+        void main(){
+          vZone = aZone; vKind = aKind; vSeed = aSeed;
+          vec3 p = position;
+          float sway = aKind > 0.5 ? 0.06 : 1.0; // патч35: kind=1/2 (вертикальные и половые буквы AMWA) — без покачивания
+          p.x += sin(uTime * 0.31 + aSeed * 1.7) * 0.35 * sway;
+          p.y += (sin(uTime * 0.23 + aSeed * 2.3) * 0.28 + sin(uTime * 0.9 + aSeed * 3.1) * 0.05 * aKind) * sway;
+          p.z += cos(uTime * 0.27 + aSeed * 1.3) * 0.35 * sway;
+          float isFloorAmwa = step(1.5, aKind);
+          p.y += isFloorAmwa * uKick * max(0.0, sin(uBeatPhase * 2.0 - position.z * 0.35 - position.x * 0.15)) * 0.09; // патч40: буквы подпрыгивают на кик волной
+          vec4 mv = modelViewMatrix * vec4(p, 1.0);
+          float dist = max(0.5, -mv.z);
+          float amwaBoost = 1.0 + step(1.5, aKind) * 0.55;
+          gl_PointSize = clamp(aSize * (0.03 + uAudio * 0.02) * uScale / dist * amwaBoost, 1.0, 12.0);
+          vFade = smoothstep(70.0, 30.0, dist);
+          gl_Position = projectionMatrix * mv;
+        }`,
+      fragmentShader: `
+        uniform vec3 uColA, uColB;
+        uniform float uOpacity, uTime, uKick, uSnare;
+        varying float vZone; varying float vFade; varying float vKind; varying float vSeed;
+        void main(){
+          vec2 c = gl_PointCoord * 2.0 - 1.0;
+          float tw = 0.82 + 0.18 * sin(uTime * (1.5 + vKind) + vSeed * 2.7);
+          float a = smoothstep(1.0, 0.15, length(c)) * (0.30 + min(vKind, 1.0) * 0.38) * (1.0 + (uKick * 3.2 + uSnare * 1.8) * step(1.5, vKind)) * vFade * uOpacity * tw; // патч39: AMWA вспыхивает на кик
+          gl_FragColor = vec4(mix(uColA, uColB, vZone * 0.6 + (1.0 - vKind) * 0.15), a);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }`,
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    });
+    pointsObj = new THREE.Points(geo, pointsMat);
+    pointsObj.frustumCulled = false;
+    pointsObj.renderOrder = 7;
+    scene.add(pointsObj);
+  }
+
+  /* --- экспонаты: панели в нишах, парящие в переходе, с жидкой рябью у курсора --- */
+  const EXHIBIT_VERT = `
+    varying vec2 vUv; varying float vDist;
+    void main(){ vUv = uv; vec4 mv = modelViewMatrix * vec4(position, 1.0); vDist = -mv.z; gl_Position = projectionMatrix * mv; }`;
+  const EXHIBIT_FRAG = `
+    uniform sampler2D uMap;
+    uniform float uTime, uHover, uRipAge, uAlpha, uAspect, uAudio, uFogNear, uFogFar;
+    uniform vec2 uRipOrigin;
+    uniform vec3 uTint, uFogColor;
+    varying vec2 vUv; varying float vDist;
+    void main(){
+      vec2 uv = vUv;
+      vec2 asp = vec2(uAspect, 1.0);
+      vec2 dv = (uv - uRipOrigin) * asp;
+      float d = length(dv);
+      float decay = exp(-uRipAge * 1.35) * exp(-d * 3.0);
+      float wave = sin(d * 28.0 - uRipAge * 7.0);
+      vec2 dir = d > 0.0001 ? dv / d : vec2(0.0, 1.0);
+      uv += dir * wave * decay * uHover * 0.018;
+      uv.x += sin(uv.y * 13.0 + uTime * 0.7) * 0.0012 * uHover;
+      uv.y += cos(uv.x * 11.0 + uTime * 0.55) * 0.0012 * uHover;
+      vec3 col = texture2D(uMap, clamp(uv, 0.001, 0.999)).rgb;
+      float edge = smoothstep(0.0, 0.04, vUv.x) * smoothstep(1.0, 0.96, vUv.x) * smoothstep(0.0, 0.04, vUv.y) * smoothstep(1.0, 0.96, vUv.y);
+      col *= mix(0.82, 1.0, edge);
+      col *= (0.92 + uHover * 0.14 + uAudio * 0.16);
+      float fogF = smoothstep(uFogNear, uFogFar, vDist);
+      col = mix(col, uFogColor, fogF * 0.85);
+      gl_FragColor = vec4(col * uTint, uAlpha);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`;
+  function roundedRectPath(path, w, h, r) {
+    const x = -w / 2, y = -h / 2;
+    path.moveTo(x + r, y);
+    path.lineTo(x + w - r, y); path.quadraticCurveTo(x + w, y, x + w, y + r);
+    path.lineTo(x + w, y + h - r); path.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    path.lineTo(x + r, y + h); path.quadraticCurveTo(x, y + h, x, y + h - r);
+    path.lineTo(x, y + r); path.quadraticCurveTo(x, y, x + r, y);
+    return path;
+  }
+  function makeFrameGeometry(w, h, r, depth) {
+    const shape = roundedRectPath(new THREE.Shape(), w, h, r);
+    shape.holes.push(roundedRectPath(new THREE.Path(), w - 0.3, h - 0.3, Math.max(0.015, r - 0.06)));
+    const geo = new THREE.ExtrudeGeometry(shape, { depth: depth, bevelEnabled: true, bevelThickness: 0.02, bevelSize: 0.02, bevelSegments: 2, curveSegments: 8 });
+    geo.translate(0, 0, -depth / 2);
+    return geo;
+  }
+  function buildExhibits3D(maxAniso) {
+    const loader = new THREE.TextureLoader();
+    loader.setCrossOrigin('anonymous');
+    const phCanvas = makeCanvas(256, 256);
+    const pg = phCanvas.getContext('2d');
+    pg.fillStyle = '#1d1216'; pg.fillRect(0, 0, 256, 256);
+    pg.strokeStyle = 'rgba(240,220,190,0.5)'; pg.lineWidth = 3; pg.strokeRect(14, 14, 228, 228);
+    pg.fillStyle = 'rgba(240,220,190,0.75)'; pg.font = '600 20px sans-serif'; pg.textAlign = 'center';
+    pg.fillText('AMWAPOSOL', 128, 122); pg.font = '13px sans-serif'; pg.fillText('изображение недоступно', 128, 148);
+    const placeholderTex = (() => { const t = new THREE.CanvasTexture(phCanvas); t.colorSpace = THREE.SRGBColorSpace; return t; })();
+    const frameMats = {
+      dark: new THREE.MeshStandardMaterial({ color: 0x201218, roughness: 0.45, metalness: 0.6, envMapIntensity: 0.9 }),
+      gold: new THREE.MeshStandardMaterial({ color: 0x9a7a38, roughness: 0.3, metalness: 0.95, envMapIntensity: 1.3 }),
+      pale: new THREE.MeshStandardMaterial({ color: 0xcbbda0, roughness: 0.5, metalness: 0.4, envMapIntensity: 0.9 }),
+      steel: new THREE.MeshStandardMaterial({ color: 0x3a4048, roughness: 0.45, metalness: 0.85, envMapIntensity: 0.9 }),
+      steelDark: new THREE.MeshStandardMaterial({ color: 0x22262c, roughness: 0.6, metalness: 0.7, envMapIntensity: 0.6 }),
+    };
+    const matteMats = {
+      dark: new THREE.MeshStandardMaterial({ color: 0x17100e, roughness: 0.92, metalness: 0.0, envMapIntensity: 0.25 }),
+      gold: new THREE.MeshStandardMaterial({ color: 0xe9dfc6, roughness: 0.85, metalness: 0.0, envMapIntensity: 0.4 }),
+      pale: new THREE.MeshStandardMaterial({ color: 0xddd0b2, roughness: 0.85, metalness: 0.0, envMapIntensity: 0.4 }),
+    };
+    const frameProfiles = { dark: { r: 0.05, d: 0.11 }, gold: { r: 0.035, d: 0.1 }, pale: { r: 0.12, d: 0.09 } };
+    const stripColors = { posolosop: 0x2e140f, amwaposol: 0x3a2c14, shared: 0x332e26 };
+    // патч24: стойки пещеры — матовый чёрный металл, стальные тросы, красные LED, морозное стекло панели
+    const standMat = new THREE.MeshStandardMaterial({ color: 0x111114, roughness: 0.42, metalness: 0.85, envMapIntensity: 1.0 });
+    const steelCableMat = new THREE.MeshStandardMaterial({ color: 0x8a939e, roughness: 0.32, metalness: 0.95, envMapIntensity: 1.2 });
+    const ledMat = new THREE.MeshStandardMaterial({ color: 0x33060a, emissive: 0xff2038, emissiveIntensity: 1.3, roughness: 0.4, metalness: 0.1 });
+    const topLampMat = new THREE.MeshStandardMaterial({ color: 0x4a3d28, emissive: 0xffd9a0, emissiveIntensity: 1.5, roughness: 0.5, metalness: 0.1 });
+    const glassMat = new THREE.MeshPhysicalMaterial({ color: 0x6d828f, roughness: 0.12, metalness: 0.0, transparent: true, opacity: 0.34, envMapIntensity: 0.9 });
+    const glassHitMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.0, depthWrite: false });
+    const mediaIconTex = (() => {
+      const ic = makeCanvas(512, 128), ig = ic.getContext('2d');
+      ig.clearRect(0, 0, 512, 128);
+      ig.shadowColor = 'rgba(255,255,255,0.85)'; ig.shadowBlur = 12;
+      ig.fillStyle = 'rgba(232,240,245,0.94)';
+      ig.fillRect(16, 20, 234, 88); ig.fillRect(262, 20, 234, 88);
+      ig.shadowBlur = 0; ig.fillStyle = '#141a20';
+      ig.font = '800 36px sans-serif'; ig.textAlign = 'center'; ig.textBaseline = 'middle';
+      ig.fillText('PLAY', 118, 66); ig.fillText('STOP', 364, 66);
+      ig.beginPath(); ig.moveTo(188, 44); ig.lineTo(188, 88); ig.lineTo(226, 66); ig.closePath(); ig.fill();
+      ig.fillRect(434, 46, 40, 40);
+      const t = new THREE.CanvasTexture(ic); t.colorSpace = THREE.SRGBColorSpace; return t;
+    })();
+    exhibits.forEach((ex, idx) => {
+      const sec = sectionAt(ex.z);
+      const narrow = window.innerWidth < 760;
+      let inset = 2.0; // плавающие рамы на ВСЕХ устройствах: раньше на десктопе inset 0.55 садил рамы в стену пещеры (мобильная ветка была 2.0)
+      if (ex.world === 'amwaposol') inset = ex.z >= 122 ? 1.9 : 1.15;
+      const floating = ex.world !== 'amwaposol';
+      const x = sec.cx + ex.side * (sec.hw - inset);
+      const group = new THREE.Group();
+      group.position.set(x, ex.yc, ex.z);
+      let pathYaw = 0;
+      try { pathYaw = pathPoseAt(arcForZ(ex.z)).yaw; } catch (e) { pathYaw = 0; }
+      const baseRotY = pathYaw + (ex.side < 0 ? Math.PI / 2 : -Math.PI / 2) + (floating ? -ex.side * 0.08 : -ex.side * 0.04);
+      group.rotation.set(floating ? -0.03 : 0, baseRotY, 0);
+      const isCity = ex.world === 'amwaposol';
+      let bbScale = 1;
+      if (isCity) {
+        const emb = (ex.side > 0 && ex.z >= 134 && ex.z <= 152) || (ex.side < 0 && ex.z >= 140 && ex.z <= 150) || ex.z < 82;
+        bbScale = emb ? 0.95 : (idx % 3 === 1 ? 2.15 : 1.85);
+        ex.baseScale = bbScale;
+        ex.approachDist = 3.0 * bbScale;
+        ex.cityBillboard = emb ? 'free' : (idx % 3 === 1 ? 'free' : 'facade');
+        const px2 = emb ? 8.75 : 8.95; // патч25: вплотную к фасадам, не парят над улицей
+        group.position.set(sec.cx + ex.side * px2, ex.yc, ex.z);
+        group.rotation.set(0, pathYaw + (ex.side < 0 ? Math.PI / 2 : -Math.PI / 2) + (srand() - 0.5) * 0.015, 0);
+      } else { ex.baseScale = 1; ex.approachDist = 3.0; }
+      const prof = frameProfiles[ex.frame] || frameProfiles.dark;
+      const frameMat = ex.world === 'amwaposol' ? frameMats.steel : (frameMats[ex.frame] || frameMats.dark);
+      const matte = matteMats[ex.frame] || matteMats.dark;
+      // паспарту-основа за полотном
+      const board = new THREE.Mesh(new THREE.BoxGeometry(ex.w - 0.08, ex.h - 0.08, 0.045), matte);
+      board.position.z = -0.045;
+      board.receiveShadow = true;
+      group.add(board);
+      // объёмная рама с фаской: экструзия со скруглёнными углами и реальным отверстием
+      const frame = new THREE.Mesh(makeFrameGeometry(ex.w, ex.h, prof.r, prof.d), frameMat);
+      frame.castShadow = true; frame.receiveShadow = true;
+      group.add(frame);
+      if (isCity) {
+        const back = new THREE.Mesh(new THREE.BoxGeometry(ex.w + 0.55, ex.h + 0.55, 0.16), frameMats.steelDark);
+        back.position.z = -0.22; back.castShadow = true; back.receiveShadow = true;
+        group.add(back);
+        const halo = new THREE.Mesh(new THREE.PlaneGeometry(ex.w + 1.6, ex.h + 1.6),
+          new THREE.MeshBasicMaterial({ color: 0xffd9a0, transparent: true, opacity: 0.09, blending: THREE.AdditiveBlending, depthWrite: false }));
+        halo.position.z = -0.34; halo.renderOrder = 2;
+        group.add(halo);
+        const lampStrip = new THREE.Mesh(new THREE.BoxGeometry(ex.w + 0.3, 0.07, 0.07),
+          new THREE.MeshBasicMaterial({ color: 0xffe2b0 }));
+        lampStrip.position.set(0, ex.h / 2 + 0.44, 0.14);
+        group.add(lampStrip);
+        if (ex.cityBillboard === 'facade') {
+          [-1, 1].forEach(s2 => {
+            [-1, 1].forEach(s3 => {
+              const len = 0.95;
+              const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, len, 6), frameMats.steelDark);
+              strut.position.set(s2 * ex.w * 0.34, s3 * ex.h * 0.28, -0.3 - len / 2);
+              strut.rotation.x = Math.PI / 2;
+              group.add(strut);
+            });
+          });
+        } else {
+          const postLen = Math.max(0.5, ex.yc / bbScale - ex.h / 2 - 0.3);
+          [-1, 1].forEach(s2 => {
+            const post = new THREE.Mesh(new THREE.BoxGeometry(0.14, postLen, 0.14), frameMats.steelDark);
+            post.position.set(s2 * ex.w * 0.36, -ex.h / 2 - 0.3 - postLen / 2, -0.3);
+            post.castShadow = true;
+            group.add(post);
+            const foot = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.12, 0.55), frameMats.steelDark);
+            foot.position.set(s2 * ex.w * 0.36, -ex.h / 2 - 0.3 - postLen + 0.06, -0.3);
+            group.add(foot);
+          });
+        }
+      }
+      const mat = new THREE.ShaderMaterial({
+        vertexShader: EXHIBIT_VERT, fragmentShader: EXHIBIT_FRAG,
+        uniforms: {
+          uMap: { value: placeholderTex }, uTime: { value: 0 }, uHover: { value: 0 }, uRipAge: { value: 10 },
+          uRipOrigin: { value: new THREE.Vector2(0.5, 0.5) }, uAlpha: { value: ex.alpha },
+          uTint: { value: new THREE.Color(1, 1, 1) }, uAspect: { value: ex.w / ex.h }, uAudio: { value: 0 },
+          uFogColor: { value: new THREE.Color(0x0b0206) }, uFogNear: { value: 16 }, uFogFar: { value: 95 },
+        },
+        transparent: ex.alpha < 0.999, depthWrite: true,
+      });
+      ex.material = mat;
+      const display = new THREE.Mesh(new THREE.PlaneGeometry(ex.w, ex.h), mat);
+      display.position.z = 0.065;
+      display.userData.exhibit = ex;
+      group.add(display);
+      const strip = new THREE.Mesh(new THREE.PlaneGeometry(ex.w, 0.05), new THREE.MeshStandardMaterial({ color: stripColors[ex.world] || 0xcccccc, roughness: 0.55, metalness: 0.3, envMapIntensity: 0.5 }));
+      strip.position.set(0, -(ex.h / 2 + 0.028), 0.06);
+      group.add(strip);
+      const mounts = [];
+      const mountGeo = new THREE.CylinderGeometry(0.035, 0.035, 0.55, 6);
+      [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(cn => {
+        const mnt = new THREE.Mesh(mountGeo, frameMat);
+        mnt.position.set(cn[0] * (ex.w / 2 - 0.35), cn[1] * (ex.h / 2 - 0.3), -0.32);
+        mnt.rotation.x = Math.PI / 2;
+        group.add(mnt); mounts.push(mnt);
+      });
+      const rods = [];
+      if (floating) {
+        const rodLen = Math.max(0.6, sec.h - (ex.yc + ex.h / 2) + 0.25);
+        [-1, 1].forEach(s2 => {
+          const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, rodLen, 6), steelCableMat);
+          rod.position.set(s2 * ex.w * 0.3, ex.h / 2 + rodLen / 2 - 0.04, -0.12);
+          group.add(rod); rods.push(rod);
+        });
+      }
+      let overlayMesh = null;
+      if (ex.overlay > 0) {
+        overlayMesh = new THREE.Mesh(new THREE.PlaneGeometry(ex.w, ex.h),
+          new THREE.MeshBasicMaterial({ color: 0x180a0c, alphaMap: memoryTex, transparent: true, opacity: ex.overlay * 0.9, depthWrite: false }));
+        overlayMesh.position.z = 0.08;
+        overlayMesh.renderOrder = 3;
+        group.add(overlayMesh);
+      }
+      const fins = [];
+      if (ex.frame === 'gold') {
+        [-1, 1].forEach(s2 => {
+          const fin = new THREE.Mesh(new THREE.BoxGeometry(0.12, ex.h + 0.5, 0.1), frameMats.gold);
+          fin.position.set(s2 * (ex.w / 2 + 0.28), 0, 0.02);
+          group.add(fin);
+          fins.push(fin);
+        });
+      }
+      // патч24: industrial-стойки пещеры — чёрные столбы от пола, LED-полосы, лампа над рамой, стеклянная Play/Stop-панель
+      const standPillars = [], standLeds = [], standFeet = [], mediaHits = [];
+      let topLamp = null, mediaBar = null, mediaIcons = null;
+      if (!isCity) {
+        const floorY0 = -ex.yc + 0.02;
+        const pilX0 = Math.min(ex.w / 2 + 0.3, 1.82);
+        [-1, 1].forEach(s2 => {
+          const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.24, 1, 0.24), standMat);
+          pillar.castShadow = true; pillar.receiveShadow = true;
+          pillar.position.set(s2 * pilX0, 0, -0.1);
+          group.add(pillar); standPillars.push(pillar);
+          const led = new THREE.Mesh(new THREE.BoxGeometry(0.022, 1, 0.022), ledMat);
+          led.position.set(s2 * pilX0 - s2 * 0.14, 0, 0.03);
+          group.add(led); standLeds.push(led);
+          const foot = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.09, 0.62), standMat);
+          foot.position.set(s2 * pilX0, floorY0 + 0.045, -0.1);
+          foot.receiveShadow = true;
+          group.add(foot); standFeet.push(foot);
+        });
+        topLamp = new THREE.Mesh(new THREE.BoxGeometry(ex.w + 0.2, 0.035, 0.035), topLampMat);
+        topLamp.position.set(0, ex.h / 2 + 0.3, 0.16);
+        group.add(topLamp);
+        mediaBar = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.36, 0.07), glassMat);
+        mediaBar.position.set(0, -(ex.h / 2 + 0.62), 0.24);
+        mediaBar.renderOrder = 4;
+        group.add(mediaBar);
+        mediaIcons = new THREE.Mesh(new THREE.PlaneGeometry(1.85, 0.36), new THREE.MeshBasicMaterial({ map: mediaIconTex, transparent: true, depthWrite: false }));
+        mediaIcons.position.set(0, mediaBar.position.y, 0.285);
+        mediaIcons.renderOrder = 5;
+        group.add(mediaIcons);
+        [['play', -0.46], ['stop', 0.46]].forEach(cfg => {
+          const hit = new THREE.Mesh(new THREE.PlaneGeometry(0.85, 0.42), glassHitMat);
+          hit.position.set(cfg[1], mediaBar.position.y, 0.31);
+          hit.userData.exhibit = ex; hit.userData.media = cfg[0];
+          hit.renderOrder = 6;
+          group.add(hit); mediaHits.push(hit); mediaHitMeshes.push(hit);
+        });
+        { // патч28: свет у каждого постера пещеры
+          const secL = sectionAt(ex.z);
+          const plCave = new THREE.PointLight(0xffd9b0, 15, 13, 1.9);
+          plCave.position.set(secL.cx + ex.side * (secL.hw - 3.1), ex.yc + 0.2, ex.z);
+          plCave.userData.base = 15;
+          zoneLights.push(plCave); scene.add(plCave);
+        }
+      }
+      scene.add(group);
+      group.updateMatrixWorld(true);
+      ex.group = group;
+      ex.mesh = display;
+      ex.basePos = group.position.clone();
+      ex.inward = group.getWorldDirection(new THREE.Vector3());
+      ex.topLocal = new THREE.Vector3(0, ex.h / 2 + 0.32, 0);
+      ex.parts = { display: display, strip: strip, mounts: mounts, rods: rods, overlay: overlayMesh, fins: fins, standPillars: standPillars, mediaBar: mediaBar };
+      displayMeshes.push(display);
+      // Честные пропорции: изображение вписывается в проём рамы без растяжения и обрезки.
+      const fitToImage = (imgW, imgH) => {
+        const innerW = ex.w - 0.3, innerH = ex.h - 0.3;
+        const ar = imgW / Math.max(1, imgH);
+        let dw = innerW, dh = innerW / ar;
+        if (dh > innerH) { dh = innerH; dw = innerH * ar; }
+        display.scale.set(dw / ex.w, dh / ex.h, 1);
+        if (overlayMesh) overlayMesh.scale.set(dw / ex.w, dh / ex.h, 1);
+        let frameH = ex.h;
+        if (!isCity) {
+          // рама перестраивается точно под пропорции картины: равномерное паспарту 0,10 м и борт 0,15 м со всех сторон
+          const newW = dw + 0.44, newH = dh + 0.44;
+          if (frame.geometry && frame.geometry.dispose) frame.geometry.dispose();
+          frame.geometry = makeFrameGeometry(newW, newH, prof.r, prof.d);
+          if (board) board.scale.set((dw + 0.32) / Math.max(0.01, ex.w - 0.08), (dh + 0.32) / Math.max(0.01, ex.h - 0.08), 1);
+          fins.forEach(f => { f.position.x = Math.sign(f.position.x || 1) * (newW / 2 + 0.1); f.scale.y = (newH + 0.5) / (ex.h + 0.5); });
+          const standTop = dh / 2 + 0.62, standBot = -ex.yc + 0.02, standLen = Math.max(0.5, standTop - standBot);
+          const pilX = Math.min(newW / 2 + 0.28, 1.82);
+          standPillars.forEach(p2 => { const sx = Math.sign(p2.position.x || 1); p2.position.x = sx * pilX; p2.position.y = (standTop + standBot) / 2; p2.scale.set(1, standLen, 1); });
+          standLeds.forEach(l2 => { const sx = Math.sign(l2.position.x || 1); l2.position.x = sx * (pilX - 0.14); l2.position.y = (standTop + standBot) / 2; l2.scale.set(1, standLen * 0.40, 1); });
+          standFeet.forEach(f2 => { f2.position.x = Math.sign(f2.position.x || 1) * pilX; });
+          if (topLamp) { topLamp.position.y = dh / 2 + 0.26; topLamp.scale.set(newW / Math.max(0.1, ex.w + 0.2), 1, 1); }
+          if (mediaBar) {
+            const barY = -(dh / 2 + 0.72);
+            mediaBar.position.y = barY;
+            if (mediaIcons) mediaIcons.position.y = barY;
+            mediaHits.forEach(h2 => { h2.position.y = barY; });
+          }
+          frameH = newH;
+        }
+        strip.scale.x = dw / ex.w;
+        strip.position.y = -(frameH / 2 + 0.028);
+        mounts.forEach(m => {
+          m.position.x = Math.sign(m.position.x || 1) * Math.max(0.2, Math.min(ex.w / 2 - 0.35, dw * 0.32));
+          m.position.y = Math.sign(m.position.y || 1) * Math.max(0.2, Math.min(ex.h / 2 - 0.3, dh * 0.32));
+        });
+        rods.forEach(r => { r.position.x = Math.sign(r.position.x || 1) * dw * 0.3; });
+        ex.fitW = dw; ex.fitH = dh;
+        ex.topLocal.set(0, dh / 2 + 0.32, 0);
+      };
+      fitToImage(256, 256);
+      // Прогрессивная загрузка: текстура 1200px грузится только при приближении камеры.
+      ex.requestTexture = () => {
+        if (ex.texRequested) return;
+        ex.texRequested = true;
+        const tex = loader.load(ex.imgUrl, t => {
+          t.colorSpace = THREE.SRGBColorSpace;
+          t.anisotropy = Math.min(16, maxAniso || 8);
+          const iw = t.image ? (t.image.naturalWidth || t.image.width || 0) : 0;
+          const ih = t.image ? (t.image.naturalHeight || t.image.height || 0) : 0;
+          if (iw && ih) fitToImage(iw, ih);
+          mat.uniforms.uMap.value = t;
+          ex.loaded = true;
+        }, undefined, () => { ex.loaded = false; });
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.anisotropy = Math.min(16, maxAniso || 8);
+      };
+    });
+  }
+
+  /* --- AMWAPOSOL: собственная архитектура светлого мира (не перекрашенная тень) --- */
+
+  /* --- среда для отражений: маленькая HDR-сцена (красная панель / свет / золото) --- */
+  /* ============ ПРОЦЕДУРНОЕ ИСКАЖЕНИЕ ПРОСТРАНСТВА (замена изометрических фигур) ============
+     Локальные поля у каждого экспоната: точечная материя на GPU (curl-поток, domain warp),
+     распад диттером при приближении камеры/курсоре/прокрутке и обратная сборка.
+     Картины не затрагиваются: деформация живёт только в точечном объёме вокруг них. */
+  const DIST_VERT = `
+    uniform float uTime, uDissolve, uFlowAmp, uSpread, uAudio, uSize, uPixelRatio;
+    uniform vec4 uCenters[24];
+    attribute vec4 aSeed;
+    varying float vDissolve;
+    varying float vDepth;
+    varying float vFade;
+    vec3 curlish(vec3 p, float t){
+      vec3 warp = vec3(
+        sin(p.y*0.9 + p.z*0.7 + t*0.31),
+        sin(p.z*0.85 + p.x*0.75 - t*0.27),
+        sin(p.x*0.8 + p.y*0.65 + t*0.23));
+      vec3 q = p + warp*0.6;
+      return vec3(
+        sin(q.y*1.35 + t*0.62) + sin(q.z*1.12 - t*0.47),
+        sin(q.z*1.28 + t*0.55) + sin(q.x*1.18 - t*0.41),
+        sin(q.x*1.08 - t*0.51) + sin(q.y*1.42 + t*0.38)) * 0.5;
+    }
+    void main(){
+      float infl = 0.0;
+      vec3 nearest = vec3(0.0);
+      float nd = 1e9;
+      for (int i = 0; i < 24; i++){
+        vec4 c = uCenters[i];
+        float d = distance(position, c.xyz);
+        if (d < nd){ nd = d; nearest = c.xyz; }
+        float w = c.w * (1.0 - smoothstep(2.0, 7.5, d));
+        infl = max(infl, w);
+      }
+      float th = aSeed.x * 0.85;
+      float local = clamp(uDissolve*0.5 + infl*0.8 + uAudio*0.18, 0.0, 1.0);
+      float d = smoothstep(th - 0.10, th + 0.26, local);
+      vec3 flow = curlish(position, uTime*(0.7 + aSeed.y*0.6));
+      vec3 p = position + flow * (0.05 + d*1.9) * uFlowAmp * uSpread;
+      vec3 away = position - nearest;
+      p += (away / max(length(away), 0.001)) * d * 0.55 * uSpread;
+      p.y += sin(uTime*0.5 + aSeed.z*17.0) * (0.03 + d*0.35);
+      p.y = min(p.y, 1.30);
+      vec4 mv = modelViewMatrix * vec4(p, 1.0);
+      float dist = max(0.1, -mv.z);
+      float sizeMul = (0.55 + aSeed.w*1.1) * (1.0 + d*0.85);
+      gl_PointSize = clamp(uSize * uPixelRatio * sizeMul / dist, 1.0, 8.0*uPixelRatio);
+      vDissolve = d;
+      vDepth = dist;
+      vFade = smoothstep(0.9, 2.4, dist);
+      gl_Position = projectionMatrix * mv;
+    }`;
+  const DIST_FRAG = `
+    uniform vec3 uColor;
+    uniform vec3 uFogColor;
+    uniform float uFogNear, uFogFar, uAlpha, uTime;
+    varying float vDissolve;
+    varying float vDepth;
+    varying float vFade;
+    float ign(vec2 p){ return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+    void main(){
+      vec2 pc = gl_PointCoord - 0.5;
+      float a = smoothstep(0.5, 0.14, length(pc));
+      if (a < 0.01) discard;
+      float n = ign(gl_FragCoord.xy + fract(uTime)*7.0);
+      if (n > 1.0 - vDissolve*0.82) discard;
+      float fogF = smoothstep(uFogNear, uFogFar, vDepth);
+      vec3 col = mix(uColor, uFogColor, fogF*0.85);
+      float alpha = a * uAlpha * vFade * (1.0 - vDissolve*0.35) * (1.0 - fogF*0.55);
+      gl_FragColor = vec4(col, alpha);
+    }`;
+  const gauss = () => (srand() + srand() + srand() - 1.5) / 1.5; // ≈ [-1,1], колоколообразно
+  function buildDistortion(maxAniso) {
+    distCenters = [];
+    distVecs = [];
+    exhibits.slice(0, 24).forEach(ex => {
+      if (!ex.group) return;
+      const gp = ex.group.position, iv = ex.inward || { x: 0, y: 0, z: 1 };
+      const off = (ex.baseScale || 1) * 0.95;
+      const c = { x: gp.x + iv.x * off, y: gp.y + 0.1, z: gp.z + iv.z * off, w: 0 };
+      distCenters.push(c);
+      const v = new THREE.Vector4();
+      v.x = c.x; v.y = c.y; v.z = c.z; v.w = 0;
+      distVecs.push(v);
+    });
+    while (distVecs.length < 24) {
+      distCenters.push({ x: 0, y: -60, z: 0, w: 0 });
+      const v = new THREE.Vector4();
+      v.x = 0; v.y = -60; v.z = 0; v.w = 0;
+      distVecs.push(v);
+    }
+    const isMob = window.innerWidth < 760 || (navigator.userAgent && /Mobi|Android/i.test(navigator.userAgent));
+    distTotal = isMob ? 18000 : 52000;
+    const posArr = new Float32Array(distTotal * 3);
+    const seedArr = new Float32Array(distTotal * 4);
+    for (let i = 0; i < distTotal; i++) {
+      let x, y, z;
+      if (srand() < 0.85 && distCenters.length) {
+        // частицы больше не закрывают картины: собираются ПОД экспонатом
+        // в низкий изометрический холм-конус на полу (объём + рёбра пирамиды)
+        const c = distCenters[Math.floor(srand() * Math.min(24, exhibits.length))];
+        const thC = srand() * Math.PI * 2;
+        const edgeC = srand() < 0.38;
+        const rrC = edgeC ? 0.85 + srand() * 0.35 : Math.pow(srand(), 0.65) * 1.15;
+        x = c.x + Math.cos(thC) * rrC * 0.95;
+        z = c.z + Math.sin(thC) * rrC * 0.72;
+        const peakYC = Math.max(0.10, 0.62 - rrC * 0.38);
+        y = edgeC ? 0.1 + peakYC + gauss() * 0.05 : 0.1 + srand() * peakYC;
+      } else {
+        z = -4 + srand() * 162;
+        const sec = sectionAt(z);
+        const side = srand() < 0.5 ? -1 : 1;
+        x = sec.cx + side * (sec.hw - 1.0 - srand() * 2.2);
+        y = 0.25 + srand() * 1.35;
+      }
+      posArr[i * 3] = x; posArr[i * 3 + 1] = y; posArr[i * 3 + 2] = z;
+      seedArr[i * 4] = srand(); seedArr[i * 4 + 1] = srand(); seedArr[i * 4 + 2] = srand(); seedArr[i * 4 + 3] = srand();
+    }
+    distGeo = new THREE.BufferGeometry();
+    distGeo.setAttribute('position', new THREE.Float32BufferAttribute(posArr, 3));
+    distGeo.setAttribute('aSeed', new THREE.Float32BufferAttribute(seedArr, 4));
+    distColDark = new THREE.Color(0xff5030);
+    distColLight = new THREE.Color(0xc9d6ea);
+    distMat = new THREE.ShaderMaterial({
+      vertexShader: DIST_VERT, fragmentShader: DIST_FRAG,
+      uniforms: {
+        uTime: { value: 0 }, uDissolve: { value: 0.16 }, uFlowAmp: { value: 1.0 }, uSpread: { value: 1.0 },
+        uAudio: { value: 0 }, uSize: { value: 30 }, uPixelRatio: { value: 1 },
+        uColor: { value: new THREE.Color(0xff5030) }, uFogColor: { value: new THREE.Color(0x0b0206) },
+        uFogNear: { value: 16 }, uFogFar: { value: 95 }, uAlpha: { value: 0.8 },
+        uCenters: { value: distVecs },
+      },
+      transparent: true, depthWrite: false, depthTest: true,
+    });
+    distObj = new THREE.Points(distGeo, distMat);
+    distObj.frustumCulled = false;
+    distObj.renderOrder = 4;
+    scene.add(distObj);
+  }
+  function updateDistortion(dt) {
+    if (!distMat || !camera) return;
+    const un = distMat.uniforms;
+    const f = zoneFactor(cam.z);
+    const rv = revealFactor();
+    if (distColDark && distColLight) un.uColor.value.copy(distColDark).lerp(distColLight, f);
+    un.uFlowAmp.value = lerp(1.0, 0.55, f);
+    un.uSpread.value = lerp(1.0, 0.7, f);
+    un.uAlpha.value = lerp(0.30, 0.14, f) * (0.35 + 0.65 * rv);
+    un.uSize.value = lerp(20, 24, f);
+    const spd = mode === 'scroll' ? Math.abs(speedS) : (freeVel ? freeVel.length() : 0);
+    un.uDissolve.value = clamp(0.16 + audioLevelSm * 0.25 + clamp(spd * 0.03, 0, 0.22), 0, 1) * (0.5 + 0.5 * rv);
+    un.uTime.value = elapsed;
+    un.uAudio.value = audioLevelSm;
+    try { un.uPixelRatio.value = renderer.getPixelRatio(); } catch (e) { /* ignore */ }
+    if (scene && scene.fog) {
+      un.uFogColor.value.copy(scene.fog.color);
+      un.uFogNear.value = scene.fog.near;
+      un.uFogFar.value = scene.fog.far;
+    }
+    const cp = camera.position;
+    let ptr = null;
+    if (pointer.inside) {
+      try {
+        _v2.set(pointer.nx, pointer.ny, 0.5).unproject(camera).sub(cp).normalize();
+        if (isFinite(_v2.x) && isFinite(_v2.y) && isFinite(_v2.z)) ptr = _v2;
+      } catch (e) { ptr = null; }
+    }
+    distMaxInfl = 0;
+    const nC = Math.min(24, distCenters.length);
+    for (let i = 0; i < nC; i++) {
+      const c = distCenters[i];
+      const dx = c.x - cp.x, dy = c.y - cp.y, dz = c.z - cp.z;
+      const dCam = Math.hypot(dx, dy, dz);
+      let target = clamp(1 - (dCam - 3.2) / 10.5, 0, 1);
+      target = target * target * 0.95;
+      if (ptr) {
+        const t = dx * ptr.x + dy * ptr.y + dz * ptr.z;
+        if (t > 0) {
+          const px = cp.x + ptr.x * t - c.x, py = cp.y + ptr.y * t - c.y, pz = cp.z + ptr.z * t - c.z;
+          const rd2 = px * px + py * py + pz * pz;
+          target = Math.max(target, Math.exp(-rd2 / 6));
+        }
+      }
+      if (focused && exhibits[i] === focused) target = Math.min(1, target + 0.35);
+      c.w += (target - c.w) * Math.min(1, dt * 2.2);
+      const v = distVecs[i];
+      v.x = c.x; v.y = c.y; v.z = c.z; v.w = c.w;
+      if (c.w > distMaxInfl) distMaxInfl = c.w;
+    }
+    if (distGeo) {
+      const frac = effectiveQuality === 'mobile' ? 0.38 : (effectiveQuality === 'ultra' ? 1.0 : 0.72);
+      distGeo.setDrawRange(0, Math.floor(distTotal * frac));
+    }
+  }
+
+  /* ============ МРАЧНЫЙ ПЕТЕРБУРГ: вторая половина путешествия ============
+     Пещера (z < ~62) не тронута. От z≈62 сечение зала морф�ится в городской каньон,
+     от z≈80 по сторонам встают доходные дома; экспонаты мира amwaposol живут на билбордах. */
+  function buildSkyDome() {
+    skyMat = new THREE.ShaderMaterial({
+      uniforms: { uTime: { value: 0 }, uCity: { value: 0 }, uHorizon: { value: new THREE.Color(0x55606e) } },
+      vertexShader: 'varying vec3 vDir;\nvoid main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      fragmentShader: `
+        uniform float uTime, uCity;
+        uniform vec3 uHorizon;
+        varying vec3 vDir;
+        float hash(vec2 p){ return fract(sin(dot(p, vec2(131.7, 289.3)))*43758.5453); }
+        float noise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
+          return mix(mix(hash(i), hash(i+vec2(1.0,0.0)), f.x), mix(hash(i+vec2(0.0,1.0)), hash(i+vec2(1.0,1.0)), f.x), f.y); }
+        void main(){
+          float h = clamp(vDir.y, -0.08, 1.0);
+          vec3 zen = mix(vec3(0.008, 0.004, 0.008), vec3(0.0015, 0.0025, 0.007), uCity);
+          vec3 hor = mix(vec3(0.035, 0.012, 0.02), uHorizon * 0.05, uCity);
+          vec3 col = mix(hor, zen, pow(max(h, 0.0), 0.62));
+          vec2 cp = vDir.xz / (abs(vDir.y) + 0.28);
+          float cl = noise(cp*1.4 + uTime*0.004)*0.6 + noise(cp*3.4 - uTime*0.006)*0.4;
+          cl = cl*0.72 + noise(cp*7.5 + uTime*0.010)*0.28;
+          col *= mix(1.0, 0.30 + 0.30*cl, uCity * smoothstep(0.02, 0.35, h));
+          // атмосферное рассеяние: солнце сквозь облачность (HDR) + ореол горизонта
+          vec3 sunDir = normalize(vec3(-0.45, 0.38, 0.35));
+          float sunAmt = max(dot(vDir, sunDir), 0.0);
+          float cloudDim = 0.55 + 0.45*cl;
+          col += vec3(1.15, 0.92, 0.62) * pow(sunAmt, 6.0) * 0.05 * cloudDim * uCity;
+          col += vec3(0.9, 0.72, 0.45) * pow(sunAmt, 90.0) * 0.5 * uCity * smoothstep(0.35, 0.9, cl);
+          col += vec3(0.10, 0.11, 0.13) * uCity * pow(max(0.0, 1.0-h), 4.0);
+          col += vec3(0.05, 0.042, 0.03) * uCity * pow(max(0.0, 1.0-h), 3.0);
+          // ночной космос города: звёзды, Млечный Путь, планеты и луна с прорисовкой на высоте
+          if (uCity > 0.01 && vDir.y > 0.015) {
+            float nightF = uCity * smoothstep(0.015, 0.22, vDir.y);
+            vec2 sp = vec2(atan(vDir.z, vDir.x) * 34.0, vDir.y * 52.0);
+            vec2 cell = floor(sp);
+            float sh = hash(cell);
+            float star = smoothstep(0.978, 1.0, sh) * (0.7 + 0.3 * sin(uTime * (1.0 + sh * 3.0) + sh * 40.0));
+            vec2 f2 = fract(sp) - 0.5;
+            star *= smoothstep(0.42, 0.03, length(f2));
+            vec3 starTint = mix(vec3(0.62, 0.76, 1.28), vec3(1.05, 0.94, 0.80), step(0.93, fract(sh * 7.31)));
+            col += starTint * star * nightF * 2.1;
+            vec3 bandN = normalize(vec3(0.62, 0.25, -0.74));
+            float band = exp(-pow(dot(vDir, bandN) * 3.2, 2.0));
+            float mw = noise(cp * 2.6 + 7.0) * 0.6 + noise(cp * 6.0 - 3.0) * 0.4;
+            col += vec3(0.38, 0.48, 0.66) * band * mw * nightF * 0.28;
+            vec2 spm = sp * 3.1 + 7.7;
+            float shm = hash(floor(spm));
+            float starM = smoothstep(0.985, 1.0, shm) * smoothstep(0.45, 0.05, length(fract(spm) - 0.5));
+            col += vec3(0.70, 0.82, 1.20) * starM * nightF * 0.85;
+            vec3 pDir = normalize(vec3(0.20, 0.86, 0.45)); // над улицей по ходу к сцене: видна в раскрытом своде
+            float pr = 0.040;
+            if (distance(vDir, pDir) < pr * 1.6) {
+              vec3 tu = normalize(cross(vec3(0.0, 1.0, 0.0), pDir));
+              vec3 tv = cross(pDir, tu);
+              vec2 lp = vec2(dot(vDir - pDir, tu), dot(vDir - pDir, tv)) / pr;
+              float disc = smoothstep(1.0, 0.92, length(lp));
+              float shade = clamp(0.62 + lp.x * 0.55, 0.08, 1.25);
+              float bands = 0.9 + 0.18 * sin(lp.y * 9.0 + sin(lp.x * 3.0) * 1.5);
+              vec3 pcol = vec3(0.72, 0.58, 0.42) * bands * shade;
+              float spotP = smoothstep(0.35, 0.1, length(lp - vec2(0.25, -0.2)));
+              pcol = mix(pcol, vec3(0.75, 0.35, 0.22), spotP * 0.7);
+              col = mix(col, pcol * 0.8, disc * nightF);
+            }
+            vec3 p2Dir = normalize(vec3(-0.34, 0.84, 0.38));
+            float pr2 = 0.028;
+            if (distance(vDir, p2Dir) < pr2 * 1.6) {
+              vec3 tu2 = normalize(cross(vec3(0.0, 1.0, 0.0), p2Dir));
+              vec3 tv2 = cross(p2Dir, tu2);
+              vec2 lp2 = vec2(dot(vDir - p2Dir, tu2), dot(vDir - p2Dir, tv2)) / pr2;
+              float disc2 = smoothstep(1.0, 0.9, length(lp2));
+              float shade2 = clamp(0.55 - lp2.x * 0.6, 0.06, 1.1);
+              float terr = noise(lp2 * 3.0 + 11.0) * 0.35;
+              vec3 pcol2 = vec3(0.72, 0.38, 0.26) * (shade2 + terr);
+              col = mix(col, pcol2 * 0.75, disc2 * nightF);
+            }
+            vec3 mDir = normalize(vec3(0.02, 0.72, 0.69));
+            float mr = 0.028;
+            if (distance(vDir, mDir) < mr * 1.8) {
+              vec3 tu3 = normalize(cross(vec3(0.0, 1.0, 0.0), mDir));
+              vec3 tv3 = cross(mDir, tu3);
+              vec2 lp3 = vec2(dot(vDir - mDir, tu3), dot(vDir - mDir, tv3)) / mr;
+              float disc3 = smoothstep(1.0, 0.94, length(lp3));
+              float shade3 = clamp(0.95 + lp3.x * 0.85, 0.15, 1.2);
+              float crat = smoothstep(0.60, 0.78, noise(lp3 * 5.0 + 5.0)) * 0.38 + noise(lp3 * 9.0) * 0.07;
+              vec3 mcol = vec3(0.80, 0.83, 0.87) * max(shade3 - crat, 0.05) * 0.55;
+              col = mix(col, mcol * 0.9, disc3 * nightF);
+              col += vec3(0.5, 0.58, 0.7) * pow(max(dot(vDir, mDir), 0.0), 160.0) * 0.16 * nightF + vec3(0.30, 0.36, 0.48) * pow(max(dot(vDir, mDir), 0.0), 8.0) * 0.035 * nightF;
+            }
+          }
+          gl_FragColor = vec4(col, 1.0);
+        }`,
+      side: THREE.BackSide, depthWrite: false,
+    });
+    skyDome = new THREE.Mesh(new THREE.SphereGeometry(240, 28, 14), skyMat);
+    skyDome.renderOrder = -10;
+    skyDome.frustumCulled = false;
+    scene.add(skyDome);
+    fogCityCol = new THREE.Color(0x222a35);
+  }
+  function cityFacadeCanvas(base, tones, brick) {
+    const cv = makeCanvas(512, 512);
+    const g = cv.getContext('2d');
+    g.fillStyle = base; g.fillRect(0, 0, 512, 512);
+    for (let i = 0; i < 260; i++) {
+      g.fillStyle = tones[Math.floor(srand() * tones.length)];
+      g.globalAlpha = 0.04 + srand() * 0.10;
+      const w = 10 + srand() * 120;
+      const h = brick ? 6 + srand() * 14 : 30 + srand() * 220;
+      g.fillRect(srand() * 512, srand() * 512, w, h);
+    }
+    g.globalAlpha = 1;
+    if (brick) {
+      g.strokeStyle = 'rgba(18,14,12,0.55)'; g.lineWidth = 2;
+      const bh = 22, bw = 64;
+      for (let y = 0; y <= 512; y += bh) {
+        g.beginPath(); g.moveTo(0, y); g.lineTo(512, y); g.stroke();
+        const off = (Math.round(y / bh) % 2) * bw / 2;
+        for (let x = off; x < 512; x += bw) { g.beginPath(); g.moveTo(x, y); g.lineTo(x, y + bh); g.stroke(); }
+      }
+    }
+    g.strokeStyle = 'rgba(10,8,7,0.5)';
+    for (let i = 0; i < 14; i++) {
+      g.lineWidth = 0.8 + srand() * 1.4;
+      g.beginPath();
+      let x = srand() * 512, y = srand() * 512;
+      g.moveTo(x, y);
+      for (let k = 0; k < 6; k++) { x += (srand() - 0.5) * 60; y += srand() * 50; g.lineTo(x, y); }
+      g.stroke();
+    }
+    for (let i = 0; i < 40; i++) {
+      g.fillStyle = 'rgba(12,11,10,' + (0.05 + srand() * 0.12).toFixed(3) + ')';
+      g.fillRect(srand() * 512, 0, 2 + srand() * 5, 80 + srand() * 380);
+    }
+    const grad = g.createLinearGradient(0, 380, 0, 512);
+    grad.addColorStop(0, 'rgba(8,7,6,0)'); grad.addColorStop(1, 'rgba(8,7,6,0.55)');
+    g.fillStyle = grad; g.fillRect(0, 380, 512, 132);
+    return cv;
+  }
+  /* ============ ФИНАЛ: площадь, толпа, сцена, Исаакиевский собор ============
+     Персонаж на сцене — намеренно нейтральный плейсхолдер (силуэт, спина/свет софитов):
+     достоверное сходство возможно только по фото пользователя (фронт/профиль/в рост). */
+  const _cityTexCache = {};
+  const cityTex = (name, srgb, aniso) => {
+    const key = name + '|' + (srgb ? 1 : 0);
+    if (!_cityTexCache[key]) {
+      const t = new THREE.TextureLoader().load('media/city/' + name);
+      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+      t.anisotropy = Math.min(16, aniso || 8);
+      _cityTexCache[key] = t;
+    }
+    return _cityTexCache[key];
+  };
+  let _microNoiseTex = null;
+  function cityNoiseTexture() {
+    if (_microNoiseTex) return _microNoiseTex;
+    try {
+      const small = makeCanvas(48, 48);
+      const sg = small.getContext('2d');
+      const img = sg.createImageData(48, 48);
+      const dd = img.data;
+      for (let i = 0; i < dd.length; i += 4) {
+        const v = 96 + Math.floor(Math.random() * 104);
+        dd[i] = v; dd[i + 1] = v; dd[i + 2] = v; dd[i + 3] = 255;
+      }
+      if (sg.putImageData) sg.putImageData(img, 0, 0);
+      const big = makeCanvas(256, 256);
+      const bg = big.getContext('2d');
+      bg.imageSmoothingEnabled = true;
+      bg.drawImage(small, 0, 0, 256, 256);
+      bg.globalAlpha = 0.28;
+      bg.drawImage(small, 128, 128, 256, 256);
+      bg.globalAlpha = 1;
+      _microNoiseTex = canvasTex(big, false, 8);
+      _microNoiseTex.wrapS = _microNoiseTex.wrapT = THREE.RepeatWrapping;
+    } catch (e) { _microNoiseTex = null; }
+    return _microNoiseTex;
+  }
+  let _faceTexCache = null;
+  function cityFaceTextureSet() {
+    if (_faceTexCache) return _faceTexCache;
+    _faceTexCache = [null, null, null, null];
+    try {
+      for (let v = 0; v < 4; v++) {
+        const cv = makeCanvas(256, 256);
+        const g = cv.getContext('2d');
+        g.fillStyle = '#d9c6b2'; g.fillRect(0, 0, 256, 256);
+        for (let i = 0; i < 2600; i++) {
+          g.fillStyle = Math.random() < 0.5 ? 'rgba(120,84,60,' + (0.03 + Math.random() * 0.07).toFixed(3) + ')' : 'rgba(255,240,220,' + (0.03 + Math.random() * 0.07).toFixed(3) + ')';
+          g.fillRect(Math.random() * 256, Math.random() * 256, 1.4, 1.4);
+        }
+        const freck = 260 + v * 160;
+        for (let i = 0; i < freck; i++) {
+          g.fillStyle = 'rgba(110,70,40,' + (0.05 + Math.random() * 0.10).toFixed(3) + ')';
+          g.fillRect(34 + Math.random() * 60, 104 + Math.random() * 44, 1.3, 1.3);
+        }
+        const eyeDx = 11 + v * 1.5;
+        const eyeY = 116 + (v % 2) * 3;
+        const browY = eyeY - 11 - (v === 2 ? 2 : 0);
+        const mouthY = 148 + (v === 1 ? 2 : 0);
+        const mouthW = 15 + (v === 3 ? 4 : 0);
+        g.strokeStyle = 'rgba(52,34,24,' + (0.5 + v * 0.06) + ')'; g.lineWidth = 2.4; g.lineCap = 'round';
+        [-1, 1].forEach(sg => {
+          g.beginPath(); g.moveTo(64 + sg * eyeDx - sg * 7, browY + (v === 1 ? 2 : 0));
+          g.quadraticCurveTo(64 + sg * eyeDx, browY - 3, 64 + sg * eyeDx + sg * 7, browY + (v === 0 ? 2 : 1)); g.stroke();
+        });
+        [-1, 1].forEach(sg => {
+          const exx = 64 + sg * eyeDx;
+          g.fillStyle = 'rgba(238,230,216,0.95)';
+          g.beginPath(); g.ellipse(exx, eyeY, 4.6, 2.9, 0, 0, 6.283); g.fill();
+          g.fillStyle = 'rgba(38,26,18,0.95)';
+          g.beginPath(); g.arc(exx, eyeY, 2.3, 0, 6.283); g.fill();
+          g.fillStyle = 'rgba(255,255,255,0.9)';
+          g.beginPath(); g.arc(exx + 0.8, eyeY - 0.8, 0.8, 0, 6.283); g.fill();
+          g.strokeStyle = 'rgba(40,26,18,0.75)'; g.lineWidth = 1.3;
+          g.beginPath(); g.arc(exx, eyeY + 0.4, 4.8, Math.PI * 1.08, Math.PI * 1.92); g.stroke();
+        });
+        g.strokeStyle = 'rgba(130,92,64,0.45)'; g.lineWidth = 1.6;
+        g.beginPath(); g.moveTo(64, eyeY + 6); g.lineTo(62.5, eyeY + 17); g.stroke();
+        g.fillStyle = 'rgba(84,54,36,0.55)';
+        g.beginPath(); g.ellipse(60.5, eyeY + 19, 1.7, 1.1, 0, 0, 6.283); g.fill();
+        g.beginPath(); g.ellipse(67.5, eyeY + 19, 1.7, 1.1, 0, 0, 6.283); g.fill();
+        g.strokeStyle = v === 3 ? 'rgba(150,84,72,0.75)' : 'rgba(126,72,60,0.70)'; g.lineWidth = 2.2;
+        g.beginPath(); g.moveTo(64 - mouthW / 2, mouthY);
+        if (v === 1) g.quadraticCurveTo(64, mouthY + 3.5, 64 + mouthW / 2, mouthY);
+        else if (v === 2) { g.lineTo(64, mouthY + 1.5); g.lineTo(64 + mouthW / 2, mouthY); }
+        else g.quadraticCurveTo(64, mouthY + 2, 64 + mouthW / 2, mouthY);
+        g.stroke();
+        if (v === 1 || v === 3) {
+          for (let i = 0; i < 500; i++) {
+            const aa = Math.random() * Math.PI, rr2 = 18 + Math.random() * 22;
+            const bx = 64 + Math.cos(aa) * rr2 * 0.8, by = 156 + Math.sin(aa) * rr2 * 0.55;
+            if (by > 150 && by < 196 && bx > 40 && bx < 88) {
+              g.fillStyle = 'rgba(50,36,28,' + (0.05 + Math.random() * 0.09).toFixed(3) + ')';
+              g.fillRect(bx, by, 1.3, 1.3);
+            }
+          }
+        }
+        const eg = g.createLinearGradient(0, 0, 256, 0);
+        eg.addColorStop(0, 'rgba(60,40,26,0.20)'); eg.addColorStop(0.35, 'rgba(60,40,26,0)');
+        eg.addColorStop(0.65, 'rgba(60,40,26,0)'); eg.addColorStop(1, 'rgba(60,40,26,0.20)');
+        g.fillStyle = eg; g.fillRect(0, 0, 256, 256);
+        _faceTexCache[v] = canvasTex(cv, true, 4);
+      }
+    } catch (e) { /* fallback: плоская кожа */ }
+    return _faceTexCache;
+  }
+  let _fabricTex = null;
+  function cityFabricTexture() {
+    if (_fabricTex) return _fabricTex;
+    try {
+      const cv = makeCanvas(256, 256);
+      const g = cv.getContext('2d');
+      g.fillStyle = '#c9c9c9'; g.fillRect(0, 0, 256, 256);
+      for (let y = 0; y < 256; y += 3) { g.fillStyle = (y / 3) % 2 ? 'rgba(255,255,255,0.20)' : 'rgba(70,70,70,0.16)'; g.fillRect(0, y, 256, 1); }
+      for (let x = 0; x < 256; x += 3) { g.fillStyle = (x / 3) % 2 ? 'rgba(255,255,255,0.14)' : 'rgba(70,70,70,0.12)'; g.fillRect(x, 0, 1, 256); }
+      for (let i = 0; i < 4000; i++) { g.fillStyle = 'rgba(90,90,90,' + (Math.random() * 0.12).toFixed(3) + ')'; g.fillRect(Math.random() * 256, Math.random() * 256, 1.4, 1.4); }
+      _fabricTex = canvasTex(cv, false, 4);
+      _fabricTex.wrapS = _fabricTex.wrapT = THREE.RepeatWrapping;
+    } catch (e) { _fabricTex = null; }
+    return _fabricTex;
+  }
+  function scaleBoxUV(geo, depth, hgt, len, tile) {
+    const uv = geo.attributes.uv;
+    if (!uv || !uv.setXY) return;
+    const blocks = [
+      [len / tile, hgt / tile], [len / tile, hgt / tile], [len / tile, depth / tile],
+      [len / tile, depth / tile], [len / tile, hgt / tile], [depth / tile, hgt / tile],
+    ];
+    for (let b = 0; b < 6; b++) {
+      for (let i = 0; i < 4; i++) {
+        const k = b * 4 + i;
+        uv.setXY(k, uv.getX(k) * blocks[b][0], uv.getY(k) * blocks[b][1]);
+      }
+    }
+    uv.needsUpdate = true;
+  }
+  function mergeParts(parts) {
+    const pos = [], nor = [], uvs = [], idx = [], kinds = []; // патч46: aKind частей
+    let off = 0;
+    const v = new THREE.Vector3(), n = new THREE.Vector3();
+    const e = new THREE.Euler();
+    const q = new THREE.Quaternion();
+    parts.forEach(p => {
+      const g = p.geo;
+      e.set(p.rx || 0, p.ry || 0, p.rz || 0);
+      q.setFromEuler(e);
+      const pa = g.attributes.position, na = g.attributes.normal, ua = g.attributes.uv;
+      const sx = p.sx || 1, sy = p.sy || 1, sz = p.sz || 1;
+      for (let i = 0; i < pa.count; i++) {
+        v.fromBufferAttribute(pa, i);
+        v.x *= sx; v.y *= sy; v.z *= sz;
+        v.applyQuaternion(q);
+        pos.push(v.x + (p.x || 0), v.y + (p.y || 0), v.z + (p.z || 0));
+        kinds.push(p.kind || 0); // патч46
+        n.fromBufferAttribute(na, i).applyQuaternion(q).normalize();
+        nor.push(n.x, n.y, n.z);
+        uvs.push(ua ? ua.getX(i) : 0, ua ? ua.getY(i) : 0);
+      }
+      if (g.index) { const ia = g.index.array; for (let i = 0; i < ia.length; i++) idx.push(ia[i] + off); }
+      else for (let i = 0; i < pa.count; i++) idx.push(i + off);
+      off += pa.count;
+    });
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setAttribute('aKind', new THREE.Float32BufferAttribute(kinds, 1)); // патч46: кости/череп
+    geo.setIndex(idx);
+    return geo;
+  }
+  function mergePartsC(parts) {
+    const geo = mergeParts(parts);
+    const cols = [];
+    parts.forEach(p => {
+      const c = p.col || [1, 1, 1];
+      const n = p.geo.attributes.position.count;
+      for (let i = 0; i < n; i++) cols.push(c[0], c[1], c[2]);
+    });
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
+    return geo;
+  }
+  function buildCityEnvironmentTex() {
+    try {
+      const sc = new THREE.Scene();
+      const geo = new THREE.SphereGeometry(10, 16, 12);
+      const cols = [];
+      const pa = geo.attributes.position;
+      const cTop = new THREE.Color(0x39434f), cHor = new THREE.Color(0x8b95a1), cGnd = new THREE.Color(0x2c2c2c);
+      const tmp = new THREE.Color();
+      if (pa && pa.getY) {
+        for (let i = 0; i < pa.count; i++) {
+          const y = pa.getY(i) / 10;
+          if (y > 0) tmp.copy(cHor).lerp(cTop, Math.pow(y, 0.7));
+          else tmp.copy(cHor).lerp(cGnd, Math.min(1, -y * 2));
+          cols.push(tmp.r, tmp.g, tmp.b);
+        }
+        geo.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
+      }
+      const sky = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ side: THREE.BackSide, vertexColors: true }));
+      sc.add(sky);
+      const gnd = new THREE.Mesh(new THREE.CircleGeometry(9, 16), new THREE.MeshBasicMaterial({ color: 0x35383c }));
+      gnd.rotation.x = -Math.PI / 2; gnd.position.y = -2;
+      sc.add(gnd);
+      const glow = new THREE.Mesh(new THREE.PlaneGeometry(3, 2), new THREE.MeshBasicMaterial({ color: 0xffb36b }));
+      glow.position.set(6, 1, -6);
+      if (glow.lookAt) glow.lookAt(0, 0, 0);
+      sc.add(glow);
+      const pm = new THREE.PMREMGenerator(renderer);
+      const tex = pm.fromScene(sc, 0.04).texture;
+      pm.dispose();
+      return tex;
+    } catch (e) { return null; }
+  }
+  let crowdPersons = [], crowdMeshes = [], performerHead = null, crowdAO = null, crowdPoster = null;
+  let soulMat = null, soulPoints = null; // патч31: эфирная толпа частиц
+  let flameMat = null, flamePoints = null; // патч43/48: билборд-пламя удалено патчем48 (debug flames=0)
+  let shellMat = null, ghostMesh = null, glowMesh = null;
+  let crowdMistTexs = []; // патч35: текстуры красного тумана у ног толпы // патч32: призрачная Fresnel-оболочка + свет под ногами
+  function buildFinale(maxAniso) {
+    const axisX = sectionAt(160).cx;
+    cityEnvTex = buildCityEnvironmentTex();
+    /* --- земля площади (гранитные плиты под асфальтовой текстурой) --- */
+    {
+      const stoneMaps = {
+        map: cityTex('stone_color.jpg', true, maxAniso),
+        normalMap: cityTex('stone_normal.jpg', false, maxAniso),
+        roughnessMap: cityTex('stone_roughness.jpg', false, maxAniso),
+      };
+      const g = new THREE.PlaneGeometry(96, 84);
+      const uv = g.attributes.uv;
+      if (uv && uv.setXY) for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 30, uv.getY(i) * 26);
+      const ground = new THREE.Mesh(g, new THREE.MeshStandardMaterial({
+        map: stoneMaps.map, normalMap: stoneMaps.normalMap, roughnessMap: stoneMaps.roughnessMap,
+        color: 0x4c4a45, roughness: 0.75, metalness: 0.0, envMapIntensity: 0.85,
+        aoMap: cityNoiseTexture(), aoMapIntensity: 0.35, bumpMap: cityNoiseTexture(), bumpScale: 0.15,
+      }));
+      ground.rotation.x = -Math.PI / 2;
+      ground.position.set(axisX, -0.02, 186);
+      ground.receiveShadow = true;
+      cityGroup.add(ground);
+    }
+    const plasterMaps = {
+      map: cityTex('plaster_color.jpg', true, maxAniso),
+      normalMap: cityTex('plaster_normal.jpg', false, maxAniso),
+      roughnessMap: cityTex('plaster_roughness.jpg', false, maxAniso),
+    };
+    const stoneMaps2 = {
+      map: cityTex('stone_color.jpg', true, maxAniso),
+      normalMap: cityTex('stone_normal.jpg', false, maxAniso),
+      roughnessMap: cityTex('stone_roughness.jpg', false, maxAniso),
+    };
+    const wallMat = new THREE.MeshStandardMaterial({
+      map: plasterMaps.map, normalMap: plasterMaps.normalMap, roughnessMap: plasterMaps.roughnessMap,
+      color: 0xb6a892, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.45,
+      aoMap: cityNoiseTexture(), aoMapIntensity: 0.4, bumpMap: cityNoiseTexture(), bumpScale: 0.2, fog: false,
+    });
+    const marbleMat = new THREE.MeshStandardMaterial({
+      map: plasterMaps.map, normalMap: plasterMaps.normalMap, roughnessMap: plasterMaps.roughnessMap,
+      color: 0xe0d9c8, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.55,
+      aoMap: cityNoiseTexture(), aoMapIntensity: 0.35, bumpMap: cityNoiseTexture(), bumpScale: 0.12, fog: false,
+    });
+    const graniteMat = new THREE.MeshStandardMaterial({
+      map: stoneMaps2.map, normalMap: stoneMaps2.normalMap, roughnessMap: stoneMaps2.roughnessMap,
+      color: 0x8a857c, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.4,
+      aoMap: cityNoiseTexture(), aoMapIntensity: 0.45, bumpMap: cityNoiseTexture(), bumpScale: 0.25, fog: false,
+    });
+    const goldMat = new THREE.MeshStandardMaterial({ color: 0xd4a238, metalness: 0.92, roughness: 0.24, envMapIntensity: 1.8, fog: false }); // патч91: золото куполов по ТЗ
+    const bronzeMat = new THREE.MeshStandardMaterial({ color: 0x9a7a34, metalness: 0.95, roughness: 0.48, envMapIntensity: 1.2, fog: false });
+    const roofMat = new THREE.MeshStandardMaterial({ color: 0x39423e, roughness: 0.82, metalness: 0.08, envMapIntensity: 0.4, fog: false });
+    const glassMat = new THREE.MeshStandardMaterial({ color: 0x11161d, roughness: 0.12, metalness: 0.1, envMapIntensity: 1.4 });
+    const glassList = [], litList = [];
+    function fbox(parent, w, h, d, x, y, z, mat) {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      m.position.set(x, y, z);
+      m.receiveShadow = true; m.castShadow = true;
+      parent.add(m);
+      return m;
+    }
+    /* --- фланговые здания у выхода на площадь --- */
+    [-1, 1].forEach(side => {
+      const g = new THREE.BoxGeometry(7, 17, 14);
+      scaleBoxUV(g, 7, 17, 14, 2.6);
+      const b = new THREE.Mesh(g, new THREE.MeshStandardMaterial({
+        map: plasterMaps.map, normalMap: plasterMaps.normalMap, roughnessMap: plasterMaps.roughnessMap,
+        color: 0x8a8172, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.4,
+        aoMap: cityNoiseTexture(), aoMapIntensity: 0.4, bumpMap: cityNoiseTexture(), bumpScale: 0.2,
+      }));
+      b.position.set(axisX + side * 15.8, 8.5, 165);
+      b.castShadow = true; b.receiveShadow = true;
+      cityGroup.add(b);
+      for (let fy = 2.6; fy < 15.5; fy += 3.05) {
+        for (let wz = 159.5; wz < 171; wz += 2.1) {
+          if (srand() < 0.25) continue;
+          (srand() < 0.2 ? litList : glassList).push({ x: axisX + side * 12.24, y: fy, z: wz, ry: side < 0 ? Math.PI / 2 : -Math.PI / 2, sx: 1, sy: 1 });
+        }
+      }
+    });
+    {
+      const flankWinDefs = glassList.map(w => ({ w: w, lit: 0 })).concat(litList.map(w => ({ w: w, lit: 1 })));
+      const fwMesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color: 0xffffff }), Math.max(1, flankWinDefs.length));
+      const dFl = new THREE.Object3D();
+      const cFl = new THREE.Color();
+      flankWinDefs.forEach((e, i) => {
+        dFl.position.set(e.w.x, e.w.y, e.w.z);
+        dFl.rotation.set(0, e.w.ry, 0);
+        dFl.scale.set(1.05, 1.55, 1);
+        dFl.updateMatrix(); fwMesh.setMatrixAt(i, dFl.matrix);
+        cFl.setHex(e.lit ? 0xffb45e : 0x232b36); fwMesh.setColorAt(i, cFl);
+      });
+      fwMesh.instanceMatrix.needsUpdate = true;
+      if (fwMesh.instanceColor) fwMesh.instanceColor.needsUpdate = true;
+      cityGroup.add(fwMesh);
+    }
+    /* --- Исаакиевский собор (главная визуальная ось финала) --- */
+    (function cathedral() {
+      cathedralGroup = new THREE.Group();
+      cathedralGroup.position.set(axisX, 0, 202);
+      cathedralGroup.scale.set(1.08, 1.08, 1.08);
+      cityGroup.add(cathedralGroup);
+      const cathSpot = new THREE.SpotLight(0xffd9a8, 210, 170, 0.34, 0.5, 1.4);
+      cathSpot.position.set(axisX - 18, 4, 168);
+      cathSpot.target.position.set(axisX, 56, 202);
+      cityGroup.add(cathSpot); cityGroup.add(cathSpot.target);
+      clubLights.spots.push(cathSpot); cathSpot.userData.base = 210; cathSpot.userData.clubMix = 0.38; // патч47
+      const cathSpot2 = new THREE.SpotLight(0xffe2b8, 170, 170, 0.34, 0.55, 1.4);
+      cathSpot2.position.set(axisX + 18, 4, 168);
+      cathSpot2.target.position.set(axisX, 56, 202);
+      cityGroup.add(cathSpot2); cityGroup.add(cathSpot2.target);
+      clubLights.spots.push(cathSpot2); cathSpot2.userData.base = 170; cathSpot2.userData.clubMix = 0.38; // патч47
+      const cathRim = new THREE.SpotLight(0xcfe0ff, 260, 220, 0.42, 0.6, 1.3);
+      cathRim.position.set(axisX + 34, 64, 232);
+      cathRim.target.position.set(axisX, 48, 202);
+      cityGroup.add(cathRim); cityGroup.add(cathRim.target);
+      clubLights.spots.push(cathRim); cathRim.userData.base = 260; cathRim.userData.clubMix = 0.5; // патч47
+      [-11, 0, 11].forEach(ux => {
+        const up = new THREE.PointLight(0xffbe78, 55, 42, 1.8);
+        up.position.set(axisX + ux, 2.5, 178);
+        cityGroup.add(up); clubLights.points.push(up); up.userData.base = 55; // патч47
+      }); // патч30: мягкая тёплая подсветка колоннады снизу // патч29: холодный контур купола и колоннады на фоне неба
+      // патч27: лучи прожекторов в небо над собором
+      const beamMat = makeVolumetricMat58(0xdceaff, 0.065); // патч58: Fresnel + fade вместо плоского basic
+      clubLights.mats.push({ mat: beamMat, base: 0.065, mix: 0.5 }); // патч47
+      [[-16, 0.30], [-7, 0.16], [7, -0.16], [16, -0.30]].forEach((bm, bi) => { // патч47: качание лучей
+        const cone = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 3.2, 105, 12, 1, true), beamMat);
+        cone.position.set(axisX + bm[0], 58, 196);
+        cone.rotation.z = bm[1];
+        clubLights.beams.push({ mesh: cone, base: bm[1], ph: bi * 1.7 }); // патч47
+        cone.renderOrder = 8;
+        cityGroup.add(cone);
+      });
+      const G = cathedralGroup;
+      // патч25: светлый известняк без «кирпичной» текстуры, красный полированный гранит, тёмная бронза рельефа
+      const cathStoneMat = new THREE.MeshStandardMaterial({ color: 0x6f6459, roughness: 0.92, metalness: 0.0, envMapIntensity: 0.35, bumpMap: cityNoiseTexture(), bumpScale: 0.06, fog: false });
+      const cathGraniteMat = (() => { try { // патч91: гранит #242022 rough0.65 — процедурные albedo/normal/roughness барабана и колоннады
+        const S93 = 512;
+        const alb = makeCanvas(S93, S93), ag = alb.getContext('2d');
+        ag.fillStyle = '#242022'; ag.fillRect(0, 0, S93, S93);
+        for (let i93 = 0; i93 < 9000; i93++) { ag.fillStyle = Math.random() < 0.5 ? 'rgba(255,235,225,0.07)' : 'rgba(0,0,0,0.16)'; ag.fillRect(Math.random() * S93, Math.random() * S93, 2, 2); }
+        ag.strokeStyle = 'rgba(0,0,0,0.35)'; ag.lineWidth = 3;
+        for (let bx93 = 0; bx93 <= S93; bx93 += 128) { ag.beginPath(); ag.moveTo(bx93, 0); ag.lineTo(bx93, S93); ag.stroke(); }
+        for (let by93 = 0; by93 <= S93; by93 += 64) { ag.beginPath(); ag.moveTo(0, by93); ag.lineTo(S93, by93); ag.stroke(); }
+        const hgt = makeCanvas(S93, S93), hg = hgt.getContext('2d');
+        hg.fillStyle = '#8a8a8a'; hg.fillRect(0, 0, S93, S93);
+        hg.strokeStyle = 'rgba(0,0,0,0.8)'; hg.lineWidth = 4;
+        for (let bx93 = 0; bx93 <= S93; bx93 += 128) { hg.beginPath(); hg.moveTo(bx93, 0); hg.lineTo(bx93, S93); hg.stroke(); }
+        for (let by93 = 0; by93 <= S93; by93 += 64) { hg.beginPath(); hg.moveTo(0, by93); hg.lineTo(S93, by93); hg.stroke(); }
+        const src93 = hg.getImageData(0, 0, S93, S93).data;
+        const ncv = makeCanvas(S93, S93), ng = ncv.getContext('2d'), img93 = ng.createImageData(S93, S93);
+        const H93 = (x, y) => src93[(((y + S93) % S93) * S93 + ((x + S93) % S93)) * 4] / 255;
+        for (let y93 = 0; y93 < S93; y93++) for (let x93 = 0; x93 < S93; x93++) { const dx93 = (H93(x93 - 1, y93) - H93(x93 + 1, y93)) * 2.0, dy93 = (H93(x93, y93 - 1) - H93(x93, y93 + 1)) * 2.0; const il93 = 1 / Math.hypot(dx93, dy93, 1), i93 = (y93 * S93 + x93) * 4; img93.data[i93] = (-dx93 * il93 * 0.5 + 0.5) * 255; img93.data[i93 + 1] = (-dy93 * il93 * 0.5 + 0.5) * 255; img93.data[i93 + 2] = (il93 * 0.5 + 0.5) * 255; img93.data[i93 + 3] = 255; }
+        ng.putImageData(img93, 0, 0);
+        const rgh = makeCanvas(S93, S93), rg = rgh.getContext('2d');
+        rg.fillStyle = 'rgb(166,166,166)'; rg.fillRect(0, 0, S93, S93);
+        for (let i93 = 0; i93 < 2600; i93++) { rg.fillStyle = Math.random() < 0.5 ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.10)'; rg.fillRect(Math.random() * S93, Math.random() * S93, 3, 3); }
+        const rep93 = (t93) => { t93.wrapS = THREE.RepeatWrapping; t93.wrapT = THREE.RepeatWrapping; t93.repeat.set(3, 3); return t93; };
+        return new THREE.MeshPhysicalMaterial({ map: rep93(canvasTex(alb, true, 8)), normalMap: rep93(canvasTex(ncv, false, 8)), normalScale: new THREE.Vector2(0.7, 0.7), roughnessMap: rep93(canvasTex(rgh, false, 8)), roughness: 1.0, metalness: 0.05, envMapIntensity: 0.9, clearcoat: 0.25, clearcoatRoughness: 0.5, fog: false });
+      } catch (e) { return new THREE.MeshPhysicalMaterial({ color: 0x242022, roughness: 0.65, metalness: 0.05, envMapIntensity: 0.9, fog: false }); } })(); // патч91: тёмный полированный гранит вместо плоского бежа
+      const cathReliefMat = new THREE.MeshStandardMaterial({ color: 0x4d3b26, roughness: 0.52, metalness: 0.85, envMapIntensity: 0.9, fog: false });
+      const cathDarkGlassMat = new THREE.MeshStandardMaterial({ color: 0x1a2733, roughness: 0.18, metalness: 0.2, envMapIntensity: 1.5, fog: false });
+      fbox(G, 54, 1.0, 46, 0, 0.5, 0, graniteMat);
+      fbox(G, 50, 1.0, 42, 0, 1.5, 0, graniteMat);
+      fbox(G, 46, 1.4, 38, 0, 2.7, 0, graniteMat);
+      fbox(G, 40, 25, 34, 0, 15.9, 0, cathStoneMat);
+      fbox(G, 40.6, 3, 34.6, 0, 4.9, 0, graniteMat);
+      fbox(G, 41.6, 1.8, 35.6, 0, 29.3, 0, marbleMat);
+      fbox(G, 35, 8, 29, 0, 34.2, 0, cathStoneMat);
+      fbox(G, 36.4, 1.3, 30.4, 0, 38.85, 0, marbleMat);
+      const drumBase = new THREE.Mesh(new THREE.CylinderGeometry(9.6, 9.9, 3, 8), cathStoneMat);
+      drumBase.position.set(0, 41.0, 0); drumBase.rotation.y = Math.PI / 8;
+      drumBase.castShadow = true; G.add(drumBase);
+      const drum = new THREE.Mesh(new THREE.CylinderGeometry(8.2, 8.6, 8.5, 28), cathStoneMat);
+      drum.position.set(0, 46.75, 0); drum.castShadow = true; G.add(drum);
+      const domeProfile = [[8.6, 0], [8.75, 1.0], [8.55, 2.6], [8.0, 4.6], [7.0, 6.8], [5.7, 8.8], [4.3, 10.6], [3.0, 12.0], [2.35, 13.0]]
+        .map(p => new THREE.Vector2(p[0], p[1]));
+      const dome = new THREE.Mesh(new THREE.LatheGeometry(domeProfile, 36), goldMat);
+      dome.position.set(0, 51.0, 0); dome.castShadow = true; G.add(dome);
+      const lantern = new THREE.Mesh(new THREE.CylinderGeometry(2.5, 2.7, 2.2, 16), marbleMat);
+      lantern.position.set(0, 65.1, 0); G.add(lantern);
+      const lantDome = new THREE.Mesh(new THREE.SphereGeometry(2.5, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2), goldMat);
+      lantDome.position.set(0, 66.2, 0); lantDome.scale.set(1, 1.3, 1); G.add(lantDome);
+      fbox(G, 0.16, 3.6, 0.16, 0, 70.6, 0, goldMat);
+      fbox(G, 1.7, 0.16, 0.16, 0, 71.0, 0, goldMat);
+      [[-14.3, -11.3], [14.3, -11.3], [-14.3, 11.3], [14.3, 11.3]].forEach(cn => {
+        const d = new THREE.Mesh(new THREE.CylinderGeometry(3.3, 3.6, 3.6, 18), cathStoneMat);
+        d.position.set(cn[0], 41.6, cn[1]); d.castShadow = true; G.add(d);
+        const sd = new THREE.Mesh(new THREE.LatheGeometry(domeProfile.map(p => new THREE.Vector2(p.x * 0.42, p.y * 0.42)), 24), goldMat);
+        sd.position.set(cn[0], 43.4, cn[1]); sd.castShadow = true; G.add(sd);
+        fbox(G, 0.1, 1.8, 0.1, cn[0], 49.6, cn[1], goldMat);
+        fbox(G, 0.9, 0.1, 0.1, cn[0], 49.9, cn[1], goldMat);
+      });
+      fbox(G, 36.6, 0.5, 30.6, 0, 39.75, 0, roofMat);
+      /* колоннады и портики */
+      const colGeo = new THREE.CylinderGeometry(0.85, 0.95, 11.5, 14);
+      colGeo.translate(0, 5.75, 0);
+      const capGeo2 = new THREE.CylinderGeometry(1.08, 0.95, 0.55, 14);
+      const porticoCols = [];
+      function portico(dir, axis) {
+        const isSide = axis === 'x';
+        const n = isSide ? 6 : 8;
+        const spread = isSide ? 19.5 : 27.3;
+        const colR = isSide ? 0.75 : 0.85;
+        const colH = isSide ? 10 : 11.5;
+        const distOut = isSide ? 23.2 : 20.5;
+        for (let i = 0; i < n; i++) {
+          const off = -spread / 2 + (spread / Math.max(1, n - 1)) * i;
+          const px = axis === 'x' ? dir * distOut : off;
+          const pz = axis === 'z' ? dir * distOut : off;
+          porticoCols.push({ x: px, y: 3.4, z: pz, r: colR, h: colH });
+        }
+        const entW = isSide ? 3.4 : 31;
+        const entD = isSide ? 24 : 3.4;
+        const ent = fbox(G, entW, 1.7, entD, axis === 'x' ? dir * distOut : 0, 3.4 + colH + 0.85, axis === 'z' ? dir * distOut : 0, marbleMat);
+        ent.castShadow = true;
+        const pedShape = new THREE.Shape();
+        const pw = (isSide ? 24 : 31) / 2, ph = isSide ? 3.4 : 4.0;
+        pedShape.moveTo(-pw, 0); pedShape.lineTo(pw, 0); pedShape.lineTo(0, ph); pedShape.lineTo(-pw, 0);
+        const ped = new THREE.Mesh(new THREE.ExtrudeGeometry(pedShape, { depth: 3.0, bevelEnabled: false }), marbleMat);
+        const py = 3.4 + colH + 1.7;
+        if (axis === 'z') {
+          ped.position.set(0, py, dir * (distOut + 1.7));
+          if (dir > 0) ped.rotation.y = Math.PI;
+        } else {
+          ped.rotation.y = dir < 0 ? -Math.PI / 2 : Math.PI / 2;
+          ped.position.set(dir * (distOut - 1.7), py, 0);
+        }
+        ped.castShadow = true;
+        G.add(ped);
+        for (let sIdx = 0; sIdx < 3; sIdx++) {
+          const sw = (isSide ? 38 : 34) + sIdx * 2;
+          const sd2 = (isSide ? 34 : 38) + sIdx * 2;
+          const step = fbox(G, axis === 'x' ? 1.8 : sw, 1.15, axis === 'z' ? 1.8 : sd2, 0, 0, 0, graniteMat);
+          if (axis === 'z') step.position.set(0, 2.82 - sIdx * 1.15, dir * (19.9 + sIdx * 1.7));
+          else step.position.set(dir * (20.4 + sIdx * 1.7), 2.82 - sIdx * 1.15, 0);
+          step.castShadow = false;
+        }
+      }
+      portico(-1, 'z'); portico(1, 'z'); portico(-1, 'x'); portico(1, 'x');
+      const ncol = porticoCols.length;
+      const colsMesh = new THREE.InstancedMesh(colGeo, cathGraniteMat, Math.max(1, ncol));
+      const capsMesh = new THREE.InstancedMesh(capGeo2, cathGraniteMat, Math.max(1, ncol));
+      const dummy = new THREE.Object3D();
+      porticoCols.forEach((c, i) => {
+        dummy.position.set(c.x, c.y, c.z);
+        dummy.rotation.set(0, 0, 0);
+        const k = c.h / 11.5;
+        dummy.scale.set(c.r / 0.85, k, c.r / 0.85);
+        dummy.updateMatrix(); colsMesh.setMatrixAt(i, dummy.matrix);
+        dummy.position.set(c.x, c.y + c.h + 0.27, c.z);
+        dummy.scale.set(c.r / 0.85, 1, c.r / 0.85);
+        dummy.updateMatrix(); capsMesh.setMatrixAt(i, dummy.matrix);
+      });
+      colsMesh.castShadow = true;
+      G.add(colsMesh); G.add(capsMesh);
+      /* верхняя колоннада вокруг верхнего объёма */
+      const smallColGeo = new THREE.CylinderGeometry(0.3, 0.34, 5.2, 10);
+      const smallList = [];
+      for (let x = -16; x <= 16.01; x += 2.3) { smallList.push([x, 14.9]); smallList.push([x, -14.9]); }
+      for (let z = -13.6; z <= 13.61; z += 2.3) { smallList.push([17.9, z]); smallList.push([-17.9, z]); }
+      const smallMesh = new THREE.InstancedMesh(smallColGeo, marbleMat, Math.max(1, smallList.length));
+      smallList.forEach((p, i) => {
+        dummy.position.set(p[0], 33.0, p[1]);
+        dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix(); smallMesh.setMatrixAt(i, dummy.matrix);
+      });
+      G.add(smallMesh);
+      /* патч25: колоннада барабана (красный гранит) между окнами, балюстрада со статуями, бронзовый рельеф фронтона */
+      {
+        const drumColGeo = new THREE.CylinderGeometry(0.40, 0.44, 6.4, 12);
+        const drumCols = new THREE.InstancedMesh(drumColGeo, cathGraniteMat, 16);
+        for (let i = 0; i < 16; i++) {
+          const a = (i / 16) * Math.PI * 2 + Math.PI / 16;
+          dummy.position.set(Math.sin(a) * 9.0, 47.6, Math.cos(a) * 9.0);
+          dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
+          drumCols.setMatrixAt(i, dummy.matrix);
+        }
+        drumCols.castShadow = true; G.add(drumCols);
+        const plat = new THREE.Mesh(new THREE.CylinderGeometry(10.0, 9.8, 0.6, 32), cathStoneMat);
+        plat.position.set(0, 50.9, 0); plat.castShadow = true; G.add(plat);
+        const balRing = new THREE.Mesh(new THREE.TorusGeometry(9.5, 0.20, 8, 40), cathStoneMat);
+        balRing.rotation.x = Math.PI / 2; balRing.position.set(0, 51.55, 0); G.add(balRing);
+        const balGeoS = new THREE.CylinderGeometry(0.07, 0.09, 0.95, 6);
+        const bals = new THREE.InstancedMesh(balGeoS, cathStoneMat, 36);
+        for (let i = 0; i < 36; i++) {
+          const a = (i / 36) * Math.PI * 2;
+          dummy.position.set(Math.sin(a) * 9.5, 51.05, Math.cos(a) * 9.5);
+          dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
+          bals.setMatrixAt(i, dummy.matrix);
+        }
+        G.add(bals);
+        for (let i = 0; i < 12; i++) {
+          const a = (i / 12) * Math.PI * 2 + Math.PI / 12;
+          const st = new THREE.Group();
+          st.position.set(Math.sin(a) * 9.5, 51.2, Math.cos(a) * 9.5);
+          st.rotation.y = a;
+          const robe = new THREE.Mesh(new THREE.CylinderGeometry(0.20, 0.46, 1.7, 10), cathReliefMat); robe.position.y = 0.85; st.add(robe);
+          const chest = new THREE.Mesh(new THREE.SphereGeometry(0.30, 10, 8), cathReliefMat); chest.position.y = 1.82; chest.scale.set(1, 1.15, 0.85); st.add(chest);
+          const headS = new THREE.Mesh(new THREE.SphereGeometry(0.20, 10, 8), cathReliefMat); headS.position.y = 2.30; st.add(headS);
+          const armS = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 1.05, 8), cathReliefMat); armS.position.set(0.36, 1.98, 0.06); armS.rotation.z = -0.85; st.add(armS);
+          G.add(st);
+        }
+        const relShape = new THREE.Shape();
+        relShape.moveTo(-11, 0); relShape.lineTo(11, 0); relShape.lineTo(0, 2.5); relShape.lineTo(-11, 0);
+        const rel = new THREE.Mesh(new THREE.ExtrudeGeometry(relShape, { depth: 0.22, bevelEnabled: false }), cathReliefMat);
+        rel.position.set(0, 16.78, -22.28); rel.rotation.y = Math.PI;
+        G.add(rel);
+      }
+      /* окна собора (локальные инстансы) */
+      const winL = [];
+      for (let i = 0; i < 16; i++) {
+        const a = (i / 16) * Math.PI * 2;
+        winL.push({ x: Math.sin(a) * 8.45, y: 47.5, z: Math.cos(a) * 8.45, ry: a, sx: 1.1, sy: 3.2, lit: i % 7 === 0 });
+      }
+      for (let wx = -14; wx <= 14.01; wx += 4) {
+        winL.push({ x: wx, y: 13, z: -17.06, ry: Math.PI, sx: 1.6, sy: 5, lit: wx === -2 });
+        winL.push({ x: wx, y: 13, z: 17.06, ry: 0, sx: 1.6, sy: 5, lit: false });
+        winL.push({ x: wx, y: 22.5, z: -17.06, ry: Math.PI, sx: 1.3, sy: 2.6, lit: false });
+      }
+      for (let wz = -12; wz <= 12.01; wz += 4) {
+        winL.push({ x: -20.06, y: 13, z: wz, ry: -Math.PI / 2, sx: 1.6, sy: 5, lit: false });
+        winL.push({ x: 20.06, y: 13, z: wz, ry: Math.PI / 2, sx: 1.6, sy: 5, lit: wz === 0 });
+      }
+      const cGlass = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color: 0xffffff }), Math.max(1, winL.length));
+      const cFrame = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshStandardMaterial({ color: 0xe8dfca, roughness: 0.85, metalness: 0.0, fog: false }), Math.max(1, winL.length));
+      const cCol = new THREE.Color();
+      winL.forEach((w, i) => {
+        const nwx = Math.sin(w.ry), nwz = Math.cos(w.ry);
+        dummy.position.set(w.x - nwx * 0.05, w.y, w.z - nwz * 0.05);
+        dummy.rotation.set(0, w.ry, 0);
+        dummy.scale.set(w.sx + 0.45, w.sy + 0.45, 1);
+        dummy.updateMatrix(); cFrame.setMatrixAt(i, dummy.matrix);
+        dummy.position.set(w.x, w.y, w.z);
+        dummy.rotation.set(0, w.ry, 0);
+        dummy.scale.set(w.sx, w.sy, 1);
+        dummy.updateMatrix(); cGlass.setMatrixAt(i, dummy.matrix);
+        if (w.lit) cCol.setHex(0xffb45e); else cCol.setHex(0x1a222d);
+        cGlass.setColorAt(i, cCol);
+      });
+      if (cGlass.instanceColor) cGlass.instanceColor.needsUpdate = true;
+      G.add(cFrame); G.add(cGlass);
+    })();
+    /* --- сцена --- */
+    const stageParts = [];
+    (function stage() {
+      const S = new THREE.Group();
+      S.position.set(axisX, 0, 167);
+      cityGroup.add(S);
+      const deckMaps91 = (() => { try { // патч91: PBR подиума 1024 — панель 2x2 м: hexa-grip ромбы, швы, скотч-маркеры, потёртости
+        const S91 = 1024;
+        const alb = makeCanvas(S91, S91), ag = alb.getContext('2d');
+        ag.fillStyle = '#121417'; ag.fillRect(0, 0, S91, S91);
+        ag.strokeStyle = 'rgba(255,255,255,0.10)'; ag.lineWidth = 3;
+        for (let i91 = -S91; i91 < S91 * 2; i91 += 64) { ag.beginPath(); ag.moveTo(i91, 0); ag.lineTo(i91 + S91, S91); ag.stroke(); ag.beginPath(); ag.moveTo(i91 + S91, 0); ag.lineTo(i91, S91); ag.stroke(); }
+        for (let i91 = 0; i91 < 260; i91++) { const rx91 = Math.random() * S91, ry91 = Math.random() * S91; ag.fillStyle = Math.random() < 0.5 ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.20)'; ag.beginPath(); ag.ellipse(rx91, ry91, 4 + Math.random() * 16, 2 + Math.random() * 5, Math.random() * 3.2, 0, 6.3); ag.fill(); }
+        ag.fillStyle = 'rgba(235,238,242,0.85)';
+        [[40, 40], [S91 - 120, 40], [40, S91 - 120], [S91 - 120, S91 - 120]].forEach(c91 => { ag.save(); ag.translate(c91[0] + 40, c91[1] + 10); ag.rotate(-0.6); ag.fillRect(-40, -5, 80, 10); ag.restore(); });
+        ag.strokeStyle = 'rgba(0,0,0,0.55)'; ag.lineWidth = 6; ag.strokeRect(3, 3, S91 - 6, S91 - 6);
+        ag.strokeStyle = 'rgba(255,255,255,0.10)'; ag.lineWidth = 2; ag.strokeRect(9, 9, S91 - 18, S91 - 18);
+        const hgt = makeCanvas(S91, S91), hg = hgt.getContext('2d');
+        hg.fillStyle = '#808080'; hg.fillRect(0, 0, S91, S91);
+        hg.strokeStyle = 'rgba(255,255,255,0.65)'; hg.lineWidth = 5;
+        for (let i91 = -S91; i91 < S91 * 2; i91 += 64) { hg.beginPath(); hg.moveTo(i91, 0); hg.lineTo(i91 + S91, S91); hg.stroke(); hg.beginPath(); hg.moveTo(i91 + S91, 0); hg.lineTo(i91, S91); hg.stroke(); }
+        hg.strokeStyle = 'rgba(0,0,0,0.7)'; hg.lineWidth = 8; hg.strokeRect(4, 4, S91 - 8, S91 - 8);
+        const src91 = hg.getImageData(0, 0, S91, S91).data;
+        const ncv = makeCanvas(S91, S91), ng = ncv.getContext('2d'), img91 = ng.createImageData(S91, S91);
+        const H91 = (x, y) => src91[(((y + S91) % S91) * S91 + ((x + S91) % S91)) * 4] / 255;
+        for (let y91 = 0; y91 < S91; y91++) for (let x91 = 0; x91 < S91; x91++) { const dx91 = (H91(x91 - 1, y91) - H91(x91 + 1, y91)) * 2.2, dy91 = (H91(x91, y91 - 1) - H91(x91, y91 + 1)) * 2.2; const il91 = 1 / Math.hypot(dx91, dy91, 1), i91 = (y91 * S91 + x91) * 4; img91.data[i91] = (-dx91 * il91 * 0.5 + 0.5) * 255; img91.data[i91 + 1] = (-dy91 * il91 * 0.5 + 0.5) * 255; img91.data[i91 + 2] = (il91 * 0.5 + 0.5) * 255; img91.data[i91 + 3] = 255; }
+        ng.putImageData(img91, 0, 0);
+        const rgh = makeCanvas(S91, S91), rg = rgh.getContext('2d');
+        rg.fillStyle = 'rgb(173,173,173)'; rg.fillRect(0, 0, S91, S91); // матовая зона 0.68
+        for (let i91 = 0; i91 < 130; i91++) { const rx91 = Math.random() * S91, ry91 = Math.random() * S91, rr91 = 20 + Math.random() * 70; const grd91 = rg.createRadialGradient(rx91, ry91, 2, rx91, ry91, rr91); grd91.addColorStop(0, 'rgba(64,64,64,0.85)'); grd91.addColorStop(1, 'rgba(64,64,64,0)'); rg.fillStyle = grd91; rg.beginPath(); rg.arc(rx91, ry91, rr91, 0, 6.3); rg.fill(); } // изношенные блестящие пятна 0.25
+        const rep91 = (t91) => { t91.wrapS = THREE.RepeatWrapping; t91.wrapT = THREE.RepeatWrapping; t91.repeat.set(8.5, 4.25); return t91; };
+        return { map: rep91(canvasTex(alb, true, 8)), normalMap: rep91(canvasTex(ncv, false, 8)), roughnessMap: rep91(canvasTex(rgh, false, 8)) };
+      } catch (e) { return null; } })();
+      const deckMat = deckMaps91 ? new THREE.MeshStandardMaterial({ map: deckMaps91.map, normalMap: deckMaps91.normalMap, normalScale: new THREE.Vector2(0.9, 0.9), roughnessMap: deckMaps91.roughnessMap, roughness: 1.0, metalness: 0.08, envMapIntensity: 0.7 }) : new THREE.MeshStandardMaterial({ color: 0x121417, roughness: 0.92, metalness: 0.05 }); // патч91: PBR подиума по ТЗ
+      const steel = new THREE.MeshStandardMaterial({ color: 0x23262b, roughness: 0.3, metalness: 0.85, envMapIntensity: 0.8 }); // патч91: gunmetal ферм по ТЗ
+      const d = fbox(S, 17, 1.1, 8.5, 0, 0.55, 0, deckMat);
+      d.castShadow = true;
+      const screenTex = new THREE.TextureLoader().load('media/posolosop/posoloson_backdrop.png', t93 => { try { console.log('LED_ARTWORK_LOADED:', t93.image.width, t93.image.height); } catch (e93l) {} }); // патч96: арт экрана, лог загрузки по ТЗ
+      screenTex.colorSpace = THREE.SRGBColorSpace;
+      screenTex.anisotropy = 8; // патч96: ТЗ — anisotropy 8
+      screenTex.minFilter = THREE.LinearMipmapLinearFilter; // патч96: ТЗ — мип-фильтр
+      const fascia = new THREE.Mesh(new THREE.PlaneGeometry(16.6, 0.85),
+        new THREE.MeshBasicMaterial({ map: screenTex, color: 0x777777 }));
+      fascia.position.set(0, 0.55, -4.27); fascia.rotation.y = Math.PI;
+      S.add(fascia);
+      fbox(S, 17, 0.22, 0.05, 0, 0.98, -4.27, new THREE.MeshStandardMaterial({ color: 0x2e3236, metalness: 0.85, roughness: 0.35 })); // патч91: brushed steel бортик по фронту
+      fbox(S, 16.8, 0.05, 0.04, 0, 1.07, -4.28, new THREE.MeshStandardMaterial({ color: 0x1a0505, emissive: 0xff3a12, emissiveIntensity: 1.4, roughness: 0.4, metalness: 0.2 })); // патч91: recessed crimson LED-трим по верхней кромке
+      for (let vi91 = 0; vi91 < 8; vi91++) fbox(S, 0.55, 0.16, 0.03, -7 + vi91 * 2, 0.28, -4.28, deckMat); // патч91: вент-решётки сабвуферов по фронту
+      ledScreenMat91 = new THREE.ShaderMaterial({ // патч96: арт оживает внутри себя — радиальный панч эмблемы, curl-феррофлюид по краям, fwidth-рим; ноль внешних оверлеев, пик <=1.45
+        uniforms: { uTex: { value: screenTex }, uArtworkMap: { value: screenTex }, uTime: { value: 0 }, uKick: { value: 0 }, uMid: { value: 0 }, uSnare: { value: 0 } },
+        vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+        fragmentShader: `
+          uniform sampler2D uTex; uniform sampler2D uArtworkMap; uniform float uTime, uKick, uMid, uSnare;
+          varying vec2 vUv;
+          float hash92(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
+          float vnoise(vec2 p){ vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
+            return mix(mix(hash92(i), hash92(i + vec2(1.0, 0.0)), u.x), mix(hash92(i + vec2(0.0, 1.0)), hash92(i + vec2(1.0, 1.0)), u.x), u.y); }
+          float fbm92(vec2 p){ float a = 0.5, sm = 0.0; for (int k = 0; k < 4; k++){ sm += a * vnoise(p); p *= 2.03; a *= 0.5; } return sm; }
+          vec2 curlN(vec2 p){ float e = 0.12; float ny1 = fbm92(p + vec2(0.0, e)); float ny0 = fbm92(p - vec2(0.0, e)); float nx1 = fbm92(p + vec2(e, 0.0)); float nx0 = fbm92(p - vec2(e, 0.0)); return vec2(ny1 - ny0, nx0 - nx1) / e * 0.22; }
+          float lum92(vec3 c){ return dot(c, vec3(0.299, 0.587, 0.114)); }
+          void main(){
+            vec2 zuv = (vUv - 0.5) * 0.60 + 0.5; // патч97: зум арта x1.67 — эмблема крупнее в кадре экрана (все зоны считаются в пространстве картинки)
+            float centerMask = 1.0 - smoothstep(0.14, 0.34, length((zuv - 0.5) * vec2(1.3, 1.0)));
+            float luma0 = lum92(texture2D(uArtworkMap, zuv).rgb);
+            float isBlackLiquid = (1.0 - smoothstep(0.05, 0.22, luma0)) * (1.0 - centerMask);
+            vec2 logoUv = (zuv - 0.5) * (1.0 - uKick * 0.14 * centerMask) + 0.5; // патч97: база — зумнутая координата
+            float snrGate = smoothstep(0.45, 0.62, uSnare);
+            logoUv.x += sin(floor(vUv.y * 28.0) + uTime * 40.0) * 0.015 * uSnare * snrGate * centerMask;
+            vec2 fluidOffset = curlN(zuv * 5.0 + vec2(uTime * 0.4, -uTime * 0.3)) * (0.012 + uKick * 0.022) * isBlackLiquid; // патч97
+            vec3 tex = texture2D(uArtworkMap, logoUv + fluidOffset).rgb;
+            float lumW = lum92(tex);
+            float edge = clamp(length(fwidth(lumW)) * 6.0, 0.0, 1.0) * centerMask;
+            vec3 col = tex;
+            float redWave = 0.85 + 0.35 * uKick * sin((vUv.x + vUv.y) * 6.0 - uTime * 2.5);
+            float redMask = smoothstep(0.25, 0.42, tex.r);
+            col *= mix(1.0, redWave, redMask);
+            col += vec3(1.0, 0.32, 0.04) * edge * (0.5 + uKick * 2.4);
+            col = min(col, vec3(1.45));
+            float diode = smoothstep(0.15, 0.48, length(fract(vUv * vec2(340.0, 190.0)) - 0.5));
+            col *= mix(1.0, diode, 0.35);
+            gl_FragColor = vec4(col, 1.0);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+          }`,
+        extensions: { derivatives: true }
+      });
+      const scr = new THREE.Mesh(new THREE.PlaneGeometry(13, 4.6), ledScreenMat91);
+      scr.position.set(0, 4.7, 4.35); scr.rotation.y = Math.PI;
+      S.add(scr);
+      fbox(S, 13.5, 5.1, 0.3, 0, 4.7, 4.55, steel);
+      [[-8, -3.8], [8, -3.8], [-8, 3.8], [8, 3.8]].forEach(cn => {
+        fbox(S, 0.38, 8.6, 0.38, cn[0], 4.3, cn[1], steel);
+      });
+      fbox(S, 17, 0.45, 0.45, 0, 8.7, -3.8, steel);
+      fbox(S, 17, 0.45, 0.45, 0, 8.7, 3.8, steel);
+      fbox(S, 0.45, 0.45, 8.4, -8, 8.7, 0, steel);
+      fbox(S, 0.45, 0.45, 8.4, 8, 8.7, 0, steel);
+      fbox(S, 17, 0.35, 0.35, 0, 7.45, -3.8, steel);
+      fbox(S, 17, 0.35, 0.35, 0, 7.45, 3.8, steel);
+      for (let i = 0; i < 12; i++) {
+        const bx = -7.4 + i * 1.35;
+        stageParts.push({ x: bx, y: 8.07, z: -3.8, sx: 0.12, sy: 0.12, sz: 0.12, rz: (i % 2 ? 1 : -1) * 0.82, len: 1.7, diag: true });
+      }
+      const trussMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.12, 1, 0.12), steel, Math.max(1, stageParts.length));
+      const dummy = new THREE.Object3D();
+      stageParts.forEach((p, i) => {
+        dummy.position.set(p.x, p.y, p.z);
+        dummy.rotation.set(0, 0, p.rz || 0);
+        dummy.scale.set(1, p.len * 1.05, 1);
+        dummy.updateMatrix(); trussMesh.setMatrixAt(i, dummy.matrix);
+      });
+      S.add(trussMesh);
+      const canMat = new THREE.MeshStandardMaterial({ color: 0x1c1e22, roughness: 0.35, metalness: 0.85 });
+      const lensMat = new THREE.MeshBasicMaterial({ color: 0xfff0c0 });
+      const coneMat = makeVolumetricMat58(0xffd9a0, 0.045); // патч58+91: Fresnel-конусы moving-heads, пульс — clubLights по биту
+      clubLights.mats.push({ mat: coneMat, base: 0.045, mix: 0.6 }); // патч47
+      movingHeads91 = [];
+      for (let i = 0; i < 8; i++) {
+        const cxp = -7.35 + i * 2.1;
+        const headG91 = new THREE.Group();
+        headG91.position.set(cxp, 8.35, -3.8);
+        headG91.rotation.order = 'YXZ';
+        const can = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.19, 0.42, 10), canMat);
+        can.rotation.x = 0.9; headG91.add(can);
+        const lens = new THREE.Mesh(new THREE.CircleGeometry(0.13, 10), lensMat);
+        lens.position.set(0, -0.13, -0.18); lens.rotation.x = -0.9; lens.rotation.y = Math.PI; headG91.add(lens);
+        const beamGeo91 = new THREE.ConeGeometry(1.15, 15, 18, 1, true);
+        beamGeo91.translate(0, -7.5, 0); // апекс в приборе, луч локально -Y; группа наклоняет его к собору
+        const beam91 = new THREE.Mesh(beamGeo91, coneMat);
+        beam91.renderOrder = 8;
+        headG91.add(beam91);
+        S.add(headG91);
+        movingHeads91.push(headG91); // патч91: 8 голов, анимация пан/тилт в updateCrowd
+      }
+      const spkMat91 = (() => { try { const gcv91 = makeCanvas(256, 256), gg91 = gcv91.getContext('2d'); gg91.fillStyle = '#808080'; gg91.fillRect(0, 0, 256, 256); gg91.fillStyle = '#2a2a2a'; for (let gy91 = 0; gy91 < 16; gy91++) for (let gx91 = 0; gx91 < 16; gx91++) { gg91.beginPath(); gg91.arc(8 + gx91 * 16 + (gy91 % 2 ? 4 : 0), 8 + gy91 * 16, 3.2, 0, 6.3); gg91.fill(); } const gt91 = canvasTex(gcv91, false, 4); gt91.wrapS = THREE.RepeatWrapping; gt91.wrapT = THREE.RepeatWrapping; gt91.repeat.set(3, 2); return new THREE.MeshStandardMaterial({ color: 0x17181a, roughness: 0.4, metalness: 0.55, bumpMap: gt91, bumpScale: 0.4 }); } catch (e) { return new THREE.MeshStandardMaterial({ color: 0x17181a, roughness: 0.4, metalness: 0.55 }); } })(); // патч91: перфорированная решётка (bump) + rough0.4
+      [-10.6, 10.6].forEach(sx => {
+        for (let i = 0; i < 3; i++) {
+          const spk = fbox(S, 2.1, 1.05, 1.5, sx, 0.55 + i * 1.08, -2.6, spkMat91);
+          spk.rotation.y = sx < 0 ? 0.3 : -0.3;
+        }
+        fbox(S, 2.4, 1.0, 1.8, sx * 0.74, 0.5, -4.3, spkMat91);
+      });
+      [-5.95, -2.1, 2.1, 5.95].forEach(mx => { // патч91: 4 wedge-монитора между соплами по фронту
+        const mon = fbox(S, 0.75, 0.42, 0.55, mx, 1.32, -3.4, spkMat91);
+        mon.rotation.x = -0.5;
+      });
+      [[5.2], [6.6]].forEach(ap => {
+        fbox(S, 1.3, 0.85, 0.65, ap[0], 1.52, 3.4, deckMat);
+      });
+      // патч91: статичная пара конусов удалена — лучи теперь у 8 moving-heads выше
+      const spot = new THREE.SpotLight(0xffe6c0, 150, 44, 0.34, 0.6, 1.6);
+      spot.position.set(0, 8.4, -3.5);
+      spot.target.position.set(0, 1.6, -1.0);
+      S.add(spot); S.add(spot.target);
+      clubLights.spots.push(spot); spot.userData.base = 150; spot.userData.clubMix = 0.62; // патч47
+    })();
+    /* --- исполнитель: нейтральный плейсхолдер до получения фотографий пользователя --- */
+    (function performer() {
+      performerGrp = new THREE.Group();
+      performerGrp.position.set(axisX, 1.1, 166.2);
+      performerBaseX = axisX;
+      performerGrp.rotation.y = Math.PI;
+      cityGroup.add(performerGrp);
+      perfRimLight = new THREE.SpotLight(0xff6a30, 170, 46, 0.46, 0.65, 1.6); // патч50: Rim Light артиста (контровой оранжево-красный сзади-сверху)
+      perfRimLight.position.set(axisX, 9.6, 173.5);
+      cityGroup.add(perfRimLight); cityGroup.add(perfRimLight.target);
+      const sculptGeo = (geo, fn) => {
+        try {
+          const pa = geo.attributes && geo.attributes.position;
+          if (!pa || !pa.array) return geo;
+          const v = new THREE.Vector3();
+          for (let i = 0; i < pa.count; i++) { v.fromBufferAttribute(pa, i); fn(v); pa.setXYZ(i, v.x, v.y, v.z); }
+          if (pa.needsUpdate !== undefined) pa.needsUpdate = true;
+          if (geo.computeVertexNormals) geo.computeVertexNormals();
+        } catch (e) { /* без деформации лучше, чем сломанный герой */ }
+        return geo;
+      };
+      const skinTexHero = (() => {
+        try {
+          const cv = makeCanvas(512, 512); const g2 = cv.getContext('2d');
+          g2.fillStyle = '#c9976f'; g2.fillRect(0, 0, 512, 512);
+          let seedH = 1234567; const rndH = () => { seedH = (seedH * 16807) % 2147483647; return seedH / 2147483647; };
+          for (let i = 0; i < 260; i++) {
+            const x = rndH() * 512, y = rndH() * 512, r = 12 + rndH() * 46;
+            const gr = g2.createRadialGradient(x, y, 0, x, y, r);
+            const warm = rndH() < 0.55;
+            gr.addColorStop(0, warm ? 'rgba(178,104,72,0.10)' : 'rgba(226,184,150,0.10)');
+            gr.addColorStop(1, 'rgba(0,0,0,0)');
+            g2.fillStyle = gr; g2.beginPath(); g2.arc(x, y, r, 0, 6.3); g2.fill();
+          }
+          for (let i = 0; i < 5200; i++) {
+            g2.fillStyle = rndH() < 0.5 ? 'rgba(120,70,44,0.16)' : 'rgba(238,205,170,0.14)';
+            g2.fillRect(rndH() * 512, rndH() * 512, 1.4, 1.4);
+          }
+          const map = canvasTex(cv, true, 4); map.repeat.set(2, 2);
+          const cvR = makeCanvas(256, 256); const gr2 = cvR.getContext('2d');
+          gr2.fillStyle = '#9a9a9a'; gr2.fillRect(0, 0, 256, 256);
+          for (let i = 0; i < 2200; i++) {
+            const v = 118 + Math.floor(rndH() * 70);
+            gr2.fillStyle = 'rgb(' + v + ',' + v + ',' + v + ')';
+            gr2.fillRect(rndH() * 256, rndH() * 256, 2, 2);
+          }
+          const rough = canvasTex(cvR, true, 4); rough.repeat.set(3, 3);
+          return { map: map, rough: rough, bump: map };
+        } catch (e) { return null; }
+      })();
+      const skinMatHero = new THREE.MeshPhysicalMaterial({ color: 0xffffff, map: skinTexHero ? skinTexHero.map : null, bumpMap: skinTexHero ? skinTexHero.bump : null, bumpScale: 0.12, roughnessMap: skinTexHero ? skinTexHero.rough : null, roughness: 1.0, metalness: 0.0, sheen: 0.35, sheenRoughness: 0.55, sheenColor: new THREE.Color(0xff9a6a), envMapIntensity: 0.55 });
+      const irisTexHero = (() => {
+        try {
+          const cv = makeCanvas(128, 128); const g2 = cv.getContext('2d');
+          const gr = g2.createRadialGradient(64, 64, 4, 64, 64, 62);
+          gr.addColorStop(0, '#17100b'); gr.addColorStop(0.28, '#3a2413'); gr.addColorStop(0.62, '#6b4423'); gr.addColorStop(0.85, '#2c1a0e'); gr.addColorStop(1, '#120b06');
+          g2.fillStyle = gr; g2.fillRect(0, 0, 128, 128);
+          for (let i = 0; i < 90; i++) {
+            const a = Math.random() * 6.28, r0 = 10 + Math.random() * 40;
+            g2.strokeStyle = 'rgba(20,10,4,0.35)'; g2.beginPath();
+            g2.moveTo(64 + Math.cos(a) * r0, 64 + Math.sin(a) * r0);
+            g2.lineTo(64 + Math.cos(a) * (r0 + 8), 64 + Math.sin(a) * (r0 + 8)); g2.stroke();
+          }
+          g2.fillStyle = '#050505'; g2.beginPath(); g2.arc(64, 64, 13, 0, 6.3); g2.fill();
+          g2.fillStyle = 'rgba(255,255,255,0.85)'; g2.beginPath(); g2.arc(46, 44, 7, 0, 6.3); g2.fill();
+          return canvasTex(cv, true, 4);
+        } catch (e) { return null; }
+      })();
+      const skinMat = skinMatHero;
+      const hairMatP = new THREE.MeshStandardMaterial({ color: 0x241a12, roughness: 0.92, metalness: 0.0 });
+      const skinPlainMat = new THREE.MeshPhysicalMaterial({ color: 0xffffff, map: skinTexHero ? skinTexHero.map : null, bumpMap: skinTexHero ? skinTexHero.bump : null, bumpScale: 0.1, roughness: 0.62, metalness: 0.0, sheen: 0.3, sheenRoughness: 0.55, sheenColor: new THREE.Color(0xff9a6a), envMapIntensity: 0.5 });
+      const normalFromHeight71 = (cv71, strength71) => { // патч71: height-canvas -> normal (Sobel, тайлинг по краям)
+        const w71 = cv71.width, h71 = cv71.height, g71 = cv71.getContext('2d');
+        const src71 = g71.getImageData(0, 0, w71, h71).data, out71 = makeCanvas(w71, h71), og71 = out71.getContext('2d'), img71 = og71.createImageData(w71, h71);
+        const H71 = (x71, y71) => src71[(((y71 + h71) % h71) * w71 + ((x71 + w71) % w71)) * 4] / 255;
+        for (let y71 = 0; y71 < h71; y71++) for (let x71 = 0; x71 < w71; x71++) {
+          const dx71 = (H71(x71 - 1, y71) - H71(x71 + 1, y71)) * strength71, dy71 = (H71(x71, y71 - 1) - H71(x71, y71 + 1)) * strength71;
+          const il71 = 1 / Math.hypot(dx71, dy71, 1), i71 = (y71 * w71 + x71) * 4;
+          img71.data[i71] = (dx71 * il71 * 0.5 + 0.5) * 255; img71.data[i71 + 1] = (dy71 * il71 * 0.5 + 0.5) * 255; img71.data[i71 + 2] = (il71 * 0.5 + 0.5) * 255; img71.data[i71 + 3] = 255;
+        }
+        og71.putImageData(img71, 0, 0); return out71;
+      };
+      const makeJacketMaps71 = (plain71, S71) => { try { // патч71: PBR ветровки (albedo/normal/roughness); plain — без молнии/логотипа для рукавов и мелких деталей
+        const alb = makeCanvas(S71, S71), ag = alb.getContext('2d');
+        ag.fillStyle = '#14161a'; ag.fillRect(0, 0, S71, S71);
+        ag.strokeStyle = 'rgba(255,255,255,0.05)'; ag.lineWidth = 1;
+        for (let x71 = 0; x71 <= S71; x71 += 5) { ag.beginPath(); ag.moveTo(x71, 0); ag.lineTo(x71, S71); ag.stroke(); }
+        for (let y71 = 0; y71 <= S71; y71 += 5) { ag.beginPath(); ag.moveTo(0, y71); ag.lineTo(S71, y71); ag.stroke(); }
+        if (!plain71) {
+          ag.fillStyle = 'rgba(0,0,0,0.20)'; ag.fillRect(0, S71 - 92, S71, 92);
+          ag.strokeStyle = 'rgba(255,255,255,0.07)';
+          for (let x71 = 0; x71 <= S71; x71 += 9) { ag.beginPath(); ag.moveTo(x71, S71 - 92); ag.lineTo(x71, S71); ag.stroke(); }
+          ag.fillStyle = 'rgba(255,255,255,0.06)'; ag.fillRect(0, 0, S71, 64);
+          [258, 766].forEach(x71 => { ag.strokeStyle = 'rgba(0,0,0,0.4)'; ag.lineWidth = 3; ag.beginPath(); ag.moveTo(x71, 0); ag.lineTo(x71, S71); ag.stroke(); ag.strokeStyle = 'rgba(220,228,240,0.22)'; ag.lineWidth = 1; ag.setLineDash([7, 5]); ag.beginPath(); ag.moveTo(x71 + 5, 0); ag.lineTo(x71 + 5, S71); ag.stroke(); ag.setLineDash([]); });
+          ag.fillStyle = '#0a0b0d'; ag.fillRect(S71 / 2 - 8, 0, 16, S71);
+          ag.fillStyle = '#9aa0a8'; for (let y71 = 8; y71 < S71; y71 += 13) ag.fillRect(S71 / 2 - 6, y71, 12, 5);
+          if (ag.roundRect) { const slit71 = (cx71, cy71, fl71) => { ag.save(); ag.translate(cx71, cy71); ag.rotate(fl71 * 0.5); ag.fillStyle = 'rgba(0,0,0,0.55)'; ag.beginPath(); ag.roundRect(-52, -6, 104, 12, 6); ag.fill(); ag.restore(); }; slit71(372, 561, 1); slit71(652, 561, -1); }
+          ag.save(); ag.translate(432, 253); ag.rotate(-0.08); ag.scale(0.5, 0.5); ag.fillStyle = '#e8ecf2'; ag.beginPath(); ag.moveTo(46, -16); ag.bezierCurveTo(20, -8, -14, 0, -42, 8); ag.bezierCurveTo(-46, 12, -44, 18, -36, 20); ag.bezierCurveTo(-8, 12, 22, 2, 42, -8); ag.closePath(); ag.fill(); ag.restore(); // патч76: logoScale = current * 0.5, хвост вверх-вправо, без зеркала и флипа текстуры
+        }
+        const hgt = makeCanvas(S71, S71), hg = hgt.getContext('2d');
+        hg.fillStyle = '#808080'; hg.fillRect(0, 0, S71, S71);
+        hg.strokeStyle = 'rgba(255,255,255,0.17)';
+        for (let x71 = 0; x71 <= S71; x71 += 5) { hg.beginPath(); hg.moveTo(x71, 0); hg.lineTo(x71, S71); hg.stroke(); }
+        for (let y71 = 0; y71 <= S71; y71 += 5) { hg.beginPath(); hg.moveTo(0, y71); hg.lineTo(S71, y71); hg.stroke(); }
+        if (!plain71) {
+          hg.fillStyle = 'rgba(255,255,255,0.22)'; for (let x71 = 0; x71 <= S71; x71 += 9) hg.fillRect(x71, S71 - 92, 4, 92);
+          hg.fillStyle = 'rgba(0,0,0,0.5)'; hg.fillRect(254, 0, 5, S71); hg.fillRect(762, 0, 5, S71); hg.fillRect(S71 / 2 - 9, 0, 18, S71);
+          hg.fillStyle = 'rgba(255,255,255,0.55)'; for (let y71 = 8; y71 < S71; y71 += 13) hg.fillRect(S71 / 2 - 6, y71, 12, 5);
+          if (hg.roundRect) { const hslit71 = (cx71, cy71, fl71) => { hg.save(); hg.translate(cx71, cy71); hg.rotate(fl71 * 0.5); hg.fillStyle = 'rgba(0,0,0,0.55)'; hg.beginPath(); hg.roundRect(-52, -6, 104, 12, 6); hg.fill(); hg.restore(); }; hslit71(372, 561, 1); hslit71(652, 561, -1); } // патч76: прорезные карманы — углубление ткани в normal, без выступающей геометрии
+        }
+        const rgh = makeCanvas(S71, S71), rg = rgh.getContext('2d');
+        rg.fillStyle = 'rgb(117,117,117)'; rg.fillRect(0, 0, S71, S71); // патч83: база roughness 0.46 по ТЗ
+        if (!plain71) { rg.fillStyle = 'rgba(255,255,255,0.18)'; rg.fillRect(0, S71 - 92, S71, 92); rg.fillStyle = 'rgba(0,0,0,0.3)'; rg.fillRect(S71 / 2 - 8, 0, 16, S71); }
+        for (let i71 = 0; i71 < 2200; i71++) { rg.fillStyle = Math.random() < 0.5 ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)'; rg.fillRect(Math.random() * S71, Math.random() * S71, 3, 3); }
+        return { map: canvasTex(alb, true, 8), normalMap: canvasTex(normalFromHeight71(hgt, 2.0), false, 8), roughnessMap: canvasTex(rgh, false, 8) };
+      } catch (e71) { return null; } };
+      const jacketMaps71 = makeJacketMaps71(false, 1024);
+      const jacketMat = jacketMaps71 ? new THREE.MeshStandardMaterial({ map: jacketMaps71.map, normalMap: jacketMaps71.normalMap, normalScale: new THREE.Vector2(0.85, 0.85), roughnessMap: jacketMaps71.roughnessMap, roughness: 1.0, metalness: 0.05, envMapIntensity: 0.7, side: THREE.DoubleSide }) : new THREE.MeshStandardMaterial({ color: 0x23262b, roughness: 0.38, metalness: 0.05, envMapIntensity: 0.9 }); // патч71: технический нейлон, PBR 1024 (roughness база 0.48 картой)
+      const jacketPlainMaps71 = makeJacketMaps71(true, 512);
+      const jacketPlainMat71 = jacketPlainMaps71 ? new THREE.MeshStandardMaterial({ map: jacketPlainMaps71.map, normalMap: jacketPlainMaps71.normalMap, normalScale: new THREE.Vector2(0.85, 0.85), roughnessMap: jacketPlainMaps71.roughnessMap, roughness: 1.0, metalness: 0.05, envMapIntensity: 0.7 }) : jacketMat; // патч71: рукава/капюшон/воротник — чистый рипстоп без молнии торса
+      const makePantsMaps71 = (withLogo71) => { try { // патч71: PBR штанов 1024; withLogo — логотип на анатомическом левом бедре (u=0.25, верх)
+        const S71 = 1024;
+        const alb = makeCanvas(S71, S71), ag = alb.getContext('2d');
+        ag.fillStyle = '#0f1012'; ag.fillRect(0, 0, S71, S71);
+        for (let i71 = 0; i71 < 5200; i71++) { ag.fillStyle = Math.random() < 0.5 ? 'rgba(255,255,255,0.035)' : 'rgba(0,0,0,0.10)'; ag.fillRect(Math.random() * S71, Math.random() * S71, 2.5, 2.5); }
+        ag.strokeStyle = 'rgba(0,0,0,0.4)'; ag.lineWidth = 3; ag.beginPath(); ag.moveTo(S71 / 4, 0); ag.lineTo(S71 / 4, S71); ag.stroke(); ag.beginPath(); ag.moveTo(3 * S71 / 4, 0); ag.lineTo(3 * S71 / 4, S71); ag.stroke(); // швы по бокам ног
+        if (withLogo71) { ag.save(); ag.translate(S71 / 4, 190); ag.rotate(0.05); ag.fillStyle = '#e8ecf2'; ag.beginPath(); ag.moveTo(-34, 8); ag.bezierCurveTo(0, -20, 28, -18, 38, -3); ag.bezierCurveTo(11, 0, -15, 6, -28, 16); ag.bezierCurveTo(-34, 19, -37, 14, -34, 8); ag.fill(); ag.restore(); }
+        const hgt = makeCanvas(S71, S71), hg = hgt.getContext('2d');
+        hg.fillStyle = '#808080'; hg.fillRect(0, 0, S71, S71);
+        for (let i71 = 0; i71 < 5200; i71++) { hg.fillStyle = Math.random() < 0.5 ? 'rgba(255,255,255,0.13)' : 'rgba(0,0,0,0.16)'; hg.fillRect(Math.random() * S71, Math.random() * S71, 3, 3); }
+        hg.fillStyle = 'rgba(0,0,0,0.5)'; hg.fillRect(S71 / 4 - 3, 0, 5, S71); hg.fillRect(3 * S71 / 4 - 3, 0, 5, S71);
+        const rgh = makeCanvas(S71, S71), rg = rgh.getContext('2d');
+        rg.fillStyle = 'rgb(217,217,217)'; rg.fillRect(0, 0, S71, S71);
+        for (let i71 = 0; i71 < 2600; i71++) { rg.fillStyle = Math.random() < 0.5 ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)'; rg.fillRect(Math.random() * S71, Math.random() * S71, 3, 3); }
+        return { map: canvasTex(alb, true, 8), normalMap: canvasTex(normalFromHeight71(hgt, 1.4), false, 8), roughnessMap: canvasTex(rgh, false, 8) };
+      } catch (e71) { return null; } };
+      const pantsMaps71 = makePantsMaps71(false);
+      const pantsMat = pantsMaps71 ? new THREE.MeshStandardMaterial({ map: pantsMaps71.map, normalMap: pantsMaps71.normalMap, normalScale: new THREE.Vector2(0.7, 0.7), roughnessMap: pantsMaps71.roughnessMap, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.5 }) : new THREE.MeshStandardMaterial({ color: 0x17181c, roughness: 0.82 }); // патч71: плотный матовый трикотаж 0.85 картой
+      const pantsMapsL71 = makePantsMaps71(true);
+      const pantsMatL71 = pantsMapsL71 ? new THREE.MeshStandardMaterial({ map: pantsMapsL71.map, normalMap: pantsMapsL71.normalMap, normalScale: new THREE.Vector2(0.7, 0.7), roughnessMap: pantsMapsL71.roughnessMap, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.5 }) : pantsMat; // патч71: левое бедро (анатомич.) с логотипом
+      const shoeMat = new THREE.MeshStandardMaterial({ color: 0x0d0e11, roughness: 0.7, metalness: 0.05 });
+      const limb = (r1, r2, len) => { const g = new THREE.CylinderGeometry(r1, r2, len, 10); g.translate(0, -len / 2, 0); return g; };
+      performerLegs = [];
+      [-1, 1].forEach(sd => {
+        const hipG = new THREE.Group(); hipG.position.set(sd * 0.075, 0.95, 0); performerGrp.add(hipG); // патч73: посадка бёдер уже — под полой куртки
+        const thighProfP = [[0.037, -0.45], [0.043, -0.36], [0.048, -0.20], [0.050, -0.08], [0.039, 0.05]].map(p => new THREE.Vector2(p[0], p[1])); // патч66+74: бедро отдельно, уже по всему диаметру; верх заходит в таз
+        const thigh = new THREE.Mesh(sculptGeo(new THREE.LatheGeometry(thighProfP, 22), v => { if (v.z > 0) v.z += 0.004 * Math.exp(-Math.pow((v.y + 0.22) / 0.12, 2)); const gk71 = Math.exp(-Math.pow((v.y + 0.43) / 0.025, 2)); const rk71 = Math.hypot(v.x, v.z); if (rk71 > 1e-4) { const sk71 = 1 - 0.02 * gk71; v.x *= sk71; v.z *= sk71; if (v.z > 0 && Math.abs(v.x) < 0.014) v.z += 0.0035 * (1 - Math.abs(v.x) / 0.014); } }), sd > 0 ? pantsMatL71 : pantsMat); // патч71+78: бедро уже, стрелка штанов спереди; sd>0 = анатомически левая нога
+        thigh.position.set(sd * 0.005, 0, 0); thigh.castShadow = true; hipG.add(thigh); // патч73
+        const kneeG = new THREE.Group(); kneeG.position.set(sd * 0.02, -0.45, 0); kneeG.rotation.z = sd * 0.035; hipG.add(kneeG); hipG.userData.knee = kneeG; // патч66+73: коленный шарнир, стойка ровнее
+        // патч78: шарики на коленях убраны полностью — колено это просто ткань штанов в месте сгиба
+        const shinProfP = [[0.042, -0.47], [0.046, -0.38], [0.047, -0.22], [0.044, -0.08], [0.043, 0.0]].map(p => new THREE.Vector2(p[0], p[1]));
+        const shin = new THREE.Mesh(sculptGeo(new THREE.LatheGeometry(shinProfP, 22), v => { if (v.z < 0) v.z -= 0.007 * Math.exp(-Math.pow((v.y + 0.17) / 0.11, 2)); const st71 = Math.sin((v.y + 0.47) * 68) * Math.exp(-Math.pow((v.y + 0.435) / 0.035, 2)); const rs71 = Math.hypot(v.x, v.z); if (rs71 > 1e-4) { const ss71 = 1 + 0.022 * st71; v.x *= ss71; v.z *= ss71; if (v.z > 0 && Math.abs(v.x) < 0.014) v.z += 0.0035 * (1 - Math.abs(v.x) / 0.014); } }), pantsMat); // патч71+78: икра, стрелка штанов спереди голени
+        shin.castShadow = true; kneeG.add(shin);
+        const ankleCuff72 = new THREE.Mesh(new THREE.CylinderGeometry(0.050, 0.056, 0.06, 14), pantsMat); // патч75+78: манжет штанины поверх кроссовка
+        ankleCuff72.position.set(0, -0.448, 0.002); ankleCuff72.castShadow = true; kneeG.add(ankleCuff72);
+        const shoeG68 = new THREE.Group(); shoeG68.position.set(sd * 0.008, -0.49, 0.018); shoeG68.rotation.y = -sd * 0.06; kneeG.add(shoeG68); kneeG.userData.shoe = shoeG68; // патч68+75: группа кроссовка под центром голени на голеностопе
+        const soleMarker70 = new THREE.Object3D(); soleMarker70.position.set(0, -0.037, 0.01); shoeG68.add(soleMarker70); kneeG.userData.sole = soleMarker70; // патч70: маркер нижней точки подошвы (Ground Contact Solver)
+        let shoeBuilt70 = false;
+        try { // патч70: анатомический кроссовок — подошва экструзией по контуру стопы, объёмный верх, пятка; без плоских брусков
+          const soleShape70 = new THREE.Shape();
+          soleShape70.moveTo(-0.046, -0.120);
+          soleShape70.quadraticCurveTo(-0.055, -0.148, -0.028, -0.150);
+          soleShape70.lineTo(0.028, -0.150);
+          soleShape70.quadraticCurveTo(0.055, -0.148, 0.046, -0.120);
+          soleShape70.lineTo(0.052, -0.020);
+          soleShape70.quadraticCurveTo(0.057, 0.060, 0.048, 0.110);
+          soleShape70.quadraticCurveTo(0.040, 0.150, 0.0, 0.155);
+          soleShape70.quadraticCurveTo(-0.040, 0.150, -0.048, 0.110);
+          soleShape70.quadraticCurveTo(-0.057, 0.060, -0.052, -0.020);
+          soleShape70.closePath();
+          const soleGeo70 = new THREE.ExtrudeGeometry(soleShape70, { depth: 0.024, bevelEnabled: true, bevelThickness: 0.004, bevelSize: 0.004, bevelSegments: 1, curveSegments: 10 });
+          soleGeo70.rotateX(Math.PI / 2);
+          const sole70 = new THREE.Mesh(soleGeo70, new THREE.MeshStandardMaterial({ color: 0x0b0c0e, roughness: 0.85, metalness: 0.0 }));
+          sole70.position.set(0, -0.006, 0.005); sole70.castShadow = true; shoeG68.add(sole70);
+          const shoeTop70 = new THREE.Mesh(new THREE.SphereGeometry(0.062, 18, 12), shoeMat);
+          shoeTop70.scale.set(0.92, 0.55, 2.05); shoeTop70.position.set(0, 0.010, 0.008); shoeTop70.castShadow = true; shoeG68.add(shoeTop70);
+          const heel70 = new THREE.Mesh(new THREE.SphereGeometry(0.052, 14, 10), shoeMat);
+          heel70.scale.set(0.92, 0.72, 0.95); heel70.position.set(0, 0.004, -0.082); heel70.castShadow = true; shoeG68.add(heel70);
+          const podMat71 = new THREE.MeshPhysicalMaterial({ color: 0x23262d, roughness: 0.28, metalness: 0.1, envMapIntensity: 1.2 }); // патч71: воздушные подушки VaporMax
+          for (let pz71 = -0.115; pz71 <= 0.118; pz71 += 0.047) { [-1, 1].forEach(px71 => { const pod71 = new THREE.Mesh(new THREE.SphereGeometry(0.026, 12, 9), podMat71); pod71.scale.set(0.55, 0.5, 1.25); pod71.position.set(px71 * 0.047, -0.040, pz71); shoeG68.add(pod71); }); }
+          // патч72: поднятый язычок кроссовка убран — странно торчал над шнуровкой
+          // патч73: торчавший «язык» со шнурками-планками убран полностью — чистый верх кроссовка
+          const toe71 = new THREE.Mesh(new THREE.SphereGeometry(0.050, 14, 10), shoeMat); // патч71: зауженный носок
+          toe71.scale.set(0.88, 0.5, 1.1); toe71.position.set(0, 0.002, 0.105); toe71.castShadow = true; shoeG68.add(toe71);
+          shoeBuilt70 = true;
+        } catch (e70) { shoeBuilt70 = false; }
+        if (!shoeBuilt70) { const sole68f = new THREE.Mesh(new THREE.BoxGeometry(0.125, 0.028, 0.30), new THREE.MeshStandardMaterial({ color: 0x0b0c0e, roughness: 0.9, metalness: 0.0 })); sole68f.position.set(0, -0.021, 0.005); sole68f.castShadow = true; shoeG68.add(sole68f); const shoeTop68f = new THREE.Mesh(new THREE.SphereGeometry(0.062, 18, 12), shoeMat); shoeTop68f.scale.set(0.92, 0.55, 2.05); shoeTop68f.position.set(0, 0.010, 0.008); shoeTop68f.castShadow = true; shoeG68.add(shoeTop68f); } // патч70: фолбэк патча68
+        performerLegs.push(hipG);
+      });
+      const pelvisP = new THREE.Mesh(new THREE.CylinderGeometry(0.10, 0.098, 0.15, 16), pantsMat); // патч72+74: поясной блок таза уже — внутри куртки с запасом, без мяча между ног
+      pelvisP.position.set(0, 0.875, 0); pelvisP.scale.set(1, 1, 1); pelvisP.castShadow = true;
+      performerGrp.add(pelvisP); performerGrp.userData.pelvisP = pelvisP; // патч68: доступ к тазу из updatePerformer (проседание на uKick)
+      const upperG = new THREE.Group(); upperG.position.set(0, 0.82, 0); performerGrp.add(upperG); performerGrp.userData.upperG = upperG; // патч68: пивот талии — торс/руки/голова качаются вместе, микрофон следует за ртом
+      const makeTorsoGeo71 = (yBot71, yTop71, radAdd71) => { // патч71: параметрический торс: сечения (y, полуширина, глубина, смещение центра) + направленные складки ткани (детерминированно)
+        const levels71 = [
+          [-0.380, 0.208, 0.210, 0.000], [-0.360, 0.208, 0.210, 0.000], [-0.300, 0.208, 0.209, 0.000], [-0.220, 0.208, 0.208, 0.001],
+          [-0.150, 0.208, 0.205, 0.001], [-0.098, 0.208, 0.205, 0.000], [-0.090, 0.208, 0.203, 0.000], [-0.045, 0.208, 0.200, 0.001],
+          [0.000, 0.206, 0.190, 0.001], [0.040, 0.206, 0.184, 0.001], [0.120, 0.208, 0.174, 0.002],
+          [0.220, 0.194, 0.158, 0.002], [0.340, 0.203, 0.161, 0.004], [0.520, 0.211, 0.167, 0.004], // патч77+81: цельный профиль; пола ниже колен ПРЯМАЯ — ширина подола равна ширине у бёдер, без расширения
+          [0.640, 0.216, 0.160, 0.000], [0.720, 0.212, 0.148, -0.004], [0.780, 0.148, 0.112, -0.004], // патч72: плечевой пояс шире, линия плеча ровнее
+          [0.808, 0.078, 0.072, -0.002], [0.815, 0.001, 0.001, 0.000]
+        ];
+        const SEG71 = 64, ROWS71 = Math.max(4, Math.round(44 * (yTop71 - yBot71) / 1.195));
+        const band71 = (y, c, w) => { const d = Math.abs(y - c) / w; return d >= 1 ? 0 : 0.5 + 0.5 * Math.cos(d * Math.PI); };
+        const prof71 = y => {
+          const L = levels71; let i = 0; while (i < L.length - 2 && y > L[i + 1][0]) i++;
+          const a = L[i], b = L[i + 1], t = Math.max(0, Math.min(1, (y - a[0]) / Math.max(1e-5, b[0] - a[0]))), s = 0.5 - 0.5 * Math.cos(t * Math.PI);
+          return [a[1] + (b[1] - a[1]) * s, a[2] + (b[2] - a[2]) * s, a[3] + (b[3] - a[3]) * s];
+        };
+        const wr71 = (a, y) => {
+          let w = 0;
+          w += 0.006 * Math.sin(a * 9 + y * 5) * band71(y, -0.03, 0.09); // патч73: поясная складка у нового подола
+          w += 0.005 * Math.sin(a * 5 - y * 20 + 1.3) * (0.6 + 0.4 * Math.sin(a * 2 + 0.7)) * band71(y, 0.35, 0.16);
+          w += 0.004 * Math.sin(a * 7 + 2.0) * band71(y, 0.52, 0.13);
+          w += 0.0032 * Math.sin(y * 38 + Math.sin(a * 3) * 2.2) * band71(y, 0.66, 0.11);
+          w += 0.004 * Math.max(0, Math.sin(a)) * band71(y, 0.45, 0.25);
+          return w;
+        };
+        const pos71 = [], uv71 = [], idx71 = [];
+        for (let r71 = 0; r71 <= ROWS71; r71++) {
+          const y71 = yBot71 + (r71 / ROWS71) * (yTop71 - yBot71), pr71 = prof71(Math.max(-0.38, Math.min(0.815, y71))), rx71 = Math.max(0.0005, pr71[0] + radAdd71), rz71 = Math.max(0.0005, pr71[1] + radAdd71), cz71 = pr71[2]; // патч73: диапазон от подола -0.09 до ворота 0.815
+          for (let s71 = 0; s71 <= SEG71; s71++) {
+            const a71 = (s71 / SEG71) * Math.PI * 2, sa = Math.sin(a71), ca = Math.cos(a71);
+            const w71 = wr71(a71, y71);
+            const px = (rx71 + w71) * sa, pz = cz71 + (rz71 + w71 * 0.9) * ca;
+            const py = y71 - Math.abs(sa) * rx71 * 0.17 * Math.max(0, Math.min(1, (y71 - 0.62) / 0.16)); // патч72: покатость плеча уменьшена вдвое
+            pos71.push(px, py, pz);
+            uv71.push(0.5 + s71 / SEG71, (y71 + 0.38) / 1.195); // патч73
+          }
+        }
+        for (let r71 = 0; r71 < ROWS71; r71++) for (let s71 = 0; s71 < SEG71; s71++) {
+          const a0 = r71 * (SEG71 + 1) + s71, b0 = a0 + SEG71 + 1;
+          idx71.push(a0, a0 + 1, b0, a0 + 1, b0 + 1, b0);
+        }
+        const g71 = new THREE.BufferGeometry();
+        g71.setAttribute('position', new THREE.Float32BufferAttribute(pos71, 3));
+        g71.setAttribute('uv', new THREE.Float32BufferAttribute(uv71, 2));
+        g71.setIndex(idx71);
+        g71.computeVertexNormals();
+        return g71;
+      };
+      const torso = new THREE.Mesh(makeTorsoGeo71(-0.38, 0.815, 0), jacketMat); // патч71+77: куртка одним цельным мешем от ворота до подола
+      torso.position.set(0, 0, 0); torso.scale.set(1, 1, 1); torso.castShadow = true; // патч71: радиусы запечены в геометрию
+      performerTorsoM = torso;
+      upperG.add(torso); // патч68: торс в верхнем пивоте
+      // патч77: отдельная юбка отменена — низ куртки часть цельного торса; резинка-подол на торсе
+      const hemBand = new THREE.Mesh(new THREE.TorusGeometry(0.196, 0.016, 8, 40), new THREE.MeshStandardMaterial({ color: 0x14161a, roughness: 0.62, metalness: 0.02 })); // патч68+71: резинка плотно к корпусу, под новые радиусы торса
+      hemBand.position.set(0, -0.355, 0); hemBand.rotation.x = Math.PI / 2; hemBand.scale.set(1.0, 1.01, 1); upperG.add(hemBand); // патч71+77: резинка у подола цельного торса
+      // патч70: карманы убраны — серые прямоугольники на животе нарушали силуэт (аудит FINAL POLISH п.5)
+      // патч76: отдельная коробка молнии убрана — единая непрерывная молния идёт по UV-оси u=0.5 в текстуре торса и юбки (один генератор профиля), сегменты больше не расходятся при поворотах
+      const zipSlider69 = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.034, 0.010), new THREE.MeshStandardMaterial({ color: 0x9aa0a8, metalness: 0.9, roughness: 0.22 })); // патч69: бегунок молнии
+      zipSlider69.position.set(0, 0.60, 0.165); zipSlider69.rotation.x = -0.05; upperG.add(zipSlider69); // патч70
+      // патч71: логотип-свуш теперь в albedo-текстуре торса (анатомически правая грудь), плоскость-наклейка удалена
+      const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.11, 0.09, 12), jacketPlainMat71); // патч71
+      collar.position.set(0, 0.78, 0.01); upperG.add(collar); // патч68
+      const collarRim69 = new THREE.Mesh(new THREE.TorusGeometry(0.096, 0.013, 8, 20), jacketPlainMat71); // патч69: рельеф воротника-стойки
+      collarRim69.position.set(0, 0.822, 0.01); collarRim69.rotation.x = Math.PI / 2; collarRim69.scale.set(1, 0.92, 1); upperG.add(collarRim69);
+      const hood71 = new THREE.Group(); hood71.position.set(0, 0.665, -0.028); upperG.add(hood71); // патч71+72: капюшон ниже и ближе к спине — без горба
+      const hoodShell71 = new THREE.Mesh(new THREE.SphereGeometry(0.13, 20, 14, 2.86, 3.7, 0.45, 1.75), jacketPlainMat71); // патч72
+      hoodShell71.scale.set(0.98, 0.82, 0.88); hoodShell71.castShadow = true; hood71.add(hoodShell71); // патч72: оболочка площе, не выступает за спину
+      const hoodRim71 = new THREE.Mesh(new THREE.TorusGeometry(0.112, 0.021, 10, 24), jacketPlainMat71);
+      hoodRim71.position.set(0, 0.055, 0.012); hoodRim71.rotation.x = 1.18; hoodRim71.scale.set(1.02, 0.94, 1); hood71.add(hoodRim71);
+      const hoodInner71 = new THREE.Mesh(new THREE.CircleGeometry(0.092, 20), new THREE.MeshStandardMaterial({ color: 0x0c0d10, roughness: 0.95 }));
+      hoodInner71.position.set(0, 0.02, -0.052); hoodInner71.rotation.x = -0.85; hood71.add(hoodInner71);
+      [-1, 1].forEach(ds71 => { const curve71 = new THREE.CatmullRomCurve3([new THREE.Vector3(ds71 * 0.038, 0.805, 0.072), new THREE.Vector3(ds71 * 0.053, 0.725, 0.112), new THREE.Vector3(ds71 * 0.046, 0.645, 0.152), new THREE.Vector3(ds71 * 0.056, 0.585, 0.156)]); const cord71 = new THREE.Mesh(new THREE.TubeGeometry(curve71, 14, 0.0055, 6), new THREE.MeshStandardMaterial({ color: 0x2e3238, roughness: 0.85 })); upperG.add(cord71); }); // патч71: шнурки капюшона со свисанием
+      // шарнирные руки: левая с микрофоном у рта, правая качает в зал (анимация — updatePerformer, патч50)
+      const handMat68 = skinPlainMat.clone ? skinPlainMat.clone() : skinPlainMat; handMat68.bumpScale = 0.03; handMat68.polygonOffset = true; handMat68.polygonOffsetFactor = 1; handMat68.polygonOffsetUnits = 2; // патч68: единый телесный материал кистей — bump ниже + polygonOffset (без полос/z-fight при повороте камеры)
+      const mkArmP = (side, withMic) => {
+        const shG = new THREE.Group(); shG.position.set(side * (withMic ? 0.20 : 0.205), withMic ? 0.675 : 0.68, 0); upperG.add(shG); // патч82: пивот утоплен внутрь торса (микрофонная сторона глубже) — рукав выходит из корпуса; патч68+77: плечо в верхнем пивоте
+        // патч73: круглые шары на плечах убраны — рукав выходит из торса напрямую
+                const upProfP = [[0.043, -0.32], [0.048, -0.26], [0.056, -0.18], [0.063, -0.09], [0.056, -0.03], [0.018, 0.0]].map(p => new THREE.Vector2(p[0], p[1]));
+        const upM = new THREE.Mesh(sculptGeo(new THREE.LatheGeometry(upProfP, 22), v => { const g71 = Math.exp(-Math.pow((v.y + 0.055) / 0.018, 2)); const r71 = Math.hypot(v.x, v.z); if (r71 > 1e-4) { const s71 = 1 - 0.10 * g71; v.x *= s71; v.z *= s71; } }), jacketPlainMat71); upM.castShadow = true; shG.add(upM); // патч71: плечевой шов рукава
+        const elG = new THREE.Group(); elG.position.set(0, -0.32, 0); shG.add(elG);
+        const elbM = new THREE.Mesh(new THREE.SphereGeometry(0.05, 10, 8), jacketPlainMat71);
+        elbM.castShadow = true; elG.add(elbM);
+        const foProfP = [[0.027, -0.30], [0.031, -0.27], [0.039, -0.21], [0.046, -0.13], [0.050, -0.05], [0.045, 0.0]].map(p => new THREE.Vector2(p[0], p[1]));
+        const foM = new THREE.Mesh(sculptGeo(new THREE.LatheGeometry(foProfP, 22), v => { if (v.z > 0) v.z -= 0.008 * Math.exp(-Math.pow((v.y + 0.045) / 0.03, 2)); }), jacketPlainMat71); foM.castShadow = true; elG.add(foM); // патч71: залом локтя на внутренней стороне
+        const cuff69 = new THREE.Mesh(new THREE.TorusGeometry(0.035, 0.011, 8, 20), jacketPlainMat71); // патч69: объёмная манжета рукава
+        cuff69.rotation.x = Math.PI / 2; cuff69.position.set(0, -0.293, 0); elG.add(cuff69);
+        const handPartsL = [];
+        const palmGeoH = sculptGeo(new THREE.SphereGeometry(0.05, 20, 14), v => { v.x *= 0.84; v.y *= 1.12; v.z *= 0.36; });
+        palmGeoH.translate(0, -0.352, 0);
+        handPartsL.push({ geo: palmGeoH });
+        const curl1 = 0.34, curl2 = 0.55;
+        const d1H = [0, -Math.cos(curl1), Math.sin(curl1)];
+        for (let i = 0; i < 4; i++) {
+          const off = (i - 1.5) * 0.0195;
+          const lens = [0.046, 0.040, 0.045, 0.036][i];
+          const baseH = [off, -0.400, 0.004];
+          const j2H = [baseH[0], baseH[1] + d1H[1] * lens, baseH[2] + d1H[2] * lens];
+          const pG = new THREE.CylinderGeometry(0.0098, 0.0083, lens, 8); pG.translate(0, -lens / 2, 0); if (pG.rotateX) pG.rotateX(-curl1);
+          handPartsL.push({ geo: pG, x: baseH[0], y: baseH[1], z: baseH[2] });
+          handPartsL.push({ geo: new THREE.SphereGeometry(0.0093, 8, 6), x: baseH[0], y: baseH[1], z: baseH[2] });
+          const l2H = lens * 0.78;
+          const dG = new THREE.CylinderGeometry(0.0083, 0.0060, l2H, 8); dG.translate(0, -l2H / 2, 0); if (dG.rotateX) dG.rotateX(-(curl1 + curl2));
+          handPartsL.push({ geo: dG, x: j2H[0], y: j2H[1], z: j2H[2] });
+          handPartsL.push({ geo: new THREE.SphereGeometry(0.0078, 8, 6), x: j2H[0], y: j2H[1], z: j2H[2] });
+        }
+        const thBaseH = [-side * 0.040, -0.330, 0.010];
+        const thDirH = new THREE.Vector3(side * 0.42, -0.78, 0.47).normalize();
+        const thGeo1H = new THREE.CylinderGeometry(0.0105, 0.0092, 0.038, 8); thGeo1H.translate(0, -0.019, 0);
+        if (thGeo1H.rotateX && thGeo1H.rotateZ) { thGeo1H.rotateX(-0.55); thGeo1H.rotateZ(side * 0.45); }
+        handPartsL.push({ geo: thGeo1H, x: thBaseH[0], y: thBaseH[1], z: thBaseH[2] });
+        const thJH = [thBaseH[0] + thDirH.x * 0.038, thBaseH[1] + thDirH.y * 0.038, thBaseH[2] + thDirH.z * 0.038];
+        const thGeo2H = new THREE.CylinderGeometry(0.0092, 0.0072, 0.030, 8); thGeo2H.translate(0, -0.015, 0);
+        if (thGeo2H.rotateX && thGeo2H.rotateZ) { thGeo2H.rotateX(-0.85); thGeo2H.rotateZ(side * 0.30); }
+        handPartsL.push({ geo: thGeo2H, x: thJH[0], y: thJH[1], z: thJH[2] });
+        handPartsL.push({ geo: new THREE.SphereGeometry(0.0082, 8, 6), x: thJH[0], y: thJH[1], z: thJH[2] });
+        const handG = new THREE.Group(); handG.position.set(0, -0.30, 0); elG.add(handG); // патч66: кисть — дочерняя группа предплечья (запястье)
+        const handM = new THREE.Mesh(mergeParts(handPartsL), handMat68); // патч68
+        handM.position.y = 0.30; handM.castShadow = true; handG.add(handM);
+        if (withMic) {
+          const micG = new THREE.Group(); micG.position.set(0, -0.044, 0.026); micG.rotation.x = -1.20; micG.rotation.z = 0.58; handG.add(micG); // патч84: FK по силуэту image-309 — микрофон горизонтально; патч82: add(micG) возвращён из комментария (патч69 съел его — микрофона не было в сцене) + микродоведка FK; капсюль сбоку/снизу от рта
+          const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.017, 0.16, 8), new THREE.MeshStandardMaterial({ color: 0x17181a, roughness: 0.45, metalness: 0.3 }));
+          handle.position.set(0, -0.07, 0); micG.add(handle);
+          const mhead = new THREE.Mesh(new THREE.SphereGeometry(0.033, 12, 10), new THREE.MeshStandardMaterial({ color: 0x232427, roughness: 0.9 }));
+          mhead.position.set(0, -0.165, 0); micG.add(mhead);
+        }
+        return { sh: shG, el: elG, hand: handG }; // патч66: иерархия плечо→локоть→кисть
+      };
+      performerArms = { r: mkArmP(-1, false), l: mkArmP(1, true) }; // патч71: АНАТОМИЧЕСКАЯ левая (+x локально) = микрофон (экранно справа из зала); правая (−x) = beat-pump
+      const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.06, 0.22, 10), skinPlainMat); // патч66: шея длиннее — лицо и рот выше воротника
+      neck.position.set(0, 0.84, 0);
+      upperG.add(neck); // патч68: шея в верхнем пивоте
+      // патч72: трапециевидный «горб» убран — шея переходит в воротник без выступающего цилиндра
+      performerHead = new THREE.Group();
+      performerHead.position.set(0, 0.97, 0); // патч66+68: голова поднята на 0.13 над воротником; в upperG это 1.79-0.82
+            const headGeoH = sculptGeo(new THREE.SphereGeometry(0.105, 44, 32), v => { // патч69: скулы/углы челюсти/надбровье/подбородок/виски
+        const ny = v.y / 0.105;
+        v.y *= 1.10;
+        const jawT = Math.min(1, Math.max(0, (-ny - 0.05) / 0.85));
+        if (v.z > -0.02) { const kw = 1 - 0.26 * jawT * jawT; v.x *= kw; }
+        if (v.y < -0.055 && v.z > 0.02) v.z += 0.010 * Math.min(1, (-v.y - 0.055) / 0.05);
+        const gauH = (cx, cy, cz, r) => { const dx = v.x - cx, dy = v.y - cy, dz = v.z - cz; return Math.exp(-(dx * dx + dy * dy + dz * dz) / (r * r)); };
+        const cheekH = gauH(0.062, -0.012, 0.055, 0.045) + gauH(-0.062, -0.012, 0.055, 0.045);
+        v.x += Math.sign(v.x) * 0.006 * cheekH; v.z += 0.004 * cheekH;
+        v.z += 0.004 * gauH(0, 0.038, 0.085, 0.05);
+        v.z -= 0.005 * (gauH(0.037, 0.016, 0.082, 0.030) + gauH(-0.037, 0.016, 0.082, 0.030));
+        { const jaw69 = gauH(0.072, -0.048, -0.005, 0.040) + gauH(-0.072, -0.048, -0.005, 0.040); v.x += Math.sign(v.x) * 0.005 * jaw69;
+          v.z += 0.005 * gauH(0, 0.047, 0.088, 0.046);
+          v.z += 0.005 * gauH(0, -0.096, 0.055, 0.040); v.y -= 0.002 * gauH(0, -0.096, 0.055, 0.040);
+          const temple69 = gauH(0.086, 0.048, 0.020, 0.042) + gauH(-0.086, 0.048, 0.020, 0.042); v.x -= Math.sign(v.x) * 0.003 * temple69; }
+        if (v.z > 0.05 && Math.abs(v.x) < 0.020 && v.y > -0.045 && v.y < 0.045) v.x *= 0.82;
+      });
+      const head = new THREE.Mesh(headGeoH, skinMatHero);
+      head.scale.set(0.92, 1.14, 0.98); head.castShadow = true;
+      performerHead.add(head); head.userData.face67 = 'head'; // патч67: голова — носитель текстуры лица
+      const hairTexH = (() => {
+        try {
+          const cv = makeCanvas(256, 256); const g2 = cv.getContext('2d');
+          g2.fillStyle = '#241a12'; g2.fillRect(0, 0, 256, 256);
+          for (let i = 0; i < 2600; i++) {
+            g2.strokeStyle = Math.random() < 0.5 ? 'rgba(70,52,34,0.5)' : 'rgba(12,8,5,0.6)';
+            const x = Math.random() * 256, y = Math.random() * 256;
+            g2.beginPath(); g2.moveTo(x, y); g2.lineTo(x + (Math.random() - 0.5) * 3, y + 4 + Math.random() * 5); g2.stroke();
+          }
+          return canvasTex(cv, true, 4);
+        } catch (e) { return null; }
+      })();
+      const hair = new THREE.Mesh(new THREE.SphereGeometry(0.110, 24, 16, 0, Math.PI * 2, 0, 1.85), new THREE.MeshStandardMaterial({ color: 0xffffff, map: hairTexH, roughness: 0.88 }));
+      hair.position.set(0, 0.012, -0.008); hair.scale.set(0.90, 1.02, 0.94);
+      performerHead.add(hair);
+      const knitNormal69 = (() => { try { // патч69+71: процедурная normalMap вязки 512 (ребра + ряды + шум)
+        const cv = makeCanvas(512, 256); const g2 = cv.getContext('2d'); const img = g2.createImageData(512, 256); const hh = new Float32Array(512 * 256);
+        for (let y69 = 0; y69 < 256; y69++) for (let x69 = 0; x69 < 512; x69++) hh[y69 * 512 + x69] = (Math.sin(x69 / 512 * Math.PI * 2 * 32) * 0.5 + 0.5) * 0.7 + (y69 % 16 < 8 ? 0.35 : 0.65) * 0.3 + Math.random() * 0.12;
+        for (let y69 = 0; y69 < 256; y69++) for (let x69 = 0; x69 < 512; x69++) {
+          const nx69 = (hh[y69 * 512 + ((x69 + 511) % 512)] - hh[y69 * 512 + ((x69 + 1) % 512)]) * 2.2;
+          const ny69 = (hh[((y69 + 255) % 256) * 512 + x69] - hh[((y69 + 1) % 256) * 512 + x69]) * 2.2;
+          const il69 = 1 / Math.hypot(nx69, ny69, 1), i69 = (y69 * 512 + x69) * 4;
+          img.data[i69] = (nx69 * il69 * 0.5 + 0.5) * 255; img.data[i69 + 1] = (ny69 * il69 * 0.5 + 0.5) * 255; img.data[i69 + 2] = (il69 * 0.5 + 0.5) * 255; img.data[i69 + 3] = 255;
+        }
+        g2.putImageData(img, 0, 0); const t69 = canvasTex(cv, false, 4); t69.repeat.set(4, 2); return t69;
+      } catch (e69) { return null; } })();
+      const cap72 = new THREE.Group(); performerHead.add(cap72); // патч73: КЕПКА (не шапка) — красный купол и козырёк вперёд над лбом
+      const capMat72 = new THREE.MeshStandardMaterial({ color: 0xe01424, roughness: 0.68, metalness: 0.0, emissive: 0x2b0408, emissiveIntensity: 1.0, envMapIntensity: 0.8, normalMap: knitNormal69, normalScale: new THREE.Vector2(0.3, 0.3) }); // патч85: кепка краснее/ярче — алый + лёгкий emissive, чтобы не бледнела на фоне красного экрана
+      const capDome72 = new THREE.Mesh(new THREE.SphereGeometry(0.112, 24, 16, 0, Math.PI * 2, 0, 1.62), capMat72);
+      capDome72.position.set(0, 0.030, -0.004); capDome72.scale.set(0.94, 0.92, 0.98); capDome72.castShadow = true; cap72.add(capDome72); capDome72.userData.face67 = 'cap';
+      const capBtn72 = new THREE.Mesh(new THREE.SphereGeometry(0.013, 10, 8), capMat72);
+      capBtn72.position.set(0, 0.130, -0.004); cap72.add(capBtn72); capBtn72.userData.face67 = 'cap';
+      const brimShape72 = new THREE.Shape();
+      brimShape72.moveTo(-0.052, 0); brimShape72.quadraticCurveTo(-0.078, 0.062, -0.060, 0.114); brimShape72.quadraticCurveTo(0, 0.150, 0.060, 0.114); brimShape72.quadraticCurveTo(0.078, 0.062, 0.052, 0); // патч73+74: козырёк длиннее
+      const brimGeo72 = new THREE.ExtrudeGeometry(brimShape72, { depth: 0.007, bevelEnabled: true, bevelThickness: 0.002, bevelSize: 0.003, bevelSegments: 1, curveSegments: 12 });
+      const brim72 = new THREE.Mesh(brimGeo72, capMat72);
+      brim72.rotation.x = Math.PI / 2 - 0.10; brim72.position.set(0, 0.062, 0.048); brim72.castShadow = true; cap72.add(brim72); brim72.userData.face67 = 'cap'; // патч73: козырёк вперёд, передний край чуть вверх надо лбом
+      const capBand72 = new THREE.Mesh(new THREE.TorusGeometry(0.107, 0.008, 8, 28), capMat72);
+      capBand72.rotation.x = Math.PI / 2; capBand72.position.set(0, 0.028, -0.004); capBand72.scale.set(0.98, 1.02, 1); capBand72.castShadow = true; cap72.add(capBand72); capBand72.userData.face67 = 'cap'; // патч81: кромка кепки по голове — плотная посадка без зазора
+      const visorEnv69 = (() => { try { // патч69: env-карта сцены для визора (красные/оранжевые огни зала и пиротехники)
+        const cv = makeCanvas(256, 128); const g2 = cv.getContext('2d');
+        g2.fillStyle = '#04050a'; g2.fillRect(0, 0, 256, 128);
+        const blob69 = (x69, y69, r69, c69) => { const gr69 = g2.createRadialGradient(x69, y69, 0, x69, y69, r69); gr69.addColorStop(0, c69); gr69.addColorStop(1, 'rgba(0,0,0,0)'); g2.fillStyle = gr69; g2.beginPath(); g2.arc(x69, y69, r69, 0, 6.3); g2.fill(); };
+        blob69(48, 74, 42, 'rgba(255,60,30,0.95)'); blob69(190, 58, 36, 'rgba(255,120,40,0.9)'); blob69(128, 18, 55, 'rgba(190,210,255,0.55)'); blob69(230, 96, 26, 'rgba(255,40,60,0.8)'); blob69(90, 100, 22, 'rgba(255,180,90,0.7)');
+        g2.fillStyle = 'rgba(255,255,255,0.85)'; g2.fillRect(30, 8, 60, 5); g2.fillRect(170, 6, 44, 4);
+        const t69 = canvasTex(cv, true, 2); t69.mapping = THREE.EquirectangularReflectionMapping; return t69;
+      } catch (e69) { return null; } })();
+      const visor69 = new THREE.Group(); visor69.position.set(0, 0.012, 0); visor69.rotation.x = -0.05; performerHead.add(visor69); // патч69+70: LED-визор ниже — верх не достаёт до отворота бини
+      const visorMat69 = new THREE.MeshPhysicalMaterial({ color: 0x111318, metalness: 0.9, roughness: 0.08, envMap: visorEnv69, envMapIntensity: 1.7, side: THREE.DoubleSide });
+      const visorLens69 = new THREE.Mesh(new THREE.CylinderGeometry(0.118, 0.118, 0.036, 24, 1, true, -0.98, 1.96), visorMat69); // патч70: высота линзы 0.036
+      visor69.add(visorLens69); visorLens69.userData.face67 = 'cap';
+      const visorRimMat69 = new THREE.MeshStandardMaterial({ color: 0x0c0d10, roughness: 0.35, metalness: 0.6 });
+      [0.0185, -0.0185].forEach(yo69 => { const rim69 = new THREE.Mesh(new THREE.CylinderGeometry(0.119, 0.119, 0.007, 24, 1, true, -1.0, 2.0), visorRimMat69); rim69.position.y = yo69; visor69.add(rim69); rim69.userData.face67 = 'cap'; }); // патч70: оправы вплотную к линзе
+      const visorBridge69 = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.008, 0.024), visorRimMat69);
+      visorBridge69.position.set(0, 0.012, 0.114); visor69.add(visorBridge69); visorBridge69.userData.face67 = 'cap';
+      [-1, 1].forEach(ts69 => { const temple69 = new THREE.Mesh(new THREE.BoxGeometry(0.011, 0.006, 0.095), visorRimMat69); temple69.position.set(ts69 * 0.108, 0.014, 0.048); temple69.rotation.y = -ts69 * 0.38; visor69.add(temple69); temple69.userData.face67 = 'cap'; });
+      const mouthG69 = new THREE.Group(); mouthG69.position.set(0, -0.0645, 0.0875); performerHead.add(mouthG69); mouthG69.userData.face67 = 'cap'; mouthG69.userData.isMouth69 = true; // патч69+73: рот глубже в лице // патч69: аудиореактивный рот (lip-sync по uMid)
+      const mouthCav69 = new THREE.Mesh(new THREE.SphereGeometry(0.02, 16, 12), new THREE.MeshStandardMaterial({ color: 0x240b08, roughness: 0.55 })); // патч73: полость рта темнее
+      mouthCav69.scale.set(1.15, 0.30, 0.32); mouthCav69.position.set(0, 0, -0.005); mouthG69.add(mouthCav69); mouthCav69.userData.face67 = 'cap'; // патч73: уплощена и втоплена — не читается «языком»
+      const mouthLip69 = new THREE.Mesh(new THREE.TorusGeometry(0.0195, 0.0045, 8, 20), new THREE.MeshPhysicalMaterial({ color: 0x8a4a3e, roughness: 0.5, sheen: 0.4, sheenColor: new THREE.Color(0xff8a70) }));
+      mouthLip69.scale.set(1.15, 0.42, 1); mouthG69.add(mouthLip69); mouthLip69.userData.face67 = 'cap';
+      mouthG69.scale.y = 0.32;
+      const noseBridgeH = new THREE.Mesh(sculptGeo(new THREE.SphereGeometry(0.02, 14, 12), v => { v.x *= 0.62; v.y *= 1.25; v.z *= 0.85; }), skinMatHero);
+      noseBridgeH.position.set(0, -0.016, 0.096); performerHead.add(noseBridgeH);
+      const eyeWhiteMatH = new THREE.MeshPhysicalMaterial({ color: 0xf2ece2, roughness: 0.18, clearcoat: 0.7, clearcoatRoughness: 0.25 });
+      const irisMatH = new THREE.MeshBasicMaterial({ map: irisTexHero });
+      const browMatH = new THREE.MeshStandardMaterial({ color: 0x281a10, roughness: 0.95 });
+      [-1, 1].forEach(es => {
+        const wingH = new THREE.Mesh(new THREE.SphereGeometry(0.0085, 10, 8), skinMatHero);
+        wingH.position.set(es * 0.0105, -0.033, 0.090); wingH.scale.set(1, 0.8, 0.9); performerHead.add(wingH);
+        const eyeH = new THREE.Mesh(new THREE.SphereGeometry(0.0115, 14, 10), eyeWhiteMatH);
+        eyeH.position.set(es * 0.037, 0.017, 0.089); performerHead.add(eyeH);
+        const irisH = new THREE.Mesh(new THREE.CircleGeometry(0.0062, 16), irisMatH);
+        irisH.position.set(es * 0.037, 0.017, 0.0995); performerHead.add(irisH);
+        const browH = new THREE.Mesh(new THREE.CylinderGeometry(0.0055, 0.0042, 0.042, 8), browMatH);
+        browH.position.set(es * 0.038, 0.047, 0.092); browH.rotation.set(0.25, 0, Math.PI / 2 - es * 0.16); browH.scale.set(1, 1, 0.55);
+        performerHead.add(browH);
+        const earP = new THREE.Mesh(new THREE.SphereGeometry(0.022, 10, 8), skinMatHero);
+        earP.position.set(es * 0.098, -0.005, 0); earP.scale.set(0.45, 0.85, 0.62); performerHead.add(earP); earP.userData.face67 = 'head'; // патч67: 3D-уши оставляем
+      });
+      const lipMatH = new THREE.MeshPhysicalMaterial({ color: 0xa55c50, roughness: 0.42, sheen: 0.5, sheenColor: new THREE.Color(0xff8a70) });
+      const lipUpH = new THREE.Mesh(new THREE.SphereGeometry(0.016, 14, 10), lipMatH);
+      lipUpH.position.set(0, -0.059, 0.089); lipUpH.scale.set(1.18, 0.40, 0.55); performerHead.add(lipUpH);
+      const lipLoH = new THREE.Mesh(new THREE.SphereGeometry(0.015, 14, 10), lipMatH);
+      lipLoH.position.set(0, -0.069, 0.087); lipLoH.scale.set(1.02, 0.36, 0.5); performerHead.add(lipLoH);
+      const mouthLineH = new THREE.Mesh(new THREE.BoxGeometry(0.027, 0.0032, 0.004), new THREE.MeshStandardMaterial({ color: 0x4a2420, roughness: 0.6 }));
+      mouthLineH.position.set(0, -0.0645, 0.092); performerHead.add(mouthLineH);
+      upperG.add(performerHead); // патч68: голова в верхнем пивоте — кивки везут рот и микрофон вместе
+      try { // патч67: лицо владельца с фотографии (media/performer-face.jpg, equirect 1024x512 под голову-сферу)
+        const faceMat67 = skinMatHero.clone();
+        head.material = faceMat67;
+        new THREE.TextureLoader().load(window.__perfFaceTexURL || 'media/performer-face.jpg', t67 => {
+          t67.colorSpace = THREE.SRGBColorSpace; t67.anisotropy = 4;
+          faceMat67.map = t67; faceMat67.bumpMap = null; faceMat67.roughnessMap = null; faceMat67.needsUpdate = true;
+          performerHead.traverse(ch67 => { if (ch67.isMesh && ch67.userData.face67 !== 'head' && ch67.userData.face67 !== 'cap') ch67.visible = false; }); // патч67: глаза/брови/губы/нос-мостик/3D-волосы скрыты — лицо теперь в текстуре; кепка и уши остаются
+        }, undefined, () => { /* патч67: нет файла — остаётся процедурное лицо */ });
+      } catch (e67) { /* патч67: без текстуры — прежний вид */ }
+      // микрофон теперь в руке исполнителя, стойка убрана
+    })();
+    loadPerformerGLB57(); // патч57: GLB-исполнитель Tripo; процедурный скрывается только при успешной загрузке
+    /* --- толпа: три позы тела × головы × волосы, инстансинг, покачивание --- */
+    (function crowd() {
+      const limbG = (r1, r2, len) => { const g = new THREE.CylinderGeometry(r1, r2, len, 8); g.translate(0, -len / 2, 0); return g; };
+      const segG = (r1, r2, len, ax, az) => {
+        const gg = limbG(r1, r2, len);
+        if (gg.rotateX && gg.rotateZ) { gg.rotateX(-ax); gg.rotateZ(az); }
+        return gg;
+      };
+      const dirOf = (ax, az) => [Math.cos(ax) * Math.sin(az), -Math.cos(ax) * Math.cos(az), Math.sin(ax)];
+      const arm2 = (side, axU, azU, axF, azF, foreLen) => {
+        const sh = [side * 0.245, 1.47, 0];
+        const du = dirOf(axU, azU);
+        const el = [sh[0] + du[0] * 0.30, sh[1] + du[1] * 0.30, sh[2] + du[2] * 0.30];
+        return [
+          { geo: new THREE.SphereGeometry(0.082, 10, 8), x: sh[0], y: sh[1], z: sh[2] },
+          { geo: segG(0.063, 0.053, 0.30, axU, azU), x: sh[0], y: sh[1], z: sh[2] },
+          { geo: new THREE.SphereGeometry(0.051, 10, 8), x: el[0], y: el[1], z: el[2] },
+          { geo: segG(0.052, 0.042, foreLen, axF, azF), x: el[0], y: el[1], z: el[2] },
+        ];
+      };
+      const handPartsFor = (side, axU, azU, axF, azF, foreLen) => {
+        const sh = [side * 0.245, 1.47, 0];
+        const du = dirOf(axU, azU), df = dirOf(axF, azF);
+        const el = [sh[0] + du[0] * 0.30, sh[1] + du[1] * 0.30, sh[2] + du[2] * 0.30];
+        const wr = [el[0] + df[0] * foreLen, el[1] + df[1] * foreLen, el[2] + df[2] * foreLen];
+        const wl = Math.hypot(df[0], df[1]) || 1; const w = [df[1] / wl, -df[0] / wl, 0];
+        const axO = d => Math.asin(Math.max(-1, Math.min(1, d[2]))), azO = d => Math.atan2(d[0], -d[1]);
+        const parts = [];
+        const palmG = new THREE.BoxGeometry(0.080, 0.105, 0.030); palmG.translate(0, -0.0525, 0);
+        if (palmG.rotateX && palmG.rotateZ) { palmG.rotateX(-axO(df)); palmG.rotateZ(azO(df)); }
+        parts.push({ geo: palmG, x: wr[0], y: wr[1], z: wr[2] });
+        for (let i = 0; i < 4; i++) {
+          const off = (i - 1.5) * 0.0195;
+          const fg = new THREE.CylinderGeometry(0.0095, 0.0075, 0.072, 6); fg.translate(0, -0.036, 0);
+          if (fg.rotateX && fg.rotateZ) { fg.rotateX(-axO(df)); fg.rotateZ(azO(df)); }
+          parts.push({ geo: fg, x: wr[0] + df[0] * 0.100 + w[0] * off, y: wr[1] + df[1] * 0.100 + w[1] * off, z: wr[2] + df[2] * 0.100 });
+        }
+        let dt = [df[0] * 0.5 - w[0] * side * 0.3, df[1] * 0.5, df[2] * 0.5 + 0.8];
+        const dl = Math.hypot(dt[0], dt[1], dt[2]) || 1; dt = [dt[0] / dl, dt[1] / dl, dt[2] / dl];
+        const tg = new THREE.CylinderGeometry(0.0105, 0.0088, 0.062, 6); tg.translate(0, -0.031, 0);
+        if (tg.rotateX && tg.rotateZ) { tg.rotateX(-axO(dt)); tg.rotateZ(azO(dt)); }
+        parts.push({ geo: tg, x: wr[0] + df[0] * 0.042 - w[0] * side * 0.018, y: wr[1] + df[1] * 0.042 - w[1] * side * 0.018, z: wr[2] + df[2] * 0.042 });
+        return parts;
+      };
+      const torsoProfile = [[0.02, 0.80], [0.165, 0.84], [0.198, 0.94], [0.188, 1.04], [0.182, 1.14], [0.190, 1.26], [0.198, 1.38], [0.188, 1.46], [0.140, 1.53], [0.060, 1.57]]
+        .map(p => new THREE.Vector2(p[0], p[1]));
+      const torsoGeoC = new THREE.LatheGeometry(torsoProfile, 20);
+      const collarGeoC = new THREE.TorusGeometry(0.098, 0.042, 8, 16);
+      if (collarGeoC.rotateX) collarGeoC.rotateX(Math.PI / 2);
+      const baseParts = (armParts) => ([
+        { geo: new THREE.SphereGeometry(0.175, 12, 10), x: 0, y: 0.90, sy: 0.78, sz: 0.82, col: [0.32, 0.31, 0.34] },
+        { geo: new THREE.CylinderGeometry(0.072, 0.054, 0.84, 8), x: -0.095, y: 0.43, rz: -0.05, col: [0.34, 0.33, 0.36] },
+        { geo: new THREE.CylinderGeometry(0.072, 0.054, 0.84, 8), x: 0.095, y: 0.43, rz: 0.05, col: [0.34, 0.33, 0.36] },
+        { geo: new THREE.CylinderGeometry(0.060, 0.050, 0.28, 8), x: -0.099, y: 0.14, rz: -0.04, col: [0.15, 0.15, 0.16] },
+        { geo: new THREE.CylinderGeometry(0.060, 0.050, 0.28, 8), x: 0.099, y: 0.14, rz: 0.04, col: [0.15, 0.15, 0.16] },
+        { geo: new THREE.BoxGeometry(0.11, 0.07, 0.27), x: -0.105, y: 0.035, z: 0.045, col: [0.16, 0.16, 0.17] },
+        { geo: new THREE.BoxGeometry(0.11, 0.07, 0.27), x: 0.105, y: 0.035, z: 0.045, col: [0.16, 0.16, 0.17] },
+        { geo: torsoGeoC, sz: 0.78, col: [1, 1, 1] },
+        { geo: new THREE.CylinderGeometry(0.188, 0.232, 0.40, 16, 1, true), y: 0.94, sz: 0.80, col: [0.96, 0.96, 0.98] },
+        { geo: collarGeoC, y: 1.535, sz: 0.82, col: [0.82, 0.82, 0.85] },
+      ].concat(armParts.map(p => ({ geo: p.geo, x: p.x, y: p.y, z: p.z, rx: p.rx, ry: p.ry, rz: p.rz, sx: p.sx, sy: p.sy, sz: p.sz, col: [0.88, 0.88, 0.90] }))));
+      const armSets = [
+        [[1, 0.10, 0.16, 0.32, 0.10, 0.28], [-1, 0.10, -0.16, 0.32, -0.10, 0.28]],
+        [[1, 0.55, 0.5, 2.15, 0.18, 0.28], [-1, 0.12, -0.18, 0.25, -0.08, 0.28]],
+        [[1, 0.22, 2.5, 0.30, 2.72, 0.28], [-1, 0.10, -0.16, 0.30, -0.10, 0.28]],
+        [[-1, 0.22, -2.5, 0.30, -2.72, 0.28], [1, 0.10, 0.16, 0.30, 0.10, 0.28]],
+      ];
+      const bodyGeos = armSets.map((set, v) => {
+        let parts = [];
+        set.forEach(a => { parts = parts.concat(arm2(a[0], a[1], a[2], a[3], a[4], a[5])); });
+        if (v === 1) parts.push({ geo: new THREE.BoxGeometry(0.07, 0.13, 0.018), x: 0.34, y: 1.46, z: 0.40, rx: -0.45 });
+        return mergePartsC(baseParts(parts));
+      });
+      const handGeos = armSets.map(set => {
+        let parts = [];
+        set.forEach(a => { parts = parts.concat(handPartsFor(a[0], a[1], a[2], a[3], a[4], a[5])); });
+        return mergeParts(parts);
+      });
+      const headGeo = (() => {
+        const hg = new THREE.SphereGeometry(0.105, 26, 20);
+        try {
+          const pa = hg.attributes.position; const vv = new THREE.Vector3();
+          for (let i = 0; i < pa.count; i++) {
+            vv.fromBufferAttribute(pa, i);
+            const ny2 = vv.y / 0.105;
+            vv.y *= 1.10;
+            const jawH = Math.min(1, Math.max(0, (-ny2 - 0.05) / 0.85));
+            if (vv.z > -0.02) vv.x *= (1 - 0.24 * jawH * jawH);
+            if (vv.y < -0.055 && vv.z > 0.02) vv.z += 0.008 * Math.min(1, (-vv.y - 0.055) / 0.05);
+            const gH = (cx, cy, cz, r) => { const dx = vv.x - cx, dy = vv.y - cy, dz = vv.z - cz; return Math.exp(-(dx * dx + dy * dy + dz * dz) / (r * r)); };
+            const chH = gH(0.062, -0.012, 0.055, 0.045) + gH(-0.062, -0.012, 0.055, 0.045);
+            vv.x += Math.sign(vv.x) * 0.005 * chH; vv.z += 0.003 * chH;
+            vv.z -= 0.004 * (gH(0.037, 0.016, 0.082, 0.030) + gH(-0.037, 0.016, 0.082, 0.030));
+            if (vv.z > 0.05 && Math.abs(vv.x) < 0.020 && vv.y > -0.045 && vv.y < 0.045) vv.x *= 0.85;
+            vv.x *= 0.92; vv.y *= 1.02; vv.z *= 0.98;
+            pa.setXYZ(i, vv.x, vv.y, vv.z);
+          }
+          if (hg.computeVertexNormals) hg.computeVertexNormals();
+        } catch (e) { /* без деформации лучше, чем сломанные головы */ }
+        return mergeParts([
+          { geo: hg },
+          { geo: new THREE.SphereGeometry(0.016, 10, 8), x: 0, y: -0.020, z: 0.094, sx: 0.62, sy: 1.25, sz: 0.8 },
+          { geo: new THREE.CylinderGeometry(0.042, 0.052, 0.14, 10), y: -0.115 },
+        ]);
+      })();
+      const hairGeo = (() => {
+        const hg2 = new THREE.SphereGeometry(0.112, 18, 14);
+        try {
+          const pa2 = hg2.attributes.position; const vv2 = new THREE.Vector3();
+          for (let i = 0; i < pa2.count; i++) {
+            vv2.fromBufferAttribute(pa2, i);
+            if (vv2.z > 0.015) { const f2 = Math.min(1, vv2.z / 0.112); vv2.y += 0.018 * f2 * f2; vv2.z -= 0.008 * f2; }
+            pa2.setXYZ(i, vv2.x, vv2.y, vv2.z);
+          }
+          if (hg2.computeVertexNormals) hg2.computeVertexNormals();
+        } catch (e) { /* ignore */ }
+        return mergeParts([{ geo: hg2, y: 0.040, z: -0.034, sx: 0.98, sy: 0.82, sz: 1.04 }]);
+      })();
+      const isMob = window.innerWidth < 760 || (navigator.userAgent && /Mobi|Android/i.test(navigator.userAgent));
+      const persons = [];
+      for (let z = 156.8; z < 161.9; z += isMob ? 0.62 : 0.5) { // патч89: толпа не заходит на подиум (фронт z=162.75) — раньше цикл лез до 164.6 внутрь сцены
+        const s = sectionAt(z);
+        for (let xo = -11; xo <= 11; xo += isMob ? 0.6 : 0.5) {
+          if (srand() < (isMob ? 0.36 : 0.30)) continue;
+          if (Math.abs(xo) < 1.15) continue; // центральный проход камеры к сцене
+          const px = s.cx + xo + (srand() - 0.5) * 0.4;
+          const pz = z + (srand() - 0.5) * 0.45;
+          persons.push({
+            v: (() => { const rv = srand(); return rv < 0.45 ? 0 : (rv < 0.70 ? 1 : (rv < 0.85 ? 2 : 3)); })(),
+            x: px, z: pz,
+            ry: srand() < 0.12 ? (srand() < 0.5 ? -1 : 1) * (0.9 + srand() * 0.7) : (srand() - 0.5) * 0.7,
+            sY: 0.87 + srand() * 0.19, sXZ: 0.86 + srand() * 0.26,
+            ph: srand() * 6.28, sp: 0.8 + srand() * 0.7,
+          });
+        }
+      }
+      for (let z = 86; z < 156; z += isMob ? 2.8 : 2.2) {
+        const s = sectionAt(z);
+        [-1, 1].forEach(side => {
+          if (srand() < 0.28) return;
+          const walking = srand() < 0.45;
+          const dirZ = srand() < 0.5 ? -1 : 1;
+          persons.push({
+            v: Math.floor(srand() * 4),
+            x: s.cx + side * (3.4 + srand() * 1.8), // тротуар у дорожки, не вплотную к фасадам
+            z: z + (srand() - 0.5) * 1.4,
+            ry: walking ? (dirZ > 0 ? 0 : Math.PI) + (srand() - 0.5) * 0.3 : (side < 0 ? Math.PI / 2 : -Math.PI / 2) + (srand() - 0.5) * 0.9,
+            sY: 0.87 + srand() * 0.19, sXZ: 0.86 + srand() * 0.26,
+            ph: srand() * 6.28, sp: 0.85 + srand() * 0.65,
+            city: true, walk: walking ? dirZ * (0.55 + srand() * 0.5) : 0, zMin: z - 6, zMax: z + 6, headYaw: 0, baseY: (side > 0 && z >= 132 && z <= 154) ? 0.05 : 0.14, // тротуар 0,14; набережная — асфальт
+          });
+        });
+      }
+      // --- фанаты вдоль красной дорожки: стоят вплотную, ликуют, головы следят за камерой на дорожке ---
+      for (let z = 70; z < 157; z += isMob ? 0.7 : 0.55) { // от самого выхода из пещеры до сцены, вся улица заполнена людьми
+        const s = sectionAt(z);
+        [-1, 1].forEach(side => {
+          if (srand() < 0.16) return;
+          const rows = isMob ? 8 : 10; // на мобильной плотность почти десктопная // плотная толпа от канатов до самих фасадов
+          for (let r2 = 0; r2 < rows; r2++) {
+            if (srand() < 0.24) continue;
+            const fxz = z + (srand() - 0.5) * 0.5 + r2 * 0.29;
+            const cheer = srand() < (r2 < 2 ? 0.62 : 0.38);
+            persons.push({
+              v: cheer ? (srand() < 0.5 ? 2 : 3) : (srand() < 0.5 ? 0 : 1),
+              x: s.cx + side * Math.min(2.32 + r2 * 0.62 + (srand() - 0.5) * 0.3, Math.max(2.3, s.hw - 1.0)),
+              z: fxz,
+              ry: (side < 0 ? Math.PI / 2 : -Math.PI / 2) + (srand() - 0.5) * 0.55,
+              sY: 0.87 + srand() * 0.19, sXZ: 0.86 + srand() * 0.26,
+              ph: srand() * 6.28, sp: 0.95 + srand() * 0.8,
+              city: true, walk: 0, zMin: fxz, zMax: fxz, headYaw: 0, baseY: z < 84 ? 0.02 : 0.045, cheer: true, fan: true, row: r2, // вся толпа объёмная 3D (фото-вырезы убраны по требованию)
+            });
+          }
+        });
+      }
+      // патч90: stageExclusionBox по ТЗ — вся сцена (подиум+боковые крылья/динамики+фермы+экранный блок), expand 1.2 м; толпа внутри — за барьер
+      const stageBox90 = { minX: axisX - 13.1, maxX: axisX + 13.1, minZ: 160.6, maxZ: 172.9 }; // union деки(±8.5, 162.75..171.25) + экранного блока + боковых ящиков (z от 161.8) + динамиков (±11.9) + ферм, expandByScalar(1.2) вручную — без union(): в jsdom-стабе THREE его нет
+      let stageExclusionBox = null;
+      try { stageExclusionBox = new THREE.Box3(new THREE.Vector3(stageBox90.minX, -1.2, stageBox90.minZ), new THREE.Vector3(stageBox90.maxX, 10.15, stageBox90.maxZ)); } catch (e90) { stageExclusionBox = null; } // Box3 по ТЗ для справки; тесты ниже — по числам stageBox90
+      const barrierZ90 = stageBox90.minZ - 0.35; // линия барьера перед сценой со стороны зала (наши оси: зал при z меньше фронта)
+      persons.forEach(p90 => {
+        const inBox90 = p90.x > stageBox90.minX && p90.x < stageBox90.maxX && p90.z > stageBox90.minZ && p90.z < stageBox90.maxZ;
+        if (inBox90) p90.z = stageBox90.minZ - 0.05 - srand() * 0.4; // отсев за фронт-барьер: stageFrontZ-1.2 в наших координатах
+        if (p90.walk && p90.zMax !== undefined && p90.zMin !== undefined && p90.x > stageBox90.minX && p90.x < stageBox90.maxX) { // ходоки: колебание pz не должно заводить в бокс
+          if (p90.z + (p90.zMax - p90.zMin) / 2 > barrierZ90) p90.zMax = p90.zMin + Math.max(0, 2 * (barrierZ90 - p90.z));
+        }
+      });
+      // плакаты AMWAPOSOL: поднятая рука (v=2 правая / v=3 левая), у фанатов — почти у всех ликующих
+      let posterCount = 0;
+      persons.forEach(p => {
+        if (!p.photo && (p.v === 2 || p.v === 3) && (p.fan || srand() < 0.4)) {
+          if (p.fan && (p.row || 0) >= 3 && srand() < 0.78) return;
+          p.posterSide = p.v === 2 ? 1 : -1; p.posterIdx = posterCount++;
+        }
+      });
+      // патч93: ровно 25 флагов у скелетов с поднятой рукой (v=2/3) вдоль красной дорожки — слоты от сцены в зал, стороны попеременно, центральная ось свободна
+      flagHosts93 = [];
+      try {
+        const flagSlots93 = [];
+        for (let fi93 = 0; fi93 < 75; fi93++) { const zt93 = 158.5 - fi93 * 1.12; const xt93 = sectionAt(zt93).cx + (fi93 % 2 ? -1 : 1) * (3.4 + (fi93 % 3) * 0.55); if (Math.abs(xt93 - axisX) > 1.5) flagSlots93.push({ x: xt93, z: zt93 }); } // патч100: 75 флагов вдоль дорожки, центральные 3 м перед артистом свободны
+        flagSlots93.forEach(sl93 => {
+          let best93 = null, bd93 = 100.0; // патч94: радиус поиска хоста 10 м
+          persons.forEach(p => { if ((p.v === 2 || p.v === 3) && p.flagIdx93 === undefined) { const dx93 = p.x - sl93.x, dz93 = p.z - sl93.z, dd93 = dx93 * dx93 + dz93 * dz93; if (dd93 < bd93) { bd93 = dd93; best93 = p; } } });
+          if (best93) { best93.flagIdx93 = flagHosts93.length; best93.flagSide93 = best93.v === 2 ? 1 : -1; flagHosts93.push(best93); }
+        });
+        if (flagHosts93.length < 75) { const rest93 = persons.filter(pf93 => (pf93.v === 2 || pf93.v === 3) && pf93.flagIdx93 === undefined && Math.abs(pf93.x - axisX) > 1.5 && pf93.z > 68 && pf93.z < 160); rest93.sort((a93, b93) => a93.z - b93.z); const stride93 = Math.max(1, Math.floor(rest93.length / Math.max(1, 76 - flagHosts93.length))); for (let rf93 = 0; rf93 < rest93.length && flagHosts93.length < 75; rf93 += stride93) { const bp93 = rest93[rf93]; bp93.flagIdx93 = flagHosts93.length; bp93.flagSide93 = bp93.v === 2 ? 1 : -1; flagHosts93.push(bp93); } } // патч100: добор ровно до 75 равномерно по z
+        if (flagHosts93.length) {
+          const poleGeo93 = new THREE.CylinderGeometry(0.018, 0.018, 2.5, 8); poleGeo93.translate(0, 1.25, 0); // патч100: тонкий тёмный карбон r=0.018, высота 2.5 м по ТЗ
+          flagPoleMesh = new THREE.InstancedMesh(poleGeo93, new THREE.MeshStandardMaterial({ color: 0x16181d, roughness: 0.35, metalness: 0.8 }), flagHosts93.length); // патч94: древко ловит свет
+          flagPoleMesh.frustumCulled = false;
+          cityGroup.add(flagPoleMesh);
+          const clothGeo93 = new THREE.PlaneGeometry(1.45, 0.85, 36, 20); clothGeo93.translate(0.725, 0, 0); // патч93: uv.x=0 у древка, 1.0 у свободного края
+          const seedArr93 = new Float32Array(flagHosts93.length), waveArr93 = new Float32Array(flagHosts93.length);
+          for (let fi93 = 0; fi93 < flagHosts93.length; fi93++) seedArr93[fi93] = (fi93 * 0.6180339) % 1;
+          clothGeo93.setAttribute('aSeed', new THREE.InstancedBufferAttribute(seedArr93, 1));
+          const waveAttr93 = new THREE.InstancedBufferAttribute(waveArr93, 1); if (waveAttr93.setUsage) waveAttr93.setUsage(THREE.DynamicDrawUsage); clothGeo93.setAttribute('aWave', waveAttr93); // патч94: гард setUsage
+          const flagTex93 = new THREE.TextureLoader().load('media/posolosop/posoloson_backdrop.png'); flagTex93.colorSpace = THREE.SRGBColorSpace; flagTex93.anisotropy = 8; flagTex93.minFilter = THREE.LinearMipmapLinearFilter; // патч94+100: своя загрузка (screenTex — const внутри stage-IIFE, здесь недоступен)
+          flagMat93 = new THREE.ShaderMaterial({ // патч93: GPU ткань — ветер + инерционный хлыст руки + сатин-шиммер арта
+            uniforms: { uArtworkMap: { value: flagTex93 }, uTime: { value: 0 }, uKick: { value: 0 }, uMid: { value: 0 }, uSnare: { value: 0 }, uFlame: { value: 0 } },
+            vertexShader: `
+              uniform float uTime, uKick;
+              attribute float aSeed; attribute float aWave;
+              varying vec2 vUv; varying vec3 vN; varying vec3 vWp;
+              vec3 dispAt93(vec2 q){
+                float pin = q.x;
+                float w1 = sin(q.x * 7.5 - uTime * 6.0 + aSeed * 6.2831) * 0.14;
+                float wDiag = cos(q.y * 9.0 + q.x * 11.0 - uTime * 8.0) * 0.05;
+                float lagPh = uTime * 3.2 + aSeed * 6.2831 - q.x * 3.2;
+                float w2 = sin(lagPh) * (0.10 + abs(aWave) * 0.18);
+                float zz = (w1 + wDiag + w2) * pin * pin;
+                float droop = -pow(pin, 1.7) * 0.18 * (1.0 - uKick * 0.4);
+                return vec3(q.x * 1.45 * (1.0 - 0.06 * pin), (q.y - 0.5) * 0.85 + droop, zz);
+              }
+              void main(){
+                vUv = uv;
+                vec3 p0 = dispAt93(uv);
+                vec3 px = dispAt93(uv + vec2(1.0 / 36.0, 0.0));
+                vec3 py = dispAt93(uv + vec2(0.0, 1.0 / 20.0));
+                vec3 nrm = normalize(cross(px - p0, py - p0));
+                vec4 ipos = instanceMatrix * vec4(p0, 1.0);
+                vec4 world = modelMatrix * ipos;
+                vWp = world.xyz;
+                vN = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * nrm);
+                gl_Position = projectionMatrix * viewMatrix * world;
+              }`,
+            fragmentShader: `
+              uniform sampler2D uArtworkMap; uniform float uTime, uKick, uMid, uSnare, uFlame;
+              varying vec2 vUv; varying vec3 vN; varying vec3 vWp;
+              void main(){
+                vec2 fuv = vUv;
+                if (!gl_FrontFacing) fuv.x = 1.0 - fuv.x;
+                vec3 tex = texture2D(uArtworkMap, fuv).rgb;
+                vec3 N = normalize(vN); if (!gl_FrontFacing) N = -N;
+                vec3 V = normalize(cameraPosition - vWp);
+                vec3 L = normalize(vec3(0.35, 0.75, 0.55));
+                float dif = max(dot(N, L), 0.0);
+                vec3 col = tex * 0.95 * (0.55 + 0.45 * dif); // патч100: натуральная экспозиция арта x0.95 — глубокий багровый без оранжа
+                float spec = pow(max(dot(reflect(-L, N), V), 0.0), 18.0);
+                float sheen = pow(1.0 - abs(dot(N, V)), 2.4);
+                col += vec3(1.0, 0.62, 0.38) * spec * 0.35 * (0.7 + uFlame * 0.6); // патч100: сатин-блик x0.35 по ТЗ
+                col += vec3(0.85, 0.30, 0.18) * sheen * (0.10 + uFlame * 0.35 + uMid * 0.15);
+                col = min(col, vec3(1.05)); // патч100: пик ниже порога клиппинга — без оранжево-жёлтого пережара
+                gl_FragColor = vec4(col, 1.0);
+                #include <tonemapping_fragment>
+                #include <colorspace_fragment>
+              }`,
+            side: THREE.DoubleSide
+          });
+          flagClothMesh = new THREE.InstancedMesh(clothGeo93, flagMat93, flagHosts93.length);
+          flagClothMesh.frustumCulled = false;
+          cityGroup.add(flagClothMesh);
+        }
+      } catch (e93) { flagHosts93 = []; }
+      crowdTotal = persons.length;
+      const clothPal = [0x23262b, 0x2c2f36, 0x4a3a30, 0x33455e, 0x5a4a38, 0x6e2a32, 0x2e4a3a, 0x8a7a5c, 0x9c8a70, 0x55617a, 0xb8ac96, 0x74586e, 0x8c4a2f, 0x3d4a55];
+      const skinPal = [0xd9b08c, 0xc79b7f, 0xb9886a, 0xe3c09c, 0xa87a5c];
+      const hairPal = [0x1d150f, 0x2e2015, 0x3a2a1a, 0x4a3520, 0x59524a, 0x2a2320];
+      const clothMat = new THREE.MeshStandardMaterial({ color: 0xffffff, map: cityFabricTexture(), bumpMap: cityFabricTexture(), bumpScale: 0.12, roughness: 0.94, metalness: 0.0, vertexColors: true });
+      const faceTexSet = cityFaceTextureSet();
+      const skinTexCrowd = (() => {
+        try {
+          const cv = makeCanvas(256, 256); const g2 = cv.getContext('2d');
+          g2.fillStyle = '#d9b08c'; g2.fillRect(0, 0, 256, 256);
+          let sd2 = 987654; const rr2 = () => { sd2 = (sd2 * 16807) % 2147483647; return sd2 / 2147483647; };
+          for (let i = 0; i < 160; i++) {
+            const x = rr2() * 256, y = rr2() * 256, r = 8 + rr2() * 30;
+            const gr = g2.createRadialGradient(x, y, 0, x, y, r);
+            gr.addColorStop(0, rr2() < 0.5 ? 'rgba(178,104,72,0.12)' : 'rgba(238,205,170,0.12)');
+            gr.addColorStop(1, 'rgba(0,0,0,0)');
+            g2.fillStyle = gr; g2.beginPath(); g2.arc(x, y, r, 0, 6.3); g2.fill();
+          }
+          for (let i = 0; i < 2600; i++) { g2.fillStyle = rr2() < 0.5 ? 'rgba(120,70,44,0.15)' : 'rgba(240,210,175,0.13)'; g2.fillRect(rr2() * 256, rr2() * 256, 1.3, 1.3); }
+          const t = canvasTex(cv, true, 4); t.repeat.set(2, 2); return t;
+        } catch (e) { return null; }
+      })();
+      const skinMatsC = [0, 1, 2].map(() => new THREE.MeshPhysicalMaterial({ color: 0xffffff, bumpMap: skinTexCrowd, bumpScale: 0.08, roughness: 0.6, metalness: 0.0, sheen: 0.3, sheenRoughness: 0.6, sheenColor: new THREE.Color(0xff9a6a), envMapIntensity: 0.5 }));
+      const eyesGeo = mergeParts([
+        { geo: new THREE.SphereGeometry(0.0115, 8, 6), x: -0.034, y: 0.018, z: 0.096, sy: 0.78, sz: 0.45 },
+        { geo: new THREE.SphereGeometry(0.0115, 8, 6), x: 0.034, y: 0.018, z: 0.096, sy: 0.78, sz: 0.45 },
+        { geo: new THREE.CylinderGeometry(0.0048, 0.0038, 0.040, 6), x: -0.035, y: 0.041, z: 0.093, rz: 1.72, sz: 0.55 },
+        { geo: new THREE.CylinderGeometry(0.0048, 0.0038, 0.040, 6), x: 0.035, y: 0.041, z: 0.093, rz: 1.42, sz: 0.55 },
+      ]);
+      const eyesMat = new THREE.MeshStandardMaterial({ color: 0x14100d, roughness: 0.25, metalness: 0.0 });
+      const hairMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, metalness: 0.0 });
+      const handMatC = new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.52, metalness: 0.0, sheen: 0.3, sheenRoughness: 0.6, sheenColor: new THREE.Color(0xff9a6a) });
+      // патч31: толпа = эфирные «души» из частиц (единый Points, анимация в шейдере)
+      const dummy = new THREE.Object3D();
+      persons.forEach(p => {
+        if (p.leanX === undefined) { p.leanX = (srand() - 0.5) * 0.10; p.leanZ = (srand() - 0.5) * 0.10; }
+      });
+      {
+        const SN = 1; // патч34: одна искра над головой у ~75% фигур — всего ≈1,9 тыс. точек (< 2000), силуэты не перекрывают
+        const sPos = [], sOrg = [], sFig = [], sPart = [], sEdge = [], sSize = [], sSeed = [], sWalk = [];
+        persons.forEach(p => {
+          const ox = p.x, oy = p.baseY || 0, oz = p.z;
+          const fx = Math.sin(p.ry), fz = Math.cos(p.ry), rx = Math.cos(p.ry), rz = -Math.sin(p.ry);
+          const sideR = p.v === 2 ? 1 : (p.v === 3 ? -1 : 0);
+          const wRange = p.walk ? ((p.zMax || p.z) - (p.zMin || p.z)) / 2 : 0;
+          const pushSpark = (lx, ly, lz) => {
+            sPos.push(ox + rx * lx + fx * lz, oy + ly, oz + rz * lx + fz * lz);
+            sOrg.push(ox, oy, oz);
+            sFig.push(p.sY || 1, p.sp || 1, p.ph || 0);
+            sPart.push(4); sEdge.push(0.45 + srand() * 0.2);
+            sSize.push(0.027 * (0.8 + srand() * 0.6)); sSeed.push(srand() * 100); // патч48: мелкая точечная искра
+            sWalk.push(p.walk ? 1 : 0, p.walk ? wRange * Math.sign(p.walk) : 0, p.walk ? Math.abs(p.walk) : 0, 0);
+          };
+          if (srand() < 0.8) pushSpark((srand() - 0.5) * 0.05 * p.sXZ, 1.82 * p.sY, (srand() - 0.5) * 0.05 * p.sXZ); // патч48: редкие восходящие искры точками
+        });
+        const mkA = (arr, item) => new THREE.Float32BufferAttribute(new Float32Array(arr), item);
+        const sGeo = new THREE.BufferGeometry();
+        sGeo.setAttribute('position', mkA(sPos, 3));
+        sGeo.setAttribute('aOrigin', mkA(sOrg, 3));
+        sGeo.setAttribute('aFig', mkA(sFig, 3));
+        sGeo.setAttribute('aWalk', mkA(sWalk, 4));
+        sGeo.setAttribute('aPart', mkA(sPart, 1));
+        sGeo.setAttribute('aEdge', mkA(sEdge, 1));
+        sGeo.setAttribute('aSize', mkA(sSize, 1));
+        sGeo.setAttribute('aSeed', mkA(sSeed, 1));
+        soulMat = new THREE.ShaderMaterial({
+          uniforms: {
+            uTime: { value: 0 }, uScale: { value: 800 }, uAudio: { value: 0 }, uKick: { value: 0 }, uSnare: { value: 0 }, uBeatPhase: { value: 0 }, // патч40
+            uCamPos: { value: new THREE.Vector3() },
+          },
+          vertexShader: `
+            attribute vec3 aOrigin; attribute vec3 aFig; attribute vec4 aWalk;
+            attribute float aPart; attribute float aEdge; attribute float aSize; attribute float aSeed;
+            uniform float uTime, uScale, uAudio, uKick, uSnare, uBeatPhase; uniform vec3 uCamPos; // патч40
+            varying float vEdge; varying float vAlpha; varying float vSeed;
+            void main(){
+              vec3 p = position;
+              float ph = aFig.z; float sp = aFig.y;
+              float hgt = clamp((p.y - aOrigin.y) / max(0.001, 1.78 * aFig.x), 0.0, 1.3);
+              float br = 1.0 + sin(uTime * 1.5 * sp + ph * 3.1) * 0.028 * smoothstep(0.45, 0.75, hgt) * (1.0 - smoothstep(0.9, 1.05, hgt));
+              vec3 rel = p - aOrigin; rel.x *= br; rel.z *= br; p = aOrigin + rel;
+              float sway = sin(uTime * sp + ph) * 0.035 + sin(uTime * sp * 2.3 + ph * 1.7) * 0.015;
+              p.x += sway * hgt; p.z += cos(uTime * sp * 0.83 + ph) * 0.030 * hgt;
+              p.z += aWalk.x * sin(uTime * 0.5 * aWalk.z + ph * 2.7) * aWalk.y;
+              p.y += aWalk.x * abs(sin(uTime * 2.4 * sp + ph)) * 0.035;
+              p.y += uKick * 0.10; // патч40: искры резко вверх на кик
+              float isSpark = step(3.5, aPart);
+              float isUp = step(1.5, aPart) * (1.0 - isSpark);
+              float drift = fract(uTime * mix(0.010, 0.030, isUp) * (0.6 + fract(aSeed * 0.37) * 0.8) + aSeed);
+              p.y += drift * mix(0.25, 0.85, isUp) * (0.4 + 0.6 * fract(aSeed * 0.61));
+              float sparkRise = fract(uTime * (0.045 + fract(aSeed * 0.53) * 0.05) + aSeed * 1.37);
+              p.y += isSpark * sparkRise * 1.15;
+              p.x += isSpark * sin(aSeed * 9.0 + sparkRise * 5.0) * 0.05 * sparkRise;
+              p.x += isSpark * sin(uTime * 7.0 + aSeed * 13.0 + sparkRise * 9.0) * 0.03 * sparkRise; // патч42: языки пламени лижут воздух
+              float driftFade = sin(drift * 3.14159);
+              float sparkFade = (1.0 - sparkRise) * smoothstep(0.0, 0.12, sparkRise);
+              vec4 mv = modelViewMatrix * vec4(p, 1.0);
+              float dist = max(0.4, -mv.z);
+              float camd = length((modelMatrix * vec4(p, 1.0)).xyz - uCamPos); // патч87: дистанция в мировых координатах (локальная p ломалась при сдвинутом родителе)
+              float cut30 = smoothstep(24.0, 30.0, camd);
+              float boost = smoothstep(16.0, 2.5, camd);
+              float tw = 0.8 + 0.35 * sin(uTime * (1.2 + fract(aSeed * 0.19) * 1.6) + aSeed * 3.7);
+              gl_PointSize = clamp(aSize * uScale / dist * (1.0 + boost * 0.65) * (1.0 + uAudio * 0.15) * (1.0 + uKick * 0.6) * (1.0 - cut30), 0.0, 15.0);
+              vEdge = aEdge; vSeed = aSeed;
+              vAlpha = (0.36 + 0.32 * aEdge) * tw * (1.0 + boost * 0.85) * mix(0.35 + 0.65 * driftFade, sparkFade * 1.4, isSpark) * (1.0 - cut30);
+              gl_Position = projectionMatrix * mv;
+            }`,
+          fragmentShader: `
+            uniform float uTime;
+            varying float vEdge; varying float vAlpha; varying float vSeed;
+            void main(){
+              vec2 c = gl_PointCoord * 2.0 - 1.0;
+              float d = length(c);
+              if (d >= 1.0) discard;
+              float a = (1.0 - smoothstep(0.05, 1.0, d)) * vAlpha; // патч48: мягкий радиальный спрайт
+              vec3 rubyDeep = vec3(1.0, 0.22, 0.05); // патч48: рубиново-янтарный спектр частиц
+              vec3 amberPk = vec3(1.0, 0.55, 0.10);
+              vec3 col = mix(amberPk, rubyDeep, clamp(vEdge, 0.0, 1.0));
+              col = clamp(col * (0.85 + 0.30 * sin(uTime * 1.3 + vSeed * 2.9)), 0.0, 1.6); // патч48: без выбеленного пересвета
+              gl_FragColor = vec4(col * a, a);
+              #include <tonemapping_fragment>
+              #include <colorspace_fragment>
+            }`,
+          transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+        });
+        soulPoints = new THREE.Points(sGeo, soulMat);
+        soulPoints.frustumCulled = false;
+        soulPoints.renderOrder = 6;
+        cityGroup.add(soulPoints);
+        // патч48: вертикальные билборд-плашки пламени удалены — над головами только редкие точечные искры soulPoints
+        try { // патч86: пиротехника по ТЗ — ровно 4 сопла по фронту подиума (z=stageFrontZ+0.35), 15с цикл + резкие дымовые струи
+          const jAxisX = sectionAt(160).cx || 0; // ось сцены
+          const jW86 = 17; // ширина подиума W
+          const jetPos = [ // ТЗ: x=-0.45W/+0.45W и -0.25W/+0.25W от оси; центральные 50% (между ±0.25W) свободны под артиста и логотип экрана
+            [jAxisX - 0.45 * jW86, 1.48, 163.10], [jAxisX + 0.45 * jW86, 1.48, 163.10],
+            [jAxisX - 0.25 * jW86, 1.48, 163.10], [jAxisX + 0.25 * jW86, 1.48, 163.10],
+          ]; // z=162.75+0.35=163.10 — кромка подиума перед LED-экраном
+          const nozParts = [];
+          jetPos.forEach(jp => {
+            nozParts.push({ geo: new THREE.BoxGeometry(0.36, 0.20, 0.36), x: jp[0], y: 1.20, z: jp[2] }); // сопла на полу подиума (y=1.1)
+            nozParts.push({ geo: new THREE.CylinderGeometry(0.075, 0.095, 0.20, 7), x: jp[0], y: 1.37, z: jp[2] });
+            nozParts.push({ geo: new THREE.CylinderGeometry(0.045, 0.045, 0.06, 7), x: jp[0], y: 1.48, z: jp[2] });
+          });
+          flameNozzleMat = new THREE.MeshStandardMaterial({ color: 0x1a1c1e, roughness: 0.45, metalness: 0.8, emissive: 0xff5a1a, emissiveIntensity: 0.35 });
+          const nozMesh = new THREE.Mesh(mergeParts(nozParts), flameNozzleMat);
+          nozMesh.castShadow = true; nozMesh.frustumCulled = false;
+          cityGroup.add(nozMesh);
+          const PER = 600, fP = [], fJet = [], fLife = [], fRnd = [], fIdx = []; // патч86: 4 струи по 600 = 2400 точек
+          jetPos.forEach((jp, ji) => {
+            for (let i = 0; i < PER; i++) {
+              fP.push(jp[0], jp[1], jp[2]); fJet.push(jp[0], jp[1], jp[2]);
+              fLife.push(srand()); fRnd.push(srand(), srand(), srand()); fIdx.push(ji);
+            }
+          });
+          const fGeo = new THREE.BufferGeometry();
+          const mkFA = (arr, n) => new THREE.Float32BufferAttribute(new Float32Array(arr), n);
+          fGeo.setAttribute('position', mkFA(fP, 3));
+          fGeo.setAttribute('aJetPos', mkFA(fJet, 3));
+          fGeo.setAttribute('aLifeOffset', mkFA(fLife, 1));
+          fGeo.setAttribute('aRandom', mkFA(fRnd, 3));
+          fGeo.setAttribute('aJetIndex', mkFA(fIdx, 1));
+          flamePtsMat = new THREE.ShaderMaterial({
+            uniforms: { uTime: { value: 0 }, uKick: { value: 0 }, uSnare: { value: 0 }, uRealBeat: { value: 0 }, uScale: { value: 800 }, uCamPos: { value: new THREE.Vector3() } },
+            vertexShader: `
+              attribute vec3 aJetPos; attribute vec3 aRandom; attribute float aLifeOffset; attribute float aJetIndex;
+              uniform float uTime, uKick, uSnare, uRealBeat, uScale; uniform vec3 uCamPos;
+              varying float vProgress; varying float vIntensity; varying vec3 vRand; varying float vFade;
+              void main(){
+                float ct = mod(uTime, 15.0); // единый 15-секундный цикл
+                float ctC = mod(uTime - aJetIndex * 0.06, 15.0); // chase-пробег по соплам 0.06 с на индекс
+                float mainI = smoothstep(0.0, 0.15, ct) * (1.0 - smoothstep(1.3, 1.8, ct)); // главный залп 0-1.8 с
+                float burstI = smoothstep(7.0, 7.05, ctC) * (1.0 - smoothstep(7.20, 7.25, ctC));
+                burstI += smoothstep(7.6, 7.65, ctC) * (1.0 - smoothstep(7.80, 7.85, ctC));
+                burstI += smoothstep(8.2, 8.25, ctC) * (1.0 - smoothstep(8.40, 8.45, ctC)); // триплеты 7.0/7.6/8.2, паузы 0.35 с
+                float beatP = uRealBeat * clamp(uKick * 1.35 + uSnare * 0.55, 0.0, 1.0); // патч86: пламя в бит — кик+снейр/хуки от реального звука
+                float hookI = smoothstep(0.55, 1.0, beatP) * (0.35 + 0.65 * fract(aJetIndex * 0.6180339));
+                float inten = clamp(max(max(mainI, burstI), hookI * 0.55), 0.0, 1.0);
+                float jetH = clamp((mainI * 7.5 + burstI * 5.8 + hookI * 4.2) * (0.85 + 0.30 * beatP), 0.0, 8.5); // патч88: огонь выше — главный 7.5 м / триплеты 5.8 м / хуки 4.2 м + бит-усиление
+                float progress = fract(uTime * 2.2 + aLifeOffset);
+                float y = pow(progress, 0.65) * jetH;
+                float swirlDir = aRandom.z > 0.5 ? 1.0 : -1.0;
+                float ang = aRandom.x * 6.28318 + uTime * (1.5 + aRandom.y * 3.0) * swirlDir;
+                float rad = 0.20 + pow(progress, 1.35) * 1.05 * (0.55 + 0.45 * sin(uTime * 15.0 + aRandom.x * 6.28 + progress * 9.0)); // патч88: пламя шире
+                rad = max(rad, 0.01) * aRandom.y;
+                vec3 p = aJetPos + vec3(cos(ang) * rad, y, sin(ang) * rad);
+                p.x += progress * progress * 0.08 * sin(uTime * 0.7 + aJetIndex * 1.3);
+                vec4 mv = modelViewMatrix * vec4(p, 1.0);
+                float dist = max(0.4, -mv.z);
+                float camd = length((modelMatrix * vec4(p, 1.0)).xyz - uCamPos); // патч87: дистанция в мировых координатах (локальная p ломалась при сдвинутом родителе)
+                vFade = 1.0 - smoothstep(60.0, 95.0, camd);
+                float sz = mix(0.30, 0.07, progress) * (0.7 + 0.6 * aRandom.z); // патч88: спрайты крупнее — струя шире и плотнее
+                float intenFade = smoothstep(0.0, 0.10, inten);
+                gl_PointSize = clamp(sz * uScale / dist * intenFade, 0.0, 150.0); // патч88: потолок размера спрайта поднят
+                vProgress = progress; vIntensity = inten * intenFade; vRand = aRandom;
+                gl_Position = projectionMatrix * mv;
+              }`,
+            fragmentShader: `
+              uniform float uTime;
+              varying float vProgress; varying float vIntensity; varying vec3 vRand; varying float vFade;
+              vec3 permute(vec3 x){ return mod(((x * 34.0) + 1.0) * x, 289.0); }
+              float snoise(vec2 v){
+                const vec4 C = vec4(0.211324865405187, 0.366025403784439, -0.577350269189626, 0.024390243902439);
+                vec2 i2 = floor(v + dot(v, C.yy));
+                vec2 x0 = v - i2 + dot(i2, C.xx);
+                vec2 i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+                vec4 x12 = x0.xyxy + C.xxzz;
+                x12.xy -= i1;
+                i2 = mod(i2, 289.0);
+                vec3 p3 = permute(permute(i2.y + vec3(0.0, i1.y, 1.0)) + i2.x + vec3(0.0, i1.x, 1.0));
+                vec3 m = max(0.5 - vec3(dot(x0, x0), dot(x12.xy, x12.xy), dot(x12.zw, x12.zw)), 0.0);
+                m = m * m; m = m * m;
+                vec3 x3 = 2.0 * fract(p3 * C.www) - 1.0;
+                vec3 h3 = abs(x3) - 0.5;
+                vec3 ox = floor(x3 + 0.5);
+                vec3 a0 = x3 - ox;
+                m *= 1.79284291400159 - 0.85373472095314 * (a0 * a0 + h3 * h3);
+                vec3 g3;
+                g3.x = a0.x * x0.x + h3.x * x0.y;
+                g3.yz = a0.yz * x12.xz + h3.yz * x12.yw;
+                return 130.0 * dot(m, g3);
+              }
+              void main(){
+                if (vIntensity <= 0.001 || vFade <= 0.001) discard;
+                vec2 pc = gl_PointCoord - 0.5;
+                float d = length(pc) * 2.0;
+                vec2 np = gl_PointCoord * 3.0 + vec2(vRand.x * 17.0, vRand.y * 17.0 - uTime * 2.6);
+                float nn = 0.5 + 0.5 * snoise(np * 1.7); // патч86: 2D simplex-турбулентность
+                float body = 1.0 - smoothstep(0.30, 1.0, d + (nn - 0.5) * 0.55);
+                if (body <= 0.001) discard;
+                vec3 colCore = vec3(1.9, 1.45, 0.72); // бело-золотое ядро — выше порога блума
+                vec3 colMid = vec3(1.5, 0.48, 0.06); // vivid orange
+                vec3 colTip = vec3(0.36, 0.04, 0.02); // багровая дымная вершина
+                vec3 col = mix(colMid, colTip, smoothstep(0.25, 0.95, vProgress));
+                col = mix(colCore, col, smoothstep(0.02, 0.22, vProgress));
+                float alpha = body * (1.0 - smoothstep(0.62, 1.0, vProgress)) * vIntensity * vFade;
+                gl_FragColor = vec4(col * 1.4, alpha);
+                #include <tonemapping_fragment>
+                #include <colorspace_fragment>
+              }`,
+            transparent: true, depthWrite: false, depthTest: true, blending: THREE.AdditiveBlending, // толпа и плакаты перекрывают основание пламени по глубине
+          });
+          const flamePts = new THREE.Points(fGeo, flamePtsMat);
+          flamePts.frustumCulled = false; flamePts.renderOrder = 8;
+          cityGroup.add(flamePts);
+          flamePoints = flamePts; // debug flames = число точек факелов
+          const fgCv = makeCanvas(128, 128); const fg2 = fgCv.getContext('2d');
+          const fgG = fg2.createRadialGradient(64, 64, 2, 64, 64, 62);
+          fgG.addColorStop(0, 'rgba(255,150,60,0.85)'); fgG.addColorStop(0.5, 'rgba(255,90,25,0.35)'); fgG.addColorStop(1, 'rgba(200,50,10,0)');
+          fg2.fillStyle = fgG; fg2.fillRect(0, 0, 128, 128);
+          flameGlowMat = new THREE.MeshBasicMaterial({ map: canvasTex(fgCv, true, 4), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.12 });
+          const glowPartsF = jetPos.map(jp => ({ geo: new THREE.CircleGeometry(1.45, 18), x: jp[0], y: 1.115, z: jp[2], rx: -Math.PI / 2 })); // пятна на полу подиума шире
+          const glowMeshF = new THREE.Mesh(mergeParts(glowPartsF), flameGlowMat);
+          glowMeshF.renderOrder = 3; glowMeshF.frustumCulled = false;
+          cityGroup.add(glowMeshF);
+          try { // патч86: резкие дымовые струи CO2 с тех же сопел — отдельный Points, бело-серый биллоу
+            const PER_S = 240, sP = [], sJet = [], sLife = [], sRnd = [], sIdx = [];
+            jetPos.forEach((jp, ji) => {
+              for (let i = 0; i < PER_S; i++) {
+                sP.push(jp[0], jp[1], jp[2]); sJet.push(jp[0], jp[1], jp[2]);
+                sLife.push(srand()); sRnd.push(srand(), srand(), srand()); sIdx.push(ji);
+              }
+            });
+            const sGeo = new THREE.BufferGeometry();
+            sGeo.setAttribute('position', mkFA(sP, 3));
+            sGeo.setAttribute('aJetPos', mkFA(sJet, 3));
+            sGeo.setAttribute('aLifeOffset', mkFA(sLife, 1));
+            sGeo.setAttribute('aRandom', mkFA(sRnd, 3));
+            sGeo.setAttribute('aJetIndex', mkFA(sIdx, 1));
+            smokePtsMat = new THREE.ShaderMaterial({
+              uniforms: { uTime: { value: 0 }, uKick: { value: 0 }, uSnare: { value: 0 }, uRealBeat: { value: 0 }, uScale: { value: 800 }, uCamPos: { value: new THREE.Vector3() } },
+              vertexShader: `
+                attribute vec3 aJetPos; attribute vec3 aRandom; attribute float aLifeOffset; attribute float aJetIndex;
+                uniform float uTime, uKick, uSnare, uRealBeat, uScale; uniform vec3 uCamPos;
+                varying float vProgress; varying float vIntensity; varying vec3 vRand; varying float vFade;
+                void main(){
+                  float ct = mod(uTime - aJetIndex * 0.06, 15.0); // chase 0.06 с по соплам
+                  float sI = smoothstep(2.60, 2.65, ct) * (1.0 - smoothstep(3.05, 3.45, ct));
+                  sI = max(sI, smoothstep(5.20, 5.25, ct) * (1.0 - smoothstep(5.65, 6.05, ct)));
+                  sI = max(sI, smoothstep(10.40, 10.45, ct) * (1.0 - smoothstep(10.85, 11.25, ct)));
+                  sI = max(sI, smoothstep(12.80, 12.85, ct) * (1.0 - smoothstep(13.25, 13.65, ct))); // резкие залпы CO2 между огненными окнами
+                  float beatP = uRealBeat * clamp(uKick * 1.3 + uSnare * 0.6, 0.0, 1.0); // дым тоже в бит/хуки
+                  float inten = clamp(sI * (0.5 + 0.7 * beatP), 0.0, 1.0);
+                  float jetH = 3.6 * (0.8 + 0.35 * beatP);
+                  float progress = fract(uTime * 0.9 + aLifeOffset);
+                  float y = pow(progress, 0.55) * jetH;
+                  float ang = aRandom.x * 6.28318 + uTime * (0.6 + aRandom.y * 1.2) * (aRandom.z > 0.5 ? 1.0 : -1.0);
+                  float rad = (0.05 + pow(progress, 1.25) * 0.85) * (0.3 + 0.7 * aRandom.y); // старт узко и резко, дальше биллоу шире
+                  vec3 p = aJetPos + vec3(cos(ang) * rad, y, sin(ang) * rad);
+                  p.x += progress * progress * 0.25 * sin(uTime * 0.5 + aJetIndex * 1.3);
+                  vec4 mv = modelViewMatrix * vec4(p, 1.0);
+                  float dist = max(0.4, -mv.z);
+                  float camd = length((modelMatrix * vec4(p, 1.0)).xyz - uCamPos); // патч87: дистанция в мировых координатах (локальная p ломалась при сдвинутом родителе)
+                  vFade = 1.0 - smoothstep(55.0, 90.0, camd);
+                  float sz = mix(0.10, 0.60, pow(progress, 0.8)) * (0.7 + 0.6 * aRandom.z); // спрайты растут с высотой — облако
+                  float intenFade = smoothstep(0.0, 0.08, inten);
+                  gl_PointSize = clamp(sz * uScale / dist * intenFade, 0.0, 180.0);
+                  vProgress = progress; vIntensity = inten * intenFade; vRand = aRandom;
+                  gl_Position = projectionMatrix * mv;
+                }`,
+              fragmentShader: `
+                uniform float uTime;
+                varying float vProgress; varying float vIntensity; varying vec3 vRand; varying float vFade;
+                vec3 permute(vec3 x){ return mod(((x * 34.0) + 1.0) * x, 289.0); }
+                float snoise(vec2 v){
+                  const vec4 C = vec4(0.211324865405187, 0.366025403784439, -0.577350269189626, 0.024390243902439);
+                  vec2 i2 = floor(v + dot(v, C.yy));
+                  vec2 x0 = v - i2 + dot(i2, C.xx);
+                  vec2 i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+                  vec4 x12 = x0.xyxy + C.xxzz;
+                  x12.xy -= i1;
+                  i2 = mod(i2, 289.0);
+                  vec3 p3 = permute(permute(i2.y + vec3(0.0, i1.y, 1.0)) + i2.x + vec3(0.0, i1.x, 1.0));
+                  vec3 m = max(0.5 - vec3(dot(x0, x0), dot(x12.xy, x12.xy), dot(x12.zw, x12.zw)), 0.0);
+                  m = m * m; m = m * m;
+                  vec3 x3 = 2.0 * fract(p3 * C.www) - 1.0;
+                  vec3 h3 = abs(x3) - 0.5;
+                  vec3 ox = floor(x3 + 0.5);
+                  vec3 a0 = x3 - ox;
+                  m *= 1.79284291400159 - 0.85373472095314 * (a0 * a0 + h3 * h3);
+                  vec3 g3;
+                  g3.x = a0.x * x0.x + h3.x * x0.y;
+                  g3.yz = a0.yz * x12.xz + h3.yz * x12.yw;
+                  return 130.0 * dot(m, g3);
+                }
+                void main(){
+                  if (vIntensity <= 0.001 || vFade <= 0.001) discard;
+                  vec2 pc = gl_PointCoord - 0.5;
+                  float d = length(pc) * 2.0;
+                  vec2 np = gl_PointCoord * 2.2 + vec2(vRand.x * 23.0, vRand.y * 23.0 - uTime * 0.7);
+                  float nn = 0.5 + 0.5 * snoise(np * 1.5);
+                  float body = 1.0 - smoothstep(0.25, 1.0, d + (nn - 0.5) * 0.45);
+                  if (body <= 0.001) discard;
+                  vec3 col = mix(vec3(0.62, 0.68, 0.76), vec3(0.30, 0.33, 0.38), smoothstep(0.15, 0.95, vProgress)); // бело-сизое ядро -> серый хвост
+                  float alpha = body * (1.0 - smoothstep(0.55, 1.0, vProgress)) * vIntensity * vFade * 0.20;
+                  gl_FragColor = vec4(col, alpha);
+                  #include <tonemapping_fragment>
+                  #include <colorspace_fragment>
+                }`,
+              transparent: true, depthWrite: false, depthTest: true, blending: THREE.NormalBlending,
+            });
+            const smokePts = new THREE.Points(sGeo, smokePtsMat);
+            smokePts.frustumCulled = false; smokePts.renderOrder = 9; // поверх пламени
+            cityGroup.add(smokePts);
+          } catch (e) { smokePtsMat = null; } // дым не должен ронять сцену
+        } catch (e) { flamePtsMat = null; } // патч86: факелы не должны ронять сцену
+      }
+// патч35: стелющийся красный туман на уровне колен вдоль левой и правой толпы (скрывает контакт ног с асфальтом)
+      try {
+        const mkMistTexH = () => {
+          const cv = makeCanvas(256, 256), g = cv.getContext('2d');
+          let gr = g.createLinearGradient(0, 0, 0, 256);
+          gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(0.5, 'rgba(255,255,255,1)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+          g.fillStyle = gr; g.fillRect(0, 0, 256, 256);
+          g.globalCompositeOperation = 'destination-in';
+          gr = g.createLinearGradient(0, 0, 256, 0);
+          gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(0.5, 'rgba(255,255,255,1)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+          g.fillStyle = gr; g.fillRect(0, 0, 256, 256);
+          const t = canvasTex(cv, false, 4);
+          t.wrapS = THREE.RepeatWrapping; t.wrapT = THREE.RepeatWrapping;
+          if (t.repeat && t.repeat.set) t.repeat.set(2, 12);
+          return t;
+        };
+        const mkMistTexV = () => {
+          const cv = makeCanvas(256, 64), g = cv.getContext('2d');
+          let gr = g.createLinearGradient(0, 0, 0, 64);
+          gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(0.55, 'rgba(255,255,255,0.55)'); gr.addColorStop(1, 'rgba(255,255,255,1)');
+          g.fillStyle = gr; g.fillRect(0, 0, 256, 64);
+          g.globalCompositeOperation = 'destination-in';
+          gr = g.createLinearGradient(0, 0, 256, 0);
+          gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(0.5, 'rgba(255,255,255,1)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+          g.fillStyle = gr; g.fillRect(0, 0, 256, 64);
+          const t = canvasTex(cv, false, 4);
+          t.wrapS = THREE.RepeatWrapping; t.wrapT = THREE.ClampToEdgeWrapping;
+          if (t.repeat && t.repeat.set) t.repeat.set(10, 1);
+          return t;
+        };
+        const mistTexH35 = mkMistTexH(), mistTexV35 = mkMistTexV();
+        const mistMatH35 = new THREE.MeshBasicMaterial({ color: 0x7a1622, map: mistTexH35, transparent: true, opacity: 0.32, depthWrite: false, side: THREE.DoubleSide });
+        const mistMatV35 = new THREE.MeshBasicMaterial({ color: 0x8a1a26, map: mistTexV35, transparent: true, opacity: 0.30, depthWrite: false, side: THREE.DoubleSide });
+        [-1, 1].forEach(sd => {
+          const cxM = axisX + sd * 3.6;
+          const hp = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 96), mistMatH35);
+          hp.rotation.x = -Math.PI / 2;
+          hp.position.set(cxM, 0.30, 114); hp.renderOrder = 3;
+          cityGroup.add(hp);
+          const vp = new THREE.Mesh(new THREE.PlaneGeometry(96, 0.85), mistMatV35);
+          vp.rotation.y = Math.PI / 2;
+          vp.position.set(cxM, 0.42, 114); vp.renderOrder = 3;
+          cityGroup.add(vp);
+        });
+        crowdMistTexs = [mistTexH35, mistTexV35];
+      } catch (e) { /* туман не критичен */ }
+      // патч32: призрачная оболочка силуэта (Fresnel) + мягкий свет под ногами каждой души
+      try {
+        const fixGeo32 = (g) => { try { const at = g.attributes; if (at && !at.normal && at.position) at.normal = at.position; } catch (e) {} return g; }; // патч33c: у стаба в jsdom у икосаэдра нет normal
+        const shellBodyParts = () => { // патч46: скелет вместо монолитного тела; череп тот же — маска патча44 на нём
+          const parts = [];
+          const add = (geo, o) => { parts.push(Object.assign({ geo: geo, kind: 1 }, o || {})); };
+          const boneBetween = (A, B, r1, r2) => {
+            const dx = B[0] - A[0], dy = B[1] - A[1], dz = B[2] - A[2];
+            const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            add(new THREE.CylinderGeometry(r1, r2, len, 5), { x: (A[0] + B[0]) / 2, y: (A[1] + B[1]) / 2, z: (A[2] + B[2]) / 2, rx: Math.atan2(dz, dy), rz: -Math.atan2(dx, dy) });
+          };
+          parts.push({ geo: fixGeo32(new THREE.IcosahedronGeometry(0.115, 1)), y: 1.66, sy: 1.18, sz: 1.05, kind: 2 }); // череп (kind=2)
+          add(new THREE.CylinderGeometry(0.030, 0.034, 0.10, 5), { y: 1.505 }); // шейные позвонки
+          add(new THREE.CylinderGeometry(0.028, 0.028, 0.46, 5), { y: 1.465, rz: Math.PI / 2, sz: 0.8 }); // ключицы/плечевой пояс
+          [1.435, 1.375, 1.315, 1.255, 1.195, 1.135, 1.075, 1.015].forEach((yy, i) => { // позвоночник
+            add(new THREE.BoxGeometry(0.088, 0.046, 0.072), { y: yy, z: -0.018 });
+            if (i % 2 === 0) add(new THREE.BoxGeometry(0.032, 0.030, 0.055), { y: yy, z: -0.075 }); // остистые отростки назад
+          });
+          [[1.400, 0.150], [1.335, 0.172], [1.270, 0.185], [1.205, 0.182], [1.140, 0.165]].forEach(rEl => { // рёбра
+            add(new THREE.TorusGeometry(rEl[1], 0.0155, 5, 10), { y: rEl[0], rx: Math.PI / 2, sx: 1.18, sy: 0.80 });
+          });
+          add(new THREE.BoxGeometry(0.045, 0.30, 0.026), { y: 1.27, z: 0.138 }); // грудина
+          add(new THREE.BoxGeometry(0.050, 0.16, 0.020), { y: 1.44, z: 0.118 }); // рукоятка грудины
+          add(new THREE.BoxGeometry(0.11, 0.17, 0.022), { x: -0.095, y: 1.34, z: -0.125, rz: 0.18 }); // лопатка левая
+          add(new THREE.BoxGeometry(0.11, 0.17, 0.022), { x: 0.095, y: 1.34, z: -0.125, rz: -0.18 }); // лопатка правая
+          add(new THREE.TorusGeometry(0.145, 0.027, 5, 10), { y: 0.975, rx: Math.PI / 2, sx: 1.18, sy: 0.80 }); // таз
+          add(new THREE.BoxGeometry(0.09, 0.13, 0.05), { y: 0.985, z: -0.095 }); // крестец
+          [-1, 1].forEach(sd => { // ноги: бедро, колено, голень, лодыжка, стопа
+            const hip = [0.095 * sd, 0.95, 0], knee = [0.100 * sd, 0.50, 0.012], ank = [0.095 * sd, 0.10, 0.004];
+            boneBetween(hip, knee, 0.030, 0.025);
+            boneBetween(knee, ank, 0.024, 0.020);
+            add(fixGeo32(new THREE.IcosahedronGeometry(0.042, 0)), { x: hip[0], y: hip[1], z: hip[2] });
+            add(fixGeo32(new THREE.IcosahedronGeometry(0.038, 0)), { x: knee[0], y: knee[1], z: knee[2] });
+            add(new THREE.BoxGeometry(0.068, 0.034, 0.19), { x: ank[0], y: 0.028, z: 0.045 });
+          });
+          return parts;
+        };
+        const shellArmParts = (pose) => { // руки по позам: 0 вниз, 1 вперёд, 2 правая вверх, 3 левая вверх
+          const parts = [];
+          const addArm = (sh, el, ha) => {
+            [[sh, el, 0.031, 0.036], [el, ha, 0.026, 0.031]].forEach(segA => { // патч46: тонкие кости
+              const A = segA[0], B = segA[1];
+              const dx = B[0] - A[0], dy = B[1] - A[1], dz = B[2] - A[2];
+              const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+              parts.push({ geo: new THREE.CylinderGeometry(segA[2], segA[3], len, 5), kind: 1, x: (A[0] + B[0]) / 2, y: (A[1] + B[1]) / 2, z: (A[2] + B[2]) / 2, rx: Math.atan2(dz, dy), rz: -Math.atan2(dx, dy) }); // патч46: кость
+            });
+            parts.push({ geo: fixGeo32(new THREE.IcosahedronGeometry(0.052, 0)), x: sh[0], y: sh[1], z: sh[2], kind: 1 }); // патч46: плечевой сустав
+            parts.push({ geo: fixGeo32(new THREE.IcosahedronGeometry(0.040, 0)), x: el[0], y: el[1], z: el[2], kind: 1 }); // локтевой сустав
+            const hUp = ha[1] > el[1] ? 1 : -1; // патч46: скелетная кисть с пальцами вместо шара
+            parts.push({ geo: new THREE.BoxGeometry(0.072, 0.15, 0.032), x: ha[0], y: ha[1] + hUp * 0.045, z: ha[2], rx: hUp > 0 ? 0.15 : -0.1, kind: 1 });
+            [-0.024, 0, 0.024].forEach(fxO => { parts.push({ geo: new THREE.BoxGeometry(0.017, 0.085, 0.020), x: ha[0] + fxO, y: ha[1] + hUp * 0.155, z: ha[2], kind: 1 }); });
+          };
+          const shR = [0.245, 1.47, 0], shL = [-0.245, 1.47, 0];
+          const downR = () => addArm(shR, [0.31, 1.14, 0.03], [0.27, 0.90, 0.08]);
+          const downL = () => addArm(shL, [-0.31, 1.14, 0.03], [-0.27, 0.90, 0.08]);
+          if (pose === 2) { addArm(shR, [0.36, 1.82, 0.10], [0.44, 2.12, 0.16]); downL(); }
+          else if (pose === 3) { addArm(shL, [-0.36, 1.82, 0.10], [-0.44, 2.12, 0.16]); downR(); }
+          else if (pose === 1) { addArm(shR, [0.42, 1.32, 0.30], [0.33, 1.66, 0.44]); downL(); }
+          else { downR(); downL(); }
+          return parts;
+        };
+        const mergeTagged32 = (list) => { // [{geo, pose}] -> одна геометрия; pose=-1 виден всегда, иначе равен aPoseI инстанса
+          const pos = [], nor = [], uv = [], poseArr = [], idx = [], kindArr = []; // патч46
+          let off = 0;
+          list.forEach(it => {
+            const g = it.geo;
+            const pa = g.attributes.position.array, na = g.attributes.normal.array;
+            const ua = g.attributes.uv ? g.attributes.uv.array : null;
+            const ka = g.attributes.aKind ? g.attributes.aKind.array : null; // патч46
+            for (let i = 0; i < pa.length; i++) pos.push(pa[i]);
+            for (let i = 0; i < na.length; i++) nor.push(na[i]);
+            const cnt = pa.length / 3;
+            for (let i = 0; i < cnt; i++) { uv.push(ua ? ua[i * 2] : 0, ua ? ua[i * 2 + 1] : 0); poseArr.push(it.pose); kindArr.push(ka ? ka[i] : (it.kind || 0)); } // патч46
+            const ia = g.index ? (g.index.array || g.index) : null;
+            if (ia) for (let i = 0; i < ia.length; i++) idx.push(ia[i] + off);
+            else for (let i = 0; i < cnt; i++) idx.push(i + off);
+            off += cnt;
+          });
+          const geo = new THREE.BufferGeometry();
+          geo.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(pos), 3));
+          geo.setAttribute('normal', new THREE.Float32BufferAttribute(new Float32Array(nor), 3));
+          geo.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(uv), 2));
+          geo.setAttribute('aPose', new THREE.Float32BufferAttribute(new Float32Array(poseArr), 1));
+          geo.setAttribute('aKind', new THREE.Float32BufferAttribute(kindArr, 1)); // патч46
+          geo.setIndex(idx);
+          return geo;
+        };
+        shellMat = new THREE.ShaderMaterial({
+          uniforms: { uTime: { value: 0 }, uCamPos: { value: new THREE.Vector3() }, uAudio: { value: 0 }, uKick: { value: 0 }, uSnare: { value: 0 }, uBeatCounter: { value: 0 }, uBeatPhase: { value: 0 }, uFlame: { value: 0 }, uAxisX: { value: (sectionAt(160).cx || 0) } }, // патч38+49: аудиоuniforms + свет факелов
+          vertexShader: `
+            attribute float aPose; attribute float aPoseI; attribute float aKind; // патч46: кости/череп
+            uniform float uTime, uKick, uSnare, uBeatCounter, uBeatPhase; // патч40: Transient Kinematics
+            uniform vec3 uCamPos; // патч45: взгляд за камерой
+            varying vec3 vN; varying vec3 vWp; varying float vLy; varying float vPh; varying vec3 vLocal; varying vec3 vLook; varying float vLookF; varying float vKind; // патч45+46: взгляд и кости
+            void main(){
+              float sel = max(step(aPose, -0.5), 1.0 - step(0.5, abs(aPose - aPoseI)));
+              vec3 pos = position * sel;
+              float hN = clamp(position.y / 1.85, 0.0, 1.0); // патч40: нормализованная высота по ТЗ
+              float iPh = instanceMatrix[3][0] * 1.71 + instanceMatrix[3][2] * 2.33;
+              float iz = instanceMatrix[3][2];
+              float kickWave = uKick * (0.7 + 0.3 * sin(uBeatPhase * 2.0 - (167.0 - iz) * 0.45)); // патч40: волна от сцены вглубь толпы (waveDelay по Z)
+              float bendMask = smoothstep(0.15, 0.45, hN);
+              pos.y -= kickWave * 0.28 * bendMask * sel; // патч40: жёсткий присед на удар кика
+              pos.z += kickWave * 0.24 * pow(hN, 1.6) * sel; // патч40: корпус и плакат резко вперёд
+              float snDir = mod(uBeatCounter + floor(iPh * 7.0), 2.0) * 2.0 - 1.0;
+              pos.x += uSnare * 0.22 * pow(hN, 1.8) * snDir * sel; // патч40: вскидывание рук/плакатов на снейр
+              pos.y += uSnare * 0.16 * smoothstep(0.55, 1.0, hN) * sel;
+              pos.x += sin(uTime * 0.9 + iPh) * 0.015 * hN * sel; // патч41: живое дыхание между ударами заметнее
+              { // патч45: голова поворачивается за идущим игроком; тело и руки продолжают Transient Kinematics
+                vec3 iPosW = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
+                vec3 toCamW = uCamPos - iPosW;
+                float camDist = length(toCamW);
+                float lookFade = (1.0 - smoothstep(17.0, 28.0, camDist)) * sel;
+                vec3 fwdW = normalize(vec3(instanceMatrix[2][0], 0.0, instanceMatrix[2][2]));
+                float dYaw = mod(atan(toCamW.x, toCamW.z) - atan(fwdW.x, fwdW.z) + 3.14159, 6.28318) - 3.14159;
+                float yawAng = clamp(dYaw, -0.55, 0.55) * lookFade;
+                float dhCam = max(length(toCamW.xz), 0.001);
+                float pitchAng = clamp(atan((uCamPos.y - (iPosW.y + 1.66)) / dhCam), -0.35, 0.35) * 0.6 * lookFade;
+                float headW = smoothstep(1.40, 1.60, position.y) * (1.0 - smoothstep(0.20, 0.40, length(position.xz))) * lookFade;
+                vec3 relH = pos - vec3(0.0, 1.42, 0.0);
+                float caY = cos(yawAng * headW); float saY = sin(yawAng * headW);
+                relH = vec3(caY * relH.x + saY * relH.z, relH.y, -saY * relH.x + caY * relH.z);
+                float piA = -pitchAng * headW;
+                float caP = cos(piA); float saP = sin(piA);
+                relH = vec3(relH.x, caP * relH.y - saP * relH.z, saP * relH.y + caP * relH.z);
+                pos = vec3(0.0, 1.42, 0.0) + relH;
+                mat3 iR3 = mat3(instanceMatrix);
+                vec3 lookW = camDist > 0.001 ? toCamW / camDist : vec3(0.0, 0.0, 1.0);
+                vLook = normalize(vec3(dot(iR3[0], lookW), dot(iR3[1], lookW), dot(iR3[2], lookW)) + vec3(0.0001));
+                vLookF = lookFade;
+              }
+              vec4 wp4 = modelMatrix * instanceMatrix * vec4(pos, 1.0);
+              vWp = wp4.xyz;
+              vN = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
+              vLy = position.y;
+              vLocal = position; // патч36: локальная позиция для процедурного лица
+              vKind = aKind; // патч46
+              vPh = wp4.x * 1.71 + wp4.z * 2.33;
+              gl_Position = projectionMatrix * viewMatrix * wp4;
+            }`,
+          fragmentShader: `
+            varying vec3 vN; varying vec3 vWp; varying float vLy; varying float vPh; varying vec3 vLocal; varying vec3 vLook; varying float vLookF; varying float vKind; // патч45+46
+            uniform float uTime; uniform vec3 uCamPos; uniform float uAudio; uniform float uKick; uniform float uSnare; uniform float uBeatPhase; uniform float uFlame; uniform float uAxisX; // патч49: факелы
+            void main(){
+              vec3 V = normalize(uCamPos - vWp);
+              float rim = pow(1.0 - max(dot(normalize(vN), V), 0.0), 3.8); // патч48: узкий острый контур (anti-overbloom)
+              float outline = smoothstep(0.04, 0.45, rim); // патч48: контур зажат под кривую 3.8
+              float pulse = 0.9 + 0.1 * sin(uTime * 1.7 + vPh);
+              vec3 innerCol = vec3(0.008, 0.0012, 0.0028); // патч34: глубокий чёрно-рубиновый #120608, почти поглощает свет
+              vec3 edgeCol = mix(vec3(1.0, 0.22, 0.05), vec3(1.0, 0.55, 0.10), clamp(uKick, 0.0, 1.0)) * pulse * (1.0 + uKick * 1.6 + uSnare * 0.9); // патч48: рубиново-янтарный спектр, янтарь только на пиках uKick
+              float camd = length(uCamPos - vWp);
+              float distFade = 1.0 - smoothstep(12.0, 55.0, camd); // патч48: aerial perspective — нет светящейся стены вдали
+              edgeCol = clamp(edgeCol * distFade, 0.0, 1.6); // патч48: кламп пиков emissive (anti-clipping)
+              vec3 partCol = vec3(0.06, 0.04, 0.05) * (0.55 + 0.75 * max(dot(normalize(vN), V), 0.0)) * (1.0 + uKick * 0.4); // патч48: глубокий графитово-бронзовый обсидиан — база втрое темнее
+              partCol = vKind > 1.5 ? vec3(0.075, 0.047, 0.055) * (0.55 + 0.65 * max(dot(normalize(vN), V), 0.0)) * (1.0 + uKick * 0.4) : partCol; // патч48: тёмный матовый череп #140c0e
+              vec3 col = mix(partCol, edgeCol, outline);
+              vec3 flameDir = normalize(vec3(sign(uAxisX - vWp.x) * 0.8, 0.25, 0.0)); // патч49: к оси дорожки (факелы за стойками)
+              float flameFace = clamp(dot(normalize(vN), flameDir), 0.0, 1.0);
+              col += vec3(1.0, 0.42, 0.10) * flameFace * uFlame * 0.30 * (0.75 + 0.25 * sin(uTime * 23.0 + vPh * 7.0)); // патч49: тёплый контровой отблеск без PointLight
+              vec3 fp = vLocal;
+              // патч48: белой маски больше нет — тёмный череп, ниже только светящиеся дуги глаз
+              float headM = smoothstep(1.82, 1.76, fp.y) * smoothstep(1.48, 1.58, fp.y) * smoothstep(0.0, 0.06, fp.z);
+              float mGx = clamp(vLook.x, -1.0, 1.0) * 0.013 * vLookF; // патч48: дуги следят за камерой
+              float mGy = clamp(vLook.y, -1.0, 1.0) * 0.009 * vLookF;
+              float eyeD2 = abs(length(vec2(abs(fp.x - mGx) - 0.045, (fp.y - 1.702 - mGy) * 1.35)) - 0.020);
+              float eyeBand2 = (1.0 - smoothstep(0.0, fwidth(eyeD2) * 1.2 + 0.005, eyeD2)) * step(1.702 + mGy, fp.y); // патч48: минималистичные дуги прищуренных глаз ^ ^
+              float faceGlow = eyeBand2 * headM * distFade; // патч48: без чёрного контура, носа и круглого рта
+              vec3 faceCol = clamp(mix(vec3(1.0, 0.22, 0.05), vec3(1.0, 0.55, 0.10), clamp(uKick, 0.0, 1.0)) * (0.75 + 0.35 * uAudio) * (1.0 + uKick * 1.8 + uSnare * 1.0), 0.0, 1.6); // патч48: неоновые дуги в рубиново-янтарной гамме
+              col += faceCol * faceGlow * 1.2; // патч48: дуги ^ ^ поверх тёмного черепа
+              col *= mix(0.25, 1.0, smoothstep(0.0, 1.4, vWp.y)); // патч48: height AO (fake AO) — низ ног/рёбер темнее, передние фигуры отделены от задних
+              gl_FragColor = vec4(col * (0.55 + 0.45 * outline), 1.0); // патч34: alpha=1, ноги цельные — вертикальных полос больше нет
+              #include <tonemapping_fragment>
+              #include <colorspace_fragment>
+            }`,
+          transparent: false, depthWrite: true, side: THREE.FrontSide, // патч34: непрозрачный монолит — передний ряд скрывает задний, без overdraw
+        });
+        const shellGeoMerged = mergeTagged32([
+          { geo: mergeParts(shellBodyParts()), pose: -1 },
+          { geo: mergeParts(shellArmParts(0)), pose: 0 },
+          { geo: mergeParts(shellArmParts(1)), pose: 1 },
+          { geo: mergeParts(shellArmParts(2)), pose: 2 },
+          { geo: mergeParts(shellArmParts(3)), pose: 3 },
+        ]);
+        const poseOfP = p => p.v === 2 ? 2 : p.v === 3 ? 3 : p.v === 1 ? 1 : 0;
+        shellGeoMerged.setAttribute('aPoseI', new THREE.InstancedBufferAttribute(new Float32Array(persons.map(poseOfP)), 1));
+        ghostMesh = new THREE.InstancedMesh(shellGeoMerged, shellMat, persons.length);
+        ghostMesh.frustumCulled = false; ghostMesh.renderOrder = 5;
+        cityGroup.add(ghostMesh);
+        const glowCv = makeCanvas(128, 128); const gg32 = glowCv.getContext('2d');
+        const grd32 = gg32.createRadialGradient(64, 64, 2, 64, 64, 62);
+        grd32.addColorStop(0, 'rgba(255,150,120,0.85)');
+        grd32.addColorStop(0.5, 'rgba(200,60,80,0.35)');
+        grd32.addColorStop(1, 'rgba(120,20,40,0)');
+        gg32.fillStyle = grd32; gg32.fillRect(0, 0, 128, 128);
+        const glowGeo = mergeParts([{ geo: new THREE.CircleGeometry(0.62, 20), rx: -Math.PI / 2 }]);
+        glowMesh = new THREE.InstancedMesh(glowGeo, new THREE.MeshBasicMaterial({ map: canvasTex(glowCv, true, 4), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.30 }), persons.length); // патч48: пятна под ногами приглушены
+        glowMesh.renderOrder = 2; glowMesh.frustumCulled = false;
+        cityGroup.add(glowMesh);
+        persons.forEach((p, i) => { p.glowIdx = i; });
+      } catch (e) { ghostMesh = null; glowMesh = null; try { window.__shellErr32 = String((e && e.stack) || e).slice(0, 400); } catch (e2) {} }
+      // мягкие контактные тени под людьми: каждый статичный человек стоит на земле
+      try {
+        const blobCv = makeCanvas(128, 128); const bg2 = blobCv.getContext('2d');
+        const bgr = bg2.createRadialGradient(64, 64, 4, 64, 64, 62);
+        bgr.addColorStop(0, 'rgba(0,0,0,0.68)'); bgr.addColorStop(0.65, 'rgba(0,0,0,0.38)'); bgr.addColorStop(1, 'rgba(0,0,0,0)');
+        bg2.fillStyle = bgr; bg2.fillRect(0, 0, 128, 128);
+        const blobGeo = new THREE.CircleGeometry(0.46, 20); blobGeo.rotateX(-Math.PI / 2);
+        const blobList = persons.filter(p => !p.walk);
+        const blobs = new THREE.InstancedMesh(blobGeo, new THREE.MeshBasicMaterial({ map: canvasTex(blobCv, true, 4), transparent: true, depthWrite: false }), blobList.length);
+        blobs.renderOrder = 1;
+        blobList.forEach((p, i) => {
+          dummy.position.set(p.x, (p.baseY || 0) + 0.03, p.z);
+          dummy.rotation.set(0, p.ry, 0);
+          dummy.scale.set(p.sXZ * 1.5, 1, p.sXZ * 1.15);
+          dummy.updateMatrix();
+          blobs.setMatrixAt(i, dummy.matrix);
+        });
+        if (blobs.instanceMatrix) blobs.instanceMatrix.needsUpdate = true;
+        cityGroup.add(blobs); blobs.visible = false; // патч32: тёмные пятна скрыты, на земле только мягкий свет
+      } catch (e) { /* контактные тени не критичны */ }
+      // плакат AMWAPOSOL на палке (инстансинг, едет за поднятой рукой в updateCrowd)
+      if (posterCount > 0) {
+        try {
+          const posterCv = makeCanvas(512, 384);
+          const pg2 = posterCv.getContext('2d');
+          pg2.fillStyle = '#0c0c0e'; pg2.fillRect(0, 0, 512, 384);
+          pg2.strokeStyle = '#ff5a26'; pg2.lineWidth = 3; pg2.shadowColor = '#ff3c14'; pg2.shadowBlur = 10; // патч48: тонкая рубиновая bevel-рамка вместо широкой выбеленной
+          pg2.strokeRect(7, 7, 498, 370); pg2.shadowBlur = 0;
+          pg2.strokeStyle = 'rgba(255,140,80,0.55)'; pg2.lineWidth = 1; pg2.strokeRect(12, 12, 488, 360); // патч48: внутренняя фаска 1px
+          pg2.fillStyle = '#f5f5f2'; pg2.textAlign = 'center'; pg2.textBaseline = 'middle';
+          let pfs = 84;
+          pg2.font = '900 ' + pfs + 'px sans-serif';
+          while (pg2.measureText && pg2.measureText('AMWAPOSOL').width > 460 && pfs > 28) { pfs -= 4; pg2.font = '900 ' + pfs + 'px sans-serif'; }
+          pg2.fillText('AMWAPOSOL', 256, 192);
+          const posterTex = canvasTex(posterCv, true, 4);
+          const posterGeo = mergeParts([
+            { geo: new THREE.BoxGeometry(0.64, 0.42, 0.015), y: 0.21 },
+            { geo: new THREE.CylinderGeometry(0.012, 0.012, 0.34, 6), y: -0.16 },
+          ]);
+          crowdPoster = new THREE.InstancedMesh(posterGeo, new THREE.MeshStandardMaterial({ map: posterTex, emissive: 0xffffff, emissiveMap: posterTex, emissiveIntensity: 0.22, roughness: 0.35, metalness: 0.25, envMapIntensity: 0.7, side: THREE.DoubleSide }), posterCount); // патч48: глянцевый акрил/металл
+          crowdPoster.castShadow = true;
+          crowdPoster.frustumCulled = false;
+          cityGroup.add(crowdPoster);
+        } catch (e) { crowdPoster = null; }
+      }
+      crowdPersons = persons;
+      {
+        const aoCv2 = makeCanvas(64, 64);
+        const ag2 = aoCv2.getContext('2d');
+        const rg2 = ag2.createRadialGradient(32, 32, 2, 32, 32, 30);
+        rg2.addColorStop(0, 'rgba(0,0,0,0.50)');
+        rg2.addColorStop(0.7, 'rgba(0,0,0,0.26)');
+        rg2.addColorStop(1, 'rgba(0,0,0,0)');
+        ag2.fillStyle = rg2;
+        ag2.fillRect(0, 0, 64, 64);
+        const aoTexC = canvasTex(aoCv2, false, 4);
+        const aoMeshC = new THREE.InstancedMesh(new THREE.CircleGeometry(0.44, 14),
+          new THREE.MeshBasicMaterial({ map: aoTexC, transparent: true, depthWrite: false }), Math.max(1, persons.length));
+        const dAO = new THREE.Object3D();
+        crowdAO = aoMeshC;
+        persons.forEach((p, i) => {
+          p.aoIdx = i;
+          dAO.position.set(p.x, (p.baseY !== undefined ? p.baseY + 0.006 : 0.062), p.z);
+          dAO.rotation.set(-Math.PI / 2, 0, p.ry);
+          dAO.scale.set(p.sXZ, p.sXZ, 1);
+          dAO.updateMatrix(); aoMeshC.setMatrixAt(i, dAO.matrix);
+        });
+        aoMeshC.instanceMatrix.needsUpdate = true;
+        aoMeshC.renderOrder = 1;
+        cityGroup.add(aoMeshC); aoMeshC.visible = false; // патч32: AO-пятна скрыты в пользу световых пятен
+      }
+    })();
+    updateCrowd(0);
+  }
+  /* исполнитель на сцене: ходит по подиуму, читает в микрофон, качает рукой в такт */
+  function updatePerformer() { // патч50: аудиореактивная хореография артиста (uKick/uSnare/uMid + roaming по сцене)
+    if (!performerGrp || !performerArms) return;
+    const t = elapsed;
+    const ud = performerGrp.userData || (performerGrp.userData = {});
+    const dt = ud.lastT === undefined ? 0.016 : Math.min(0.05, Math.max(0.001, t - ud.lastT)); ud.lastT = t;
+    const kick = beatBass || 0, snr = beatSnare || 0, mid = beatMid || 0;
+    const damp50 = (a, b, l) => a + (b - a) * (1 - Math.exp(-l * dt));
+    ud.dropF = damp50(ud.dropF || 0, kick > 0.65 ? 1 : 0, 5); // дроп: выход к авансцене
+    const stepK = 0; // патч72: боковых перескоков на снейр больше нет — стоит на месте и качает, ходит только по вейпоинтам сцены
+    // [2] Stage Position Controller (патч70): roaming ограничен границами подиума
+    // [2] Stage Position (патч72): стоит и качает на месте; раз в несколько секунд проходит в другую часть сцены, встаёт, потом — на другую сторону
+    if (ud.wpT72 === undefined) { ud.wpT72 = 5; ud.wpX72 = 0; ud.wpZ72 = 0; }
+    if (ud.xSm === undefined) ud.xSm = performerBaseX;
+    if (ud.zSm === undefined) ud.zSm = 166.2;
+    ud.wpT72 -= dt;
+    if (ud.wpT72 <= 0 && Math.abs(ud.xSm - performerBaseX - ud.wpX72) < 0.3 && Math.abs(ud.zSm - 166.2 - ud.wpZ72) < 0.3) {
+      const side72 = ud.wpX72 <= 0 ? 1 : -1;
+      ud.wpX72 = side72 * (1.3 + Math.random() * 1.8);
+      ud.wpZ72 = (Math.random() * 2 - 1) * 0.9;
+      ud.stepDir = ud.wpX72 >= ud.xSm - performerBaseX ? 1 : -1;
+      ud.wpT72 = 6 + Math.random() * 4;
+    }
+    ud.xSm += Math.max(-0.85 * dt, Math.min(0.85 * dt, (performerBaseX + ud.wpX72 - ud.xSm) * dt * 4));
+    ud.zSm += Math.max(-0.55 * dt, Math.min(0.55 * dt, (166.2 + ud.wpZ72 - ud.zSm) * dt * 4));
+    ud.xSm = Math.max(performerBaseX - 3.5, Math.min(performerBaseX + 3.5, ud.xSm)); // патч72: предел X ±3.5 м сохранён
+    ud.zSm = Math.max(163.25, Math.min(170.15, ud.zSm)); // патч72: мировые границы Z сохранены
+    performerGrp.position.x = ud.xSm;
+    performerGrp.position.z = ud.zSm;
+    performerGrp.position.y = 1.1 + Math.abs(Math.sin(t * 6.3)) * 0.015 + Math.max(0, snr - 0.7) * 0.04; // патч72: вертикальный подскок вдвое тише // патч70: рут не проседает на кик (groove — в тазе/коленях); контакт сторожит Ground Solver
+    const faceTurn = Math.sin(t * 0.17) * 0.20 + (ud.stepDir || 1) * stepK * 0.5; // патч72: разворот к залу спокоеннее
+    const vel58x = (ud.xSm - (ud.pxSm === undefined ? ud.xSm : ud.pxSm)) / dt, vel58z = (ud.zSm - (ud.pzSm === undefined ? ud.zSm : ud.pzSm)) / dt; // патч58: скорость роуминга
+    ud.pxSm = ud.xSm; ud.pzSm = ud.zSm;
+    ud.spdSm = damp50(ud.spdSm || 0, Math.hypot(vel58x, vel58z), 6);
+    { const dx92 = ud.xSm - (ud.pdx92 === undefined ? ud.xSm : ud.pdx92), dz92 = ud.zSm - (ud.pdz92 === undefined ? ud.zSm : ud.pdz92); // патч92: смещение рута за кадр
+      ud.pdx92 = ud.xSm; ud.pdz92 = ud.zSm;
+      const dist92v = Math.hypot(dx92, dz92);
+      ud.dist92 = dist92v;
+      if (dist92v > 0.00001) { ud.mdirX92 = dx92 / dist92v; ud.mdirZ92 = dz92 / dist92v; }
+    }
+    if (perfGlbOn57) { // патч58: на шаге — лицом по вектору движения, в покое — грудью строго в зал
+      ud.moveW58 = damp50(ud.moveW58 || 0, (ud.spdSm > 0.22 ? 1 : 0), 3.5);
+      const yawCrowd58 = Math.PI / 2 + Math.sin(t * 0.17) * 0.10 + (ud.dropF || 0) * Math.sin(t * 0.9) * 0.10;
+      const yawMove58 = ud.spdSm > 0.03 ? Math.atan2(-vel58z, vel58x) : yawCrowd58;
+      const yawOff60 = Math.max(-0.61, Math.min(0.61, Math.atan2(Math.sin(yawMove58 - yawCrowd58), Math.cos(yawMove58 - yawCrowd58)))); // патч60: жёсткий кламп ±35° от зала, кратчайшая дуга — без кручения через ±π
+      performerGrp.rotation.y = yawCrowd58 + yawOff60 * (ud.moveW58 || 0);
+    } else performerGrp.rotation.y = Math.PI + faceTurn * 0.7 + (ud.dropF || 0) * Math.sin(t * 0.9) * 0.12;
+    performerGrp.rotation.z = Math.sin(t * 6.3) * 0.035 + kick * 0.02;
+    performerGrp.rotation.x = 0.03 + kick * 0.05; // патч68: основной кивок — в upperG (пивот талии), рут лишь слегка
+    if (performerTorsoM) { const brH = 1 + Math.sin(t * 1.15) * 0.013 + kick * 0.01; performerTorsoM.scale.set(brH, 1, brH); } // патч71: радиусы в геометрии, дыхание — чистый brH
+    // [5] Music Groove (патч70): каналы kSm/k1/k2 + uBeatPhase с трекингом темпа
+    const kickT69 = Math.max(0, Math.min(1, (kick - 0.06) / 0.94)); // патч71: threshold + peak-normalize сырого uKick (анти-дребезг)
+    ud.kickSm68 = damp50(ud.kickSm68 || 0, kickT69, 16); // патч68: быстрый сглаженный uKick для таза/коленей/корпуса
+    ud.k1_69 = damp50(ud.k1_69 || 0, kickT69, 20); ud.k2_69 = damp50(ud.k2_69 || 0, ud.k1_69, 12); // патч69+71: волна таз→грудь→голова (лаг-1 от нормализованного кика)
+    if (kick > 0.55 && !ud.kickHi69) { ud.kickHi69 = true; if (ud.lastKickT69) ud.bpm69 = damp50(ud.bpm69 || 120, Math.max(70, Math.min(180, 60 / Math.max(0.2, t - ud.lastKickT69))), 2); ud.lastKickT69 = t; } // патч70: BPM по пикам uKick, фолбэк 120
+    if (kick < 0.3) ud.kickHi69 = false;
+    ud.beatPhase69 = (ud.beatPhase69 || 0) + dt * (ud.bpm69 || 120) / 60; // патч70: uBeatPhase — непрерывная фаза между ударами
+    const wave68 = Math.max(0, snr - 0.55) / 0.45; // патч68: пик снейра — общий для корпуса и правой руки
+    if (ud.pelvisP) { ud.pelvisP.position.y = 0.875 - ud.kickSm68 * 0.10; ud.pelvisP.position.z = -ud.kickSm68 * 0.04; } // патч68+77: таз вниз и чуть назад на uKick
+    if (ud.upperG) { // патч68: Full-Body Groove — пивот талии: pitch на uKick, yaw корпуса по направлению шага и на фланг снейра
+      ud.headSm68 = damp50(ud.headSm68 || 0, ud.spdSm > 0.12 ? Math.atan2(vel58x, -vel58z) : (ud.headSm68 || 0), 4);
+      const walkYaw68 = (ud.spdSm > 0.12 ? Math.max(-0.38, Math.min(0.38, ud.headSm68)) * Math.min(1, ud.spdSm / 0.7) : 0);
+      ud.torsoYaw68 = damp50(ud.torsoYaw68 || 0, walkYaw68 + wave68 * 0.44 * (ud.stepDir || 1), 5); // патч69: полупрофиль ±25° на пиках снейра
+      ud.upperG.rotation.set(0.02 + (ud.k1_69 || 0) * 0.08 + Math.sin((ud.beatPhase69 || 0) * 6.2831) * 0.012 - (ud.moveBlend92 || 0) * 0.10, Math.max(-0.38, Math.min(0.38, ud.torsoYaw68)), Math.sin(t * 6.3) * 0.02 - performerGrp.rotation.z); // патч69+75: грудь — волна лаг-1 + фаза бита; yaw корпуса ±0.55 (с юбкой на тазу бёдра не выходят)
+    }
+    // [4] Locomotion (патч70)
+    if (performerLegs && performerLegs.length === 2) { // патч68: Knee & Hip Bounce на uKick + степ-цикл от скорости движения (фаза/направление — heading)
+      const L1_92 = 0.45, L2_92 = 0.49, LT_92 = 0.94, HS_92 = 0.037; // патч92: точные длины: бедро hip-knee, голень knee-shoeпивот, высота подошвы
+      ud.moveBlend92 = damp50(ud.moveBlend92 || 0, (ud.dist92 || 0) > 0.0005 ? 1 : 0, 8); // патч92: вес ходьбы по ТЗ (dist>0.0005 -> 1)
+      const mb92 = ud.moveBlend92 || 0;
+      const A_92 = 0.09 * mb92; // патч92: полуамплитуда шага; ТЗ thetaMax=0.48 (A=0.434) давала q=1.83 аудита92 — колено пробивало полу куртки; кэп 0.09 держит q<=0.95 при нулевом слипе (фаза от пути при любой амплитуде)
+      if ((ud.dist92 || 0) > 0 && A_92 > 0.005) ud.gaitPhase92 = (ud.gaitPhase92 || 0) + ((ud.dist92 || 0) / (2 * A_92)) * Math.PI; // патч92: stride-lock: шаг = 2*A м пути рута на пол-цикла
+      const ph92 = ud.gaitPhase92 || 0;
+      const yaw92 = performerGrp.rotation.y, cosY92 = Math.cos(yaw92), sinY92 = Math.sin(yaw92);
+      const mwx92 = ud.mdirX92 || 0, mwz92 = ud.mdirZ92 || 0;
+      const ldx92 = mwx92 * cosY92 - mwz92 * sinY92, ldz92 = mwx92 * sinY92 + mwz92 * cosY92; // патч92: направление движения в локальном пространстве артиста
+      const phS92 = Math.sin(ph92) <= 0 ? ph92 : ph92 + Math.PI, sdS92 = Math.sin(ph92) <= 0 ? 1 : -1;
+      const offSX92 = -Math.cos(phS92) * A_92 * ldx92, offSZ92 = -Math.cos(phS92) * A_92 * ldz92;
+      const horizS92 = Math.hypot(sdS92 * 0.025 + offSX92, offSZ92);
+      let hipY92 = HS_92 + Math.sqrt(Math.max(LT_92 * LT_92 - horizS92 * horizS92, 0.02)); // патч92: высота таза по вертикальному пролёту опорной ноги
+      hipY92 = Math.max(hipY92, HS_92 + Math.sqrt(LT_92 * LT_92 - 0.000625) - 0.065); // патч92: кап просадки таза 0.065 м
+      hipY92 -= (1 - mb92) * (ud.kickSm68 || 0) * 0.035; // патч92: в стойке колени подкачивают на кик просадкой таза, стопы при этом на полу
+      ud.hipY92 = damp50(ud.hipY92 === undefined ? hipY92 : ud.hipY92, hipY92, 10);
+      performerGrp.position.y = 1.1 + (ud.hipY92 - 0.95) + Math.abs(Math.sin(t * 6.3)) * 0.015 * (1 - mb92); // патч92: рут по высоте таза; баунс только в стойке
+      const rootPitch92 = performerGrp.rotation.x, rootRoll92 = performerGrp.rotation.z; // патч92: компенсация питча/крена рута в бёдрах (ноль-слип в мире)
+      for (let li92 = 0; li92 < 2; li92++) {
+        const sd92 = li92 === 0 ? -1 : 1;
+        const phL92 = ph92 + (sd92 > 0 ? 0 : Math.PI);
+        const offX92 = -Math.cos(phL92) * A_92 * ldx92, offZ92 = -Math.cos(phL92) * A_92 * ldz92;
+        const lift92 = Math.pow(Math.max(0, Math.sin(phL92)), 1.4) * 0.030 * mb92; // патч92: подъём стопы в swing (кэп containment вместо 0.16 ТЗ)
+        let toe92 = 0;
+        if (Math.sin(phL92) <= 0) { const tt92 = ((phL92 % (2 * Math.PI)) - Math.PI) / Math.PI; const toeSs92 = Math.max(0, Math.min(1, (tt92 - 0.62) / 0.38)); toe92 = toeSs92 * toeSs92 * (3 - 2 * toeSs92) * 0.45 * mb92 * (0.35 + 0.65 * Math.abs(ldz92)); } // патч92: toe-off в конце stance, вес по fore-составляющей
+        const footX92 = sd92 * 0.10 + offX92, footZ92 = offZ92, footY92 = HS_92 + lift92 + 0.15 * Math.sin(toe92);
+        const vx92 = footX92 - sd92 * 0.075, vy92 = footY92 - ud.hipY92, vz92 = footZ92;
+        let d92 = Math.sqrt(vx92 * vx92 + vy92 * vy92 + vz92 * vz92);
+        d92 = Math.max(0.1, Math.min(LT_92 - 0.005, d92));
+        const kneeFlex92 = Math.PI - Math.acos(Math.max(-1, Math.min(1, (L1_92 * L1_92 + L2_92 * L2_92 - d92 * d92) / (2 * L1_92 * L2_92)))); // патч92: закон косинусов — сгиб колена строго вперёд
+        const beta92 = Math.atan2(vz92, -vy92);
+        const alpha92 = Math.acos(Math.max(-1, Math.min(1, (L1_92 * L1_92 + d92 * d92 - L2_92 * L2_92) / (2 * L1_92 * d92)))); // патч92: угол бедра над линией hip-ankle
+        const hipG92 = performerLegs[li92];
+        hipG92.rotation.x = -(beta92 + alpha92) + rootPitch92;
+        hipG92.rotation.z = Math.atan2(vx92, Math.hypot(-vy92, vz92)) - rootRoll92;
+        hipG92.rotation.y = 0;
+        const kneeG92 = hipG92.userData.knee;
+        if (kneeG92) {
+          kneeG92.rotation.x = kneeFlex92;
+          if (kneeG92.userData.shoe) kneeG92.userData.shoe.rotation.x = toe92 - hipG92.rotation.x - kneeFlex92; // патч92: подошва плоская в stance, перекат в toe-off
+        }
+      }
+      if (ud.pelvisP) { ud.pelvisP.position.x = Math.sin(ph92) * 0.02 * mb92; ud.pelvisP.position.y += Math.abs(Math.cos(ph92)) * 0.015 * mb92; } // патч92: вес таза по фазе шага
+    }
+    if (performerArms) { // патч66: левая — капсюль микрофона в 10 см перед ртом (FK-подбор углов); правая — кач ладонью вниз
+      performerArms.l.sh.rotation.set(-1.15 + mid * 0.04 * Math.sin(t * 9.0), -0.02, -0.05); // патч84: поза по силуэту image-309 (FK-аудит84) // патч71: анатомич. левое плечо опущено вдоль корпуса (FK зеркально, капсюль у левого угла рта)
+      performerArms.l.el.rotation.set(-2.26 + mid * 0.06 * Math.sin(t * 7.3 + 1.0), -0.84, -0.37); // патч84: предплечье вертикально, локоть внизу // патч82: доводка elY/elZ под утопленное плечо // патч71: локоть прижат, предплечье поднято — микрофон сбоку/снизу от рта (~35°)
+      if (performerArms.l.hand) performerArms.l.hand.rotation.set(-0.06, 0, 0.15); // патч84: кулак у рта, микрофон горизонтально вперёд // патч82: доводка кисти под утопленное плечо // патч71: кисть держит рукоятку у лица, лицо открыто
+      const wave = wave68; // патч68: общий пик снейра (корпус уже развернуло выше)
+      performerArms.r.sh.rotation.set(-0.70 - (ud.k1_69 || 0) * 0.32 - wave * 0.38, 0, -0.16 - wave * 0.80); // патч71: анатомич. правое плечо (сторона −x): отвод наружу — отрицательный z
+      performerArms.r.el.rotation.set(-0.96 + (ud.k1_69 || 0) * 0.66 + wave * 0.30 + Math.sin((ud.beatPhase69 || 0) * 6.2831) * 0.05 * (1 - (ud.k1_69 || 0)), 0, -0.06); // патч69+70: локоть ~55° в базе, жим на k1, между ударами — движение по uBeatPhase
+      if (performerArms.r.hand) performerArms.r.hand.rotation.set(-0.30 - (ud.k2_69 || 0) * 0.55, Math.PI, 0); // патч69: кисть с задержкой ~50 мс дорабатывает вниз (follow-through)
+      { const cl71 = (v, a, b) => Math.max(a, Math.min(b, v)); // патч71: Joint Constraints — плечо/локоть/запястье в анатомических пределах
+        performerArms.l.sh.rotation.set(cl71(performerArms.l.sh.rotation.x, -1.2, 0.3), cl71(performerArms.l.sh.rotation.y, -0.8, 0.8), cl71(performerArms.l.sh.rotation.z, -1.2, 1.2));
+        performerArms.r.sh.rotation.set(cl71(performerArms.r.sh.rotation.x, -1.6, 0.3), cl71(performerArms.r.sh.rotation.y, -0.9, 0.9), cl71(performerArms.r.sh.rotation.z, -1.3, 1.3));
+        performerArms.l.el.rotation.set(cl71(performerArms.l.el.rotation.x, -2.7, -0.1), cl71(performerArms.l.el.rotation.y, -0.9, 0.9), cl71(performerArms.l.el.rotation.z, -0.8, 0.8));
+        performerArms.r.el.rotation.set(cl71(performerArms.r.el.rotation.x, -1.6, 0.2), cl71(performerArms.r.el.rotation.y, -0.9, 0.9), cl71(performerArms.r.el.rotation.z, -0.8, 0.8));
+        if (performerArms.l.hand) performerArms.l.hand.rotation.set(cl71(performerArms.l.hand.rotation.x, -1.2, 0.6), 0, cl71(performerArms.l.hand.rotation.z, -0.9, 0.9));
+        if (performerArms.r.hand) performerArms.r.hand.rotation.set(cl71(performerArms.r.hand.rotation.x, -1.2, 0.6), Math.PI, cl71(performerArms.r.hand.rotation.z, -0.9, 0.9)); }
+    }
+    if (performerHead) { // патч69: lip-sync — рот открывается по огибающей uMid (быстрая атака, медленный релиз)
+      if (!ud.mouth69) performerHead.traverse(ch69 => { if (ch69.userData && ch69.userData.isMouth69) ud.mouth69 = ch69; });
+      if (ud.mouth69) {
+        const mT69 = Math.min(1, Math.max(0, mid * 1.5 - 0.12));
+        ud.mouthEnv69 = damp50(ud.mouthEnv69 || 0, mT69, mT69 > (ud.mouthEnv69 || 0) ? 22 : 7);
+        ud.mouth69.scale.y = 0.32 + ud.mouthEnv69 * 1.55;
+        ud.mouth69.position.y = -0.0645 - ud.mouthEnv69 * 0.006;
+      }
+      performerHead.rotation.set(Math.max(-0.05, Math.min(0.72, 0.10 + (ud.k2_69 || 0) * 0.27 + Math.sin(t * 6.3 + 0.4) * 0.04)), Math.max(-0.55, Math.min(0.55, Math.sin(t * 0.9) * 0.3 - faceTurn * 0.5 - (ud.torsoYaw68 || 0) * 0.88)), Math.max(-0.18, Math.min(0.18, Math.sin(t * 0.9) * 0.05))); // патч69+70: финал волны (лаг-2); углы шеи ограничены pitch[-0.05..0.72] yaw±0.55 roll±0.18
+    }
+    if (performerLegs && performerLegs.length === 2) { // патч70: [8] Ground Contact Solver — после всех поз
+      if (!ud.tmpV69) ud.tmpV69 = new THREE.Vector3();
+      if (!ud.soleL69) { const knL69 = performerLegs[0].userData.knee, knR69 = performerLegs[1].userData.knee; ud.soleL69 = knL69 && knL69.userData.sole; ud.soleR69 = knR69 && knR69.userData.sole; }
+      if (ud.soleL69 && ud.soleR69 && performerGrp.updateWorldMatrix && ud.soleL69.getWorldPosition) { // патч70: гард для стабов/окружений без updateWorldMatrix
+        performerGrp.updateWorldMatrix(true, true);
+        ud.soleL69.getWorldPosition(ud.tmpV69); let pen69 = 1.1 - ud.tmpV69.y; // патч70: пол подиума y=1.1 (аудит: S@z167, deck top 1.1)
+        ud.soleR69.getWorldPosition(ud.tmpV69); pen69 = Math.max(pen69, 1.1 - ud.tmpV69.y);
+        if (pen69 > 0) performerGrp.position.y += Math.min(pen69, 0.14); // патч70+83: коррекция на глубину провала, кап 0.14 — подошва не ниже пола подиума
+      }
+    }
+    performerGrp.rotation.y = Math.PI + Math.max(-0.45, Math.min(0.45, performerGrp.rotation.y - Math.PI)); // патч71: [9] AudienceOrientationController — MAX_YAW_OFFSET ±0.45 рад после всех слоёв
+    performerGrp.rotation.x = Math.max(-0.05, Math.min(0.35, performerGrp.rotation.x));
+    performerGrp.rotation.z = Math.max(-0.12, Math.min(0.12, performerGrp.rotation.z));
+    if (perfRimLight) { // патч50: контровой свет усиливается залпами факелов и киком
+      perfRimLight.intensity = 150 + (flameEnvGlobal || 0) * 340 + kick * 140;
+      if (perfRimLight.target && perfRimLight.target.position) perfRimLight.target.position.set(performerGrp.position.x, performerGrp.position.y + 1.25, performerGrp.position.z);
+    }
+    if (perfGlbHolder57 && perfGlbOn57) { // патч57: GLB без костей — корпус качается целиком в бит (позиция/роуминг группы прежние)
+      perfGlbHolder57.rotation.z = Math.sin(t * 2.3) * 0.035 + kick * 0.05;
+      perfGlbHolder57.rotation.x = kick * 0.07 + Math.sin(t * 1.7 + 1.0) * 0.02;
+      perfGlbHolder57.position.y = Math.abs(Math.sin(t * 4.6)) * 0.012;
+    }
+    if (perfGlbOn57 && perfBones60 && perfBoneList61) { // патч61: World-Space Vector Aiming костей рук; ноги и таз — BindPose без деформации
+      const wave61 = Math.max(0, snr - 0.55) / 0.45;
+      if (!perfAim61) perfAim61 = { p0: new THREE.Vector3(), p1: new THREE.Vector3(), cur: new THREE.Vector3(), tgt: new THREE.Vector3(), tip: new THREE.Vector3(0, -0.07, 0), qW: new THREE.Quaternion(), qC: new THREE.Quaternion(), qP: new THREE.Quaternion(), qN: new THREE.Quaternion(), fwd: new THREE.Vector3(), up: new THREE.Vector3(), rgt: new THREE.Vector3() };
+      if (!perfBoneQ60) { perfBoneQ60 = new THREE.Quaternion(); perfBoneE60 = new THREE.Euler(); }
+      const A61 = perfAim61, B61 = perfBones60;
+      for (let bi61 = 0; bi61 < perfBoneList61.length; bi61++) { const bb61 = perfBoneList61[bi61]; if (bb61.userData.restQ60) bb61.quaternion.copy(bb61.userData.restQ60); } // каждый кадр — сброс в BindPose
+      const sway61 = (nm, ex, ey, ez) => { const b = B61[nm]; if (b && b.userData.restQ60) { perfBoneQ60.setFromEuler(perfBoneE60.set(ex, ey, ez)); b.quaternion.copy(b.userData.restQ60).multiply(perfBoneQ60); } };
+      sway61('spine', Math.sin(t * 6.3) * 0.02, Math.sin(t * 0.8) * 0.06, 0.03 + kick * 0.04); // только лёгкое покачивание корпуса (Spine)
+      const aim61 = (bone, childB, targetW, maxAng61) => { // патч62: продольная ось кости → мировая точка; maxAng61 — жёсткий лимит угла доворота (рад)
+        if (!bone || !targetW) return;
+        bone.updateWorldMatrix(true, true);
+        bone.getWorldPosition(A61.p0);
+        if (childB) childB.getWorldPosition(A61.p1); else { A61.p1.copy(A61.tip); bone.localToWorld(A61.p1); }
+        A61.cur.copy(A61.p1).sub(A61.p0);
+        if (A61.cur.lengthSq() < 1e-10) return;
+        A61.cur.normalize();
+        A61.tgt.copy(targetW).sub(A61.p0);
+        if (A61.tgt.lengthSq() < 1e-10) return;
+        A61.tgt.normalize();
+        if (A61.cur.dot(A61.tgt) > 0.9995) return;
+        A61.qW.setFromUnitVectors(A61.cur, A61.tgt);
+        if (maxAng61) { const ang61 = Math.acos(Math.max(-1, Math.min(1, A61.cur.dot(A61.tgt)))); if (ang61 > maxAng61 && ang61 > 1e-4) { A61.qP.identity().slerp(A61.qW, maxAng61 / ang61); A61.qW.copy(A61.qP); } } // патч62: дуга длиннее лимита урезается slerp'ом к тождественному
+        bone.getWorldQuaternion(A61.qC);
+        if (bone.parent) bone.parent.getWorldQuaternion(A61.qP); else A61.qP.identity();
+        A61.qN.copy(A61.qP).invert().multiply(A61.qW).multiply(A61.qC);
+        bone.quaternion.copy(A61.qN).normalize();
+        bone.updateWorldMatrix(true, true);
+      };
+      const headB61 = B61.head;
+      if (headB61) {
+        headB61.updateWorldMatrix(true, false);
+        headB61.getWorldQuaternion(A61.qC);
+        A61.fwd.set(1, 0, 0).applyQuaternion(A61.qC); // фронт модели локален +X
+        A61.up.set(0, 1, 0).applyQuaternion(A61.qC);
+        A61.rgt.set(0, 0, 1).applyQuaternion(A61.qC); // вправо персонажа = +Z модели
+        const headPos61 = new THREE.Vector3(); headB61.getWorldPosition(headPos61);
+        const mouth61 = new THREE.Vector3().copy(headPos61).addScaledVector(A61.fwd, 0.12).addScaledVector(A61.up, -0.03); // рот: чуть впереди и ниже центра головы
+        const shL61 = B61.shoulderL;
+        if (shL61) {
+          const shPos61 = new THREE.Vector3(); shL61.getWorldPosition(shPos61);
+          const elbowT61 = new THREE.Vector3().copy(shPos61).addScaledVector(A61.fwd, 0.10).addScaledVector(A61.up, -0.30).addScaledVector(A61.rgt, -0.02); // локоть: чуть вперёд и вниз от груди
+          aim61(shL61, B61.forearmL, elbowT61, 1.5);
+          aim61(B61.forearmL, B61.handL, mouth61, 2.2); // патч62: предплечье на рот, сгиб в локте не глубже ~135°
+          aim61(B61.handL, null, mouth61, 1.2); // кисть с микрофоном — к рту
+        }
+        const shR61 = B61.shoulderR;
+        if (shR61) {
+          const shPosR61 = new THREE.Vector3(); shR61.getWorldPosition(shPosR61);
+          const shTgtR61 = new THREE.Vector3().copy(shPosR61).addScaledVector(A61.fwd, 0.9).addScaledVector(A61.rgt, 0.36).addScaledVector(A61.up, -0.18); // правое плечо: вперёд + вправо в зал
+          aim61(shR61, B61.forearmR, shTgtR61, 1.4);
+          const elPosR61 = new THREE.Vector3(); if (B61.forearmR) B61.forearmR.getWorldPosition(elPosR61);
+          const chop61 = 0.5 - kick * 0.85 + wave61 * 0.4; // патч62: кач мягче — амплитуда опускания в кик ~0.85 рад
+          const dirR61 = new THREE.Vector3().addScaledVector(A61.fwd, 0.5).addScaledVector(A61.rgt, 0.20 + wave61 * 0.55).addScaledVector(A61.up, chop61).normalize();
+          aim61(B61.forearmR, B61.handR, new THREE.Vector3().copy(elPosR61).addScaledVector(dirR61, 0.25), 1.9);
+          aim61(B61.handR, null, new THREE.Vector3().copy(elPosR61).addScaledVector(dirR61, 0.45), 1.2); // кисть продолжает направление предплечья — «плоско» в зал
+        }
+      }
+    }
+  }
+  function perfHandL58(a1, a2, a3) { // патч58: левая кисть в локальных коорд. модели — зеркало шейдерного позинга
+    const pS = [-0.125, 0.27, -0.12], pE = [-0.103, 0.12, -0.167], pH = [-0.104, -0.095, -0.186];
+    const rz = (v, p, a) => { const c = Math.cos(a), s = Math.sin(a), dx = v[0] - p[0], dy = v[1] - p[1]; return [p[0] + dx * c - dy * s, p[1] + dx * s + dy * c, v[2]]; };
+    const ry = (v, p, a) => { const c = Math.cos(a), s = Math.sin(a), dx = v[0] - p[0], dz = v[2] - p[2]; return [p[0] + dx * c + dz * s, v[1], p[2] - dx * s + dz * c]; };
+    const e1 = rz(pE, pS, a1);
+    return ry(rz(rz(pH, pS, a1), e1, a2), pS, a3);
+  }
+  function applyPerfPoseShader58(mat58) { // патч58: позинг вершин по маскам (локально модели: X фронт, Y вверх, Z лев(-)/прав(+))
+    mat58.onBeforeCompile = sh58 => {
+      sh58.uniforms.uPoseArmL1 = perfPoseU58.uArmL1;
+      sh58.uniforms.uPoseArmL2 = perfPoseU58.uArmL2;
+      sh58.uniforms.uPoseArmL3 = perfPoseU58.uArmL3;
+      sh58.uniforms.uPoseArmR1 = perfPoseU58.uArmR1;
+      sh58.uniforms.uPoseArmR2 = perfPoseU58.uArmR2;
+      sh58.uniforms.uPoseArmR3 = perfPoseU58.uArmR3;
+      sh58.uniforms.uPoseLegPh = perfPoseU58.uLegPh;
+      sh58.uniforms.uPoseLegAmp = perfPoseU58.uLegAmp;
+      sh58.vertexShader = sh58.vertexShader
+        .replace('#include <common>', `#include <common>
+uniform float uPoseArmL1, uPoseArmL2, uPoseArmL3, uPoseArmR1, uPoseArmR2, uPoseArmR3, uPoseLegPh, uPoseLegAmp;
+vec3 rotZ58(vec3 v, vec3 piv, float a){ float c = cos(a); float s = sin(a); vec3 r = v - piv; return piv + vec3(r.x*c - r.y*s, r.x*s + r.y*c, r.z); }
+vec3 rotX58(vec3 v, vec3 piv, float a){ float c = cos(a); float s = sin(a); vec3 r = v - piv; return piv + vec3(r.x, r.y*c - r.z*s, r.y*s + r.z*c); }
+vec3 rotY58(vec3 v, vec3 piv, float a){ float c = cos(a); float s = sin(a); vec3 r = v - piv; return piv + vec3(r.x*c + r.z*s, r.y, -r.x*s + r.z*c); }`)
+        .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
+float poseSide58 = position.z < 0.0 ? -1.0 : 1.0;
+float poseArmW58 = smoothstep(0.055, 0.125, abs(position.z)) * (1.0 - smoothstep(0.255, 0.315, position.y)) * smoothstep(-0.185, -0.085, position.y);
+float poseArm1_58 = (poseSide58 < 0.0 ? uPoseArmL1 : uPoseArmR1) * poseArmW58;
+float poseArm2_58 = (poseSide58 < 0.0 ? uPoseArmL2 : uPoseArmR2) * poseArmW58 * (1.0 - smoothstep(0.11, 0.17, position.y));
+float poseArm3_58 = (poseSide58 < 0.0 ? uPoseArmL3 : uPoseArmR3) * poseArmW58;
+float poseLegW58 = (1.0 - smoothstep(-0.06, -0.005, position.y)) * (1.0 - smoothstep(0.10, 0.16, position.y));
+float poseLegSide58 = smoothstep(-0.045, 0.045, position.z);
+float poseLegA58 = mix(sin(uPoseLegPh), -sin(uPoseLegPh), poseLegSide58) * uPoseLegAmp * poseLegW58;
+objectNormal = rotZ58(objectNormal, vec3(0.0), poseArm1_58 + poseArm2_58 + poseLegA58);
+objectNormal = rotX58(objectNormal, vec3(0.0), poseSide58 > 0.0 ? poseArm3_58 : 0.0);
+objectNormal = rotY58(objectNormal, vec3(0.0), poseSide58 < 0.0 ? poseArm3_58 : 0.0);
+objectNormal = normalize(objectNormal);`)
+        .replace('#include <begin_vertex>', `#include <begin_vertex>
+{
+  float pivSx58 = poseSide58 < 0.0 ? -0.125 : -0.085;
+  vec3 pivS58 = vec3(pivSx58, 0.27, poseSide58 * 0.125);
+  transformed = rotZ58(transformed, pivS58, poseArm1_58);
+  vec3 pivE58 = rotZ58(vec3(poseSide58 < 0.0 ? -0.103 : 0.003, 0.118, poseSide58 * 0.175), pivS58, poseArm1_58);
+  transformed = rotZ58(transformed, pivE58, poseArm2_58);
+  transformed = rotX58(transformed, pivS58, poseSide58 > 0.0 ? poseArm3_58 : 0.0);
+  transformed = rotY58(transformed, pivS58, poseSide58 < 0.0 ? poseArm3_58 : 0.0);
+  transformed = rotZ58(transformed, vec3(0.005, -0.03, poseSide58 * 0.06), poseLegA58);
+}`);
+    };
+    mat58.customProgramCacheKey = () => 'perfpose58';
+  }
+  function makeVolumetricMat58(color58, opacity58) { // патч58: Fresnel + осевой + near-camera fade (конусы больше не заливают экран)
+    return new THREE.ShaderMaterial({
+      uniforms: { uColor: { value: new THREE.Color(color58) }, uOpacity: { value: opacity58 } },
+      vertexShader: 'varying vec3 vN58; varying vec3 vW58; varying vec2 vUv58; void main(){ vUv58 = uv; vec4 wp58 = modelMatrix * vec4(position, 1.0); vW58 = wp58.xyz; vN58 = normalize(mat3(modelMatrix) * normal); gl_Position = projectionMatrix * viewMatrix * wp58; }',
+      fragmentShader: 'uniform vec3 uColor; uniform float uOpacity; varying vec3 vN58; varying vec3 vW58; varying vec2 vUv58; void main(){ vec3 V58 = normalize(cameraPosition - vW58); float fres58 = pow(abs(dot(normalize(vN58), V58)), 2.5); float axial58 = smoothstep(0.0, 0.25, vUv58.y) * (1.0 - smoothstep(0.75, 1.0, vUv58.y) * 0.7); float near58 = smoothstep(0.8, 4.0, length(cameraPosition - vW58)); gl_FragColor = vec4(uColor, uOpacity * fres58 * axial58 * near58); #include <tonemapping_fragment> #include <colorspace_fragment> }',
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false,
+    });
+  }
+  function loadPerformerGLB57() { // патч57: модель владельца (Tripo, статик-меш без костей) — поверх процедурной фигуры
+    try {
+      return; // патч65: GLB-исполнитель ОТКЛЮЧЁН по требованию владельца («верни того, который был без 3D») — работает процедурный артист патча50
+      if (!performerGrp || !THREE) return;
+      perfGlbHolder57 = new THREE.Group();
+      performerGrp.add(perfGlbHolder57);
+      const loaderUrl57 = new URL('vendor/GLTFLoader.js', scriptUrl).href;
+      import(loaderUrl57).then(mod57 => {
+        try {
+          const loader57 = new mod57.GLTFLoader();
+          loader57.load('/media/performer-3d/figure_tripo_skin_lite.glb', gltf57 => {
+            try {
+              const model57 = gltf57.scene;
+              model57.scale.set(1.8, 1.8, 1.8); // Tripo нормализует модель в высоту ровно 1.0 (Y -0.5..0.5)
+              model57.position.y = 0.9;
+              model57.rotation.y = 0; // патч59: ИСПРАВЛЕНИЕ двойного -90° патча58 (группа уже даёт π/2 в зал; суммарно π/2 — фронт +X → зал)
+              perfModel57 = model57;
+              perfBones60 = {}; perfBoneList61 = []; // патч61: кости + restQuat + список; чистка весов и материал от «сыпи»
+              model57.traverse(o57 => {
+                if (o57.isBone && o57.name) { o57.userData.restQ60 = o57.quaternion.clone(); perfBones60[o57.name] = o57; perfBoneList61.push(o57); }
+                if (o57.isSkinnedMesh) { try { // патч61 шаг 1: prune мелких весов <0.05 → renormalize → normalizeSkinWeights → хвосты весов файлом не трогаем (патч64: IBM из GLB)
+                  const sw61 = o57.geometry && o57.geometry.attributes && o57.geometry.attributes.skinWeight;
+                  if (sw61) { const arr61 = sw61.array; for (let wi61 = 0; wi61 < arr61.length; wi61++) { if (arr61[wi61] < 0.05) arr61[wi61] = 0; } for (let wi61 = 0; wi61 < arr61.length; wi61 += 4) { let sm61 = arr61[wi61] + arr61[wi61 + 1] + arr61[wi61 + 2] + arr61[wi61 + 3]; if (sm61 <= 0) { arr61[wi61] = 1; sm61 = 1; } arr61[wi61] /= sm61; arr61[wi61 + 1] /= sm61; arr61[wi61 + 2] /= sm61; arr61[wi61 + 3] /= sm61; } sw61.needsUpdate = true; }
+                  o57.normalizeSkinWeights();
+                  // патч64: calculateInverses() НЕ вызываем никогда — замораживает мировой трансформ рута в момент загрузки и рвёт скиннинг при повороте группы; файловые IBM из GLB верны
+                } catch (e) {} }
+                if (o57.isMesh) { o57.castShadow = true; const m57 = o57.material; if (m57) { m57.envMapIntensity = 0.7; m57.flatShading = false; m57.transparent = false; m57.alphaTest = 0; m57.side = THREE.FrontSide; m57.depthWrite = true; if (m57.normalScale) m57.normalScale.set(0.75, 0.75); [m57.map, m57.metalnessMap, m57.roughnessMap, m57.normalMap].forEach(t57 => { if (t57) { t57.wrapS = THREE.ClampToEdgeWrapping; t57.wrapT = THREE.ClampToEdgeWrapping; t57.needsUpdate = true; } }); m57.needsUpdate = true; } }
+              });
+              try { if (typeof scene !== 'undefined' && scene) scene.traverse(o61 => { if (o61.isLight && o61.castShadow && o61.shadow) { o61.shadow.normalBias = 0.03; o61.shadow.bias = -0.0005; } }); } catch (e) {} // патч61: normalBias против shadow-acne «сыпи»
+              perfGlbHolder57.add(model57);
+              const mic57 = new THREE.Group(); // патч58: микрофон — дочерний модели, следует за позингованной левой кистью
+              const mb57 = new THREE.Mesh(new THREE.CylinderGeometry(0.0072, 0.0095, 0.095, 10), new THREE.MeshStandardMaterial({ color: 0x17181c, roughness: 0.35, metalness: 0.65 }));
+              mb57.position.y = -0.04;
+              const mh57 = new THREE.Mesh(new THREE.SphereGeometry(0.019, 12, 10), new THREE.MeshStandardMaterial({ color: 0x242428, roughness: 0.9 }));
+              mh57.position.y = 0.025;
+              mic57.add(mb57); mic57.add(mh57);
+              const handB60 = perfBones60 && perfBones60.handL; // патч60: микрофон в кости левой кисти — едет за рукой сам
+              if (handB60) { mic57.position.set(0.006, -0.02, 0.004); mic57.rotation.set(0, 0, Math.PI * 0.94); handB60.add(mic57); perfMic57 = mic57; } // патч61: рукоятка в пальцах, капсюль — к рту
+              else model57.add(mic57);
+              performerGrp.children.forEach(c57 => { if (c57 !== perfGlbHolder57) c57.visible = false; }); // процедурный — только фолбэк при ошибке загрузки
+              perfGlbOn57 = true;
+            } catch (e) { /* остаётся процедурный исполнитель */ }
+          }, undefined, () => { /* GLB не загрузился (сеть/WebView) — процедурный без изменений */ });
+        } catch (e) { /* ignore */ }
+      }).catch(() => { /* GLTFLoader недоступен — процедурный */ });
+    } catch (e) { /* ignore */ }
+  }
+  /* стадийный трек «Прогон»: при приближении к сцене нарастает, остальная музыка затухает */
+  let stageAudio = null, stageProx = 0, stageDuckBase = null, stageGestured = false;
+  let stageGainNode = null; // патч52: громкость сцены через WebAudio (iOS игнорирует element.volume)
+  let stageDirectOnly55 = false, stageUnlocked55 = false, stageErrRetried55 = false; // патч55: WebView (IG/Telegram) — прямой звук без захвата
+  let stageGalDuck = 0; // патч56: 0..1 — насколько сцена придавлена играющей песней с картины
+  try { const ua55 = navigator.userAgent || ''; if (/Instagram|FBAN|FBAV|FB_IAB|Telegram|MicroMessenger|; wv\)|WebView/i.test(ua55) || !(window.AudioContext || window.webkitAudioContext)) stageDirectOnly55 = true; } catch (e) {}
+  const stagePlaylist = ["Посол-Прогон.mp3", "ПосоЛосоП - Авторитет.mp3", "AMWA - Гены.mp3", "AMWAPOSOL - FULL.mp3", "AMWAPOSOL - Можно.mp3", "AMWAREMIX Плавно.mp3", "AMWAREMIX ПЛАВНО2.mp3", "ПосоЛосоП - Amwa.mp3", "ПосоЛосоП - Intro.mp3", "ПосоЛосоП - Альянс.mp3", "ПосоЛосоП - Аминь.mp3", "ПосоЛосоП - Ауф.mp3", "ПосоЛосоП - Блаж.mp3", "Посолосоп - Валюм.m4a", "ПосоЛосоП - Вещай.mp3", "ПосоЛосоП - Вчерашний.mp3", "ПосоЛосоП - Доброе утро.mp3", "ПосоЛосоП - Итак.mp3", "ПосоЛосоП - Картина мира.mp3", "ПосоЛосоП - Колесо.mp3", "ПосоЛосоП - Магдалена.mp3", "Посолосоп - Момент.m4a", "ПосоЛосоП - На встречу.mp3", "Посолосоп - На Плаву.m4a", "ПосоЛосоП - Не будет.mp3", "Посолосоп - Не Знаю.mp3", "Посолосоп - Один.mp3", "ПосоЛосоП - Оущет.mp3", "ПосоЛосоП - Помни.mp3", "ПосоЛосоП - Понятие.mp3", "ПосоЛосоП - Посол.mp3", "Посолосоп - Правда.m4a", "ПосоЛосоП - Приветствие.mp3", "ПосоЛосоП - Проектор.mp3", "Посолосоп - Свой Мир.mp3", "ПосоЛосоП - Связь.mp3", "Посолосоп - Сильнейший.mp3", "Посолосоп - Солнц.mp3", "ПосоЛосоП - Я не злой.mp3", "ПосоЛосоП - Я.mp3", "Посолосоп - Ясность.m4a", "ПосоЛосоП-Сигма 2.mp3", "ПосоЛосоП-Сигма.mp3"];
+  let stageIdx = 0;
+  function stageSetTrack(i) {
+    stageIdx = ((i % stagePlaylist.length) + stagePlaylist.length) % stagePlaylist.length;
+    try { stageAudio.src = '/media/music/' + encodeURIComponent(stagePlaylist[stageIdx]); stageAudio.load(); } catch (e) { /* ignore */ }
+  }
+  function ensureStageAudio() {
+    if (stageAudio) return;
+    try {
+      stageAudio = new Audio();
+      if (!stageDirectOnly55) { try { stageAudio.crossOrigin = 'anonymous'; } catch (e) { /* ignore */ } } // патч38/55: CORS нужен только WebAudio-захвату; WebView — прямой путь без crossorigin
+      try { stageAudio.playsInline = true; } catch (e) { /* ignore */ } // патч55: WKWebView (Instagram/Telegram на iOS)
+      try { stageAudio.setAttribute('playsinline', ''); } catch (e) { /* ignore */ }
+      try { if (document.body && !stageAudio.parentNode) { stageAudio.style.display = 'none'; document.body.appendChild(stageAudio); } } catch (e) { /* ignore */ } // патч55: часть WebView играет только присоединённый к DOM элемент
+      stageAudio.preload = 'auto'; stageAudio.volume = 0;
+      stageSetTrack(0);
+      stageAudio.addEventListener('ended', () => {
+        stageSetTrack(stageIdx + 1);
+        if (stageProx > 0.03 && (stageGestured || cityAudioInit)) stageTryPlay55(false); // патч55
+      });
+      stageAudio.addEventListener('error', () => { // патч55: файл не загрузился (CORS/сеть/WebView) — один раз пересоздаём элемент напрямую
+        if (stageDirectOnly55 || stageErrRetried55) return;
+        stageErrRetried55 = true; stageDirectOnly55 = true;
+        try { if (stageAudio.parentNode) stageAudio.parentNode.removeChild(stageAudio); } catch (e) {}
+        stageAudio = null; ensureStageAudio();
+      });
+    } catch (e) { stageAudio = null; }
+  }
+  function stageTryPlay55(inGesture) { // патч55: единый запуск сцены; в жесте — с unlock-трюком для WebView
+    if (!stageAudio || !stageAudio.paused) return;
+    const should55 = stageProx > 0.03 || (camera && camera.position && camera.position.z > 55);
+    if (!should55 && (!inGesture || stageUnlocked55)) return;
+    try {
+      const pr = stageAudio.play();
+      if (pr && typeof pr.then === 'function') pr.then(() => { stageUnlocked55 = true; if (!(stageProx > 0.03 || (camera && camera.position && camera.position.z > 55))) { try { stageAudio.pause(); } catch (e) {} } }, () => {});
+      else stageUnlocked55 = true;
+    } catch (e) { /* ignore */ }
+  }
+  try {
+    const stageGestureUnlock54 = () => { // патч54: play() и resume() — строго внутри жеста, иначе iOS/Android режут звук
+      stageGestured = true; ensureStageAudio();
+      try {
+        stageTryPlay55(true); // патч55: unlock-трюк в жесте
+        if (beatCtx && beatCtx.state === 'suspended' && beatCtx.resume) { const pr = beatCtx.resume(); if (pr && pr.catch) pr.catch(() => {}); if (pr && pr.then) { try { pr.then(() => ensureStageCapture()); } catch (e) {} } }
+      } catch (e) { /* ignore */ }
+    };
+    document.addEventListener('pointerdown', stageGestureUnlock54, { capture: true, passive: true }); // патч55: capture — срабатывает раньше всех, stopPropagation кнопок не страшен
+    document.addEventListener('keydown', stageGestureUnlock54, { capture: true });
+    document.addEventListener('wheel', stageGestureUnlock54, { capture: true, passive: true }); // патч42: скролл — тоже жест для сцены
+    document.addEventListener('touchstart', stageGestureUnlock54, { capture: true, passive: true });
+    document.addEventListener('touchend', stageGestureUnlock54, { capture: true, passive: true }); // патч54: iOS местами будит AudioContext только на touchend
+    document.addEventListener('click', stageGestureUnlock54, { capture: true }); // патч55: WebView местами не шлёт pointer-событий
+    ['pointerdown', 'keydown', 'touchstart', 'touchend', 'wheel', 'click'].forEach(ev => { try { document.addEventListener(ev, () => initBeatAnalysis(), { capture: true, passive: true }); } catch (e) {} }); // патч42+54+55: beat-контекст рождается внутри жеста (capture)
+  } catch (e) { /* ignore */ }
+  function updateStageAudio() {
+    try {
+      if (!stageAudio) { if (stageGestured || cityAudioInit) ensureStageAudio(); if (!stageAudio) return; } // патч42: сцена сама стартует при подходе к выходу
+      const t = elapsed;
+      let d = 999;
+      if (camera && camera.position && performerGrp) d = camera.position.distanceTo(performerGrp.position);
+      const target = d < 3 ? 1 : (d > 170 ? 0 : 1 - (d - 3) / 167); // патч34: от входа в толпу (z~70, d~97м) громкость ~0,36 — трек слышно, полная у подиума
+      const dtS = Math.min(0.05, Math.max(0, t - (updateStageAudio._l === undefined ? t : updateStageAudio._l)));
+      updateStageAudio._l = t;
+      stageProx += (target - stageProx) * Math.min(1, dtS * 2.2 + 0.001);
+      if (stageProx < 0.002) stageProx = 0;
+      let galPlaying56 = false; // патч56: играет ли песня с картины (пещера — GalPlayer, город — RR.Player)
+      try { galPlaying56 = !!(((window.GalPlayer && GalPlayer.status === 'playing' && GalPlayer.audio && !GalPlayer.audio.paused)) || (window.RR && RR.Player && RR.Player.audio && !RR.Player.audio.paused)); } catch (e) {}
+      stageGalDuck += ((galPlaying56 ? 1 : 0) - stageGalDuck) * Math.min(1, dtS * 3.0 + 0.001); // патч56: плавное затухание/возврат ~0.3 с
+      const stageVol54 = Math.pow(stageProx, 0.9) * 0.95 * (1 - stageGalDuck * 0.88); // патч54+56: дистанция × дак картиной
+      const graphLive54 = beatStageHooked && stageGainNode && beatCtx && beatCtx.state === 'running' && !stageDirectOnly55; // патч54+55: фейд через gain — только живой граф и не WebView
+      if (graphLive54) { try { stageGainNode.gain.setTargetAtTime(stageVol54, beatCtx.currentTime, 0.09); stageAudio.volume = 1; } catch (e) {} }
+      else stageAudio.volume = stageVol54; // патч54: граф не захвачен/контекст спит — элемент играет напрямую и слышен
+      if ((stageGestured || cityAudioInit) && stageAudio.paused) stageTryPlay55(false); // патч42+55: автоплей у выхода после gesture-разблокировки
+      if (stageProx <= 0.001 && !stageAudio.paused) stageAudio.pause();
+      const duckTargets = [];
+      if (window.GalPlayer && GalPlayer.audio) duckTargets.push(GalPlayer.audio);
+      if (window.RR && RR.Player && RR.Player.audio && RR.Player.audio !== (window.GalPlayer && GalPlayer.audio)) duckTargets.push(RR.Player.audio);
+      if (stageProx > 0.01) {
+        if (!stageDuckBase) { stageDuckBase = new Map(); duckTargets.forEach(a => stageDuckBase.set(a, a.volume)); }
+        duckTargets.forEach(a => { const b = stageDuckBase.has(a) ? stageDuckBase.get(a) : 1; a.volume = b * (1 - stageProx * 0.88 * (1 - stageGalDuck)); }); // патч56: играет картина — сцена уступает, её не даким
+      } else if (stageDuckBase) {
+        stageDuckBase.forEach((v, a) => { try { a.volume = v; } catch (e) {} });
+        stageDuckBase = null;
+      }
+    } catch (e) { /* стадийный звук не должен ломать сцену */ }
+  }
+function updateCrowd() {
+    updateStageAudio();
+    updatePerformer();
+    const t = elapsed;
+    const amp = 0.55 + audioLevelSm * 1.9;
+    // патч32: частицы — в шейдере; оболочки, свет под ногами и плакаты — CPU-матрицы из тех же формул ходьбы
+    if (soulMat && soulMat.uniforms) {
+      soulMat.uniforms.uTime.value = t;
+      soulMat.uniforms.uAudio.value = audioLevelSm;
+      if (soulMat.uniforms.uKick) { soulMat.uniforms.uKick.value = beatBass; soulMat.uniforms.uSnare.value = beatSnare; soulMat.uniforms.uBeatPhase.value = beatPhase; } // патч40
+      if (camera && camera.position && soulMat.uniforms.uCamPos.value && soulMat.uniforms.uCamPos.value.copy) soulMat.uniforms.uCamPos.value.copy(camera.position);
+      if (renderer && camera && THREE.MathUtils) {
+        const dbhS = renderer.domElement.height || window.innerHeight;
+        soulMat.uniforms.uScale.value = dbhS / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)));
+      }
+    }
+    { // патч49: факелы — единый конверт 15-секундного цикла для толпы, сопел, земли и ковра (без PointLight)
+      try {
+        const fct = ((t % 15) + 15) % 15;
+        const sstep49 = (a, b, x) => { const u = Math.min(1, Math.max(0, (x - a) / (b - a))); return u * u * (3 - 2 * u); };
+        const fEnv = Math.max(sstep49(0, 0.15, fct) * (1 - sstep49(1.3, 1.8, fct)), sstep49(7.0, 7.05, fct) * (1 - sstep49(7.2, 7.25, fct)), sstep49(7.6, 7.65, fct) * (1 - sstep49(7.8, 7.85, fct)), sstep49(8.2, 8.25, fct) * (1 - sstep49(8.4, 8.45, fct)));
+        const fBeat86 = ((beatSrcName === 'stage' || beatSrcName === 'gal') ? Math.min(1, beatBass * 1.25 + beatSnare * 0.4) : 0); // патч86: пламя и подсвет тоже под бит/хуки
+        const fEnvB = Math.min(1, fEnv * (0.85 + 0.35 * fBeat86));
+        if (shellMat && shellMat.uniforms && shellMat.uniforms.uFlame) shellMat.uniforms.uFlame.value = fEnvB; // патч86: uFlameIntensity толпы в бит
+        flameEnvGlobal = fEnvB; // патч50+86: конверт факелов для контровоя артиста, в бит
+        if (flamePtsMat) {
+          flamePtsMat.uniforms.uTime.value = t;
+          flamePtsMat.uniforms.uKick.value = beatBass;
+          flamePtsMat.uniforms.uSnare.value = beatSnare; // патч86: снейр/хуки для пламени
+          flamePtsMat.uniforms.uRealBeat.value = (beatSrcName === 'stage' || beatSrcName === 'gal') ? 1 : 0; // кик-вспышки только от реального звука, не от fallback-бита
+          if (camera && camera.position && flamePtsMat.uniforms.uCamPos.value && flamePtsMat.uniforms.uCamPos.value.copy) flamePtsMat.uniforms.uCamPos.value.copy(camera.position);
+          if (camera && renderer && THREE.MathUtils && THREE.MathUtils.degToRad) { const dbhF = renderer.domElement.height || window.innerHeight; flamePtsMat.uniforms.uScale.value = dbhF / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5))); }
+        }
+        if (smokePtsMat) { // патч86: юниформы дымовых струй CO2
+          smokePtsMat.uniforms.uTime.value = t;
+          smokePtsMat.uniforms.uKick.value = beatBass;
+          smokePtsMat.uniforms.uSnare.value = beatSnare;
+          smokePtsMat.uniforms.uRealBeat.value = (beatSrcName === 'stage' || beatSrcName === 'gal') ? 1 : 0;
+          if (camera && camera.position && smokePtsMat.uniforms.uCamPos.value && smokePtsMat.uniforms.uCamPos.value.copy) smokePtsMat.uniforms.uCamPos.value.copy(camera.position);
+          if (camera && renderer && THREE.MathUtils && THREE.MathUtils.degToRad) { const dbhS86 = renderer.domElement.height || window.innerHeight; smokePtsMat.uniforms.uScale.value = dbhS86 / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5))); }
+        }
+        if (flameNozzleMat) flameNozzleMat.emissiveIntensity = 0.30 + fEnvB * 2.2 + Math.sin(t * 13.0) * 0.06; // тлеющий пилот в простое + вспышка сопла
+        if (flameGlowMat) flameGlowMat.opacity = 0.10 + fEnvB * 0.42; // огненные блики на мокром асфальте у сопел
+        if (runnerMatRef) runnerMatRef.emissiveIntensity = fEnvB * 0.09; // патч50+86: факелы на сцене — ковёр подсвечен у её кромки, в бит
+        if (movingHeads91) movingHeads91.forEach((h91, i91) => { h91.rotation.y = Math.sin(t * 0.35 + i91 * 1.7) * 0.85; h91.rotation.x = -2.0 + Math.sin(t * 0.5 + i91 * 2.3) * 0.28; }); // патч91: moving-heads пан/тилт к собору; пульс конусов — clubLights по uKick/uSnare
+        if (ledScreenMat91) { ledScreenMat91.uniforms.uTime.value = t; ledScreenMat91.uniforms.uKick.value = beatBass; ledScreenMat91.uniforms.uMid.value = beatMid; ledScreenMat91.uniforms.uSnare.value = beatSnare; } // патч91: LED-экран в бит
+        if (flagMat93) { flagMat93.uniforms.uTime.value = t; flagMat93.uniforms.uKick.value = beatBass; flagMat93.uniforms.uMid.value = beatMid; flagMat93.uniforms.uSnare.value = beatSnare; flagMat93.uniforms.uFlame.value = flameEnvGlobal; } // патч93: флаги в бит
+      } catch (e) { /* факелы не критичны */ }
+    }
+    if (crowdMistTexs && crowdMistTexs.length) { for (let i = 0; i < crowdMistTexs.length; i++) { const mt = crowdMistTexs[i]; if (mt && mt.offset) mt.offset.x = ((t * 0.008 * (i % 2 ? 1 : -1)) % 1 + 1) % 1; } } // патч35: медленный дрейф тумана
+    if (shellMat && shellMat.uniforms) {
+      shellMat.uniforms.uTime.value = t;
+      if (shellMat.uniforms.uAudio) shellMat.uniforms.uAudio.value = audioLevelSm; // патч36: лица светятся в такт
+      if (shellMat.uniforms.uKick) { shellMat.uniforms.uKick.value = beatBass; shellMat.uniforms.uSnare.value = beatSnare; shellMat.uniforms.uBeatCounter.value = beatCounter; shellMat.uniforms.uBeatPhase.value = beatPhase; } // патч40
+      if (camera && camera.position && shellMat.uniforms.uCamPos.value && shellMat.uniforms.uCamPos.value.copy) shellMat.uniforms.uCamPos.value.copy(camera.position);
+    }
+    if (ghostMesh || glowMesh) {
+      if (crowdPersons && crowdPersons.length) {
+        const dS = updateCrowd._s || (updateCrowd._s = new THREE.Object3D());
+        let anyShell = false, anyGlow = false;
+        for (let i = 0; i < crowdPersons.length; i++) {
+          const p = crowdPersons[i];
+          let pz = p.z, py = p.baseY || 0;
+          if (p.walk) {
+            pz += Math.sin(t * 0.5 * Math.abs(p.walk) + p.ph * 2.7) * ((p.zMax - p.zMin) / 2) * Math.sign(p.walk || 1);
+            py += Math.abs(Math.sin(t * 2.4 * p.sp + p.ph)) * 0.035;
+          }
+          py += Math.sin(t * 1.5 * p.sp + p.ph * 3.1) * 0.004;
+          if (ghostMesh && p.glowIdx !== undefined) {
+            dS.position.set(p.x, py, pz);
+            dS.rotation.set((p.leanX || 0) + Math.sin(t * p.sp * 0.9 + p.ph) * 0.025, p.ry, (p.leanZ || 0) + Math.sin(t * p.sp + p.ph) * 0.03);
+            dS.scale.set(p.sXZ, p.sY, p.sXZ);
+            dS.updateMatrix();
+            ghostMesh.setMatrixAt(p.glowIdx, dS.matrix);
+            anyShell = true;
+          }
+          if (glowMesh && p.glowIdx !== undefined) {
+            const pulse = 0.85 + 0.15 * Math.sin(t * 1.5 * p.sp + p.ph * 3.1);
+            dS.position.set(p.x, (p.baseY || 0) + 0.025, pz);
+            dS.rotation.set(0, p.ry, 0);
+            dS.scale.set(p.sXZ * 1.5 * pulse, 1, p.sXZ * 1.15 * pulse);
+            dS.updateMatrix();
+            glowMesh.setMatrixAt(p.glowIdx, dS.matrix);
+            anyGlow = true;
+          }
+        }
+        if (anyShell && ghostMesh && ghostMesh.instanceMatrix) ghostMesh.instanceMatrix.needsUpdate = true;
+        if (anyGlow && glowMesh.instanceMatrix) glowMesh.instanceMatrix.needsUpdate = true;
+      }
+    }
+    if (crowdPoster && crowdPersons && crowdPersons.length) {
+      const dP = updateCrowd._p || (updateCrowd._p = new THREE.Object3D());
+      crowdPersons.forEach(p => {
+        if (p.posterIdx === undefined) return;
+        const side = p.posterSide || 1;
+        let pz = p.z, py = (p.baseY || 0) + Math.sin(t * 1.5 * p.sp + p.ph * 3.1) * 0.004 * p.sY + 2.30 * p.sY - beatBass * 0.20 * p.sY + beatSnare * 0.14 * p.sY; // патч40: плакат приседает с киком и взлетает на снейр
+        if (p.walk) {
+          pz += Math.sin(t * 0.5 * Math.abs(p.walk) + p.ph * 2.7) * ((p.zMax - p.zMin) / 2) * Math.sign(p.walk || 1);
+          py += Math.abs(Math.sin(t * 2.4 * p.sp + p.ph)) * 0.035;
+        }
+        const lx = side * 0.44 * p.sXZ, lz = 0.19 * p.sXZ;
+        const cyP = Math.cos(p.ry), syP = Math.sin(p.ry);
+        dP.position.set(p.x + lx * cyP + lz * syP, py, pz - lx * syP + lz * cyP);
+        dP.rotation.set(-0.05, p.ry + Math.sin(t * p.sp * 0.9 + p.ph) * 0.08, side * 0.06 + Math.sin(t * p.sp * 1.7 + p.ph) * 0.04);
+        dP.scale.set(p.sXZ, p.sY, p.sXZ);
+        dP.updateMatrix();
+        crowdPoster.setMatrixAt(p.posterIdx, dP.matrix);
+      });
+      if (crowdPoster.instanceMatrix) crowdPoster.instanceMatrix.needsUpdate = true;
+    }
+    if (flagHosts93 && flagHosts93.length && flagClothMesh && flagPoleMesh) { try { // патч94: try/catch — флаги косметика, галерею не роняют
+      const dF93 = updateCrowd._f93 || (updateCrowd._f93 = new THREE.Object3D());
+      const upF93 = updateCrowd._fu93 || (updateCrowd._fu93 = new THREE.Vector3());
+      const wArr93 = (flagClothMesh.geometry.getAttribute ? flagClothMesh.geometry.getAttribute('aWave') : null); // патч94: гард (стабы без getAttribute)
+      for (let fi93 = 0; fi93 < flagHosts93.length; fi93++) {
+        const p = flagHosts93[fi93];
+        const side = p.flagSide93 || 1;
+        let pz = p.z, py = (p.baseY || 0) + Math.sin(t * 1.5 * p.sp + p.ph * 3.1) * 0.004 * p.sY + 2.30 * p.sY - beatBass * 0.20 * p.sY + beatSnare * 0.14 * p.sY; // патч93: якорь = рука плаката (uKick/uSnare bounce хоста)
+        if (p.walk) { pz += Math.sin(t * 0.5 * Math.abs(p.walk) + p.ph * 2.7) * ((p.zMax - p.zMin) / 2) * Math.sign(p.walk || 1); py += Math.abs(Math.sin(t * 2.4 * p.sp + p.ph)) * 0.035; }
+        const lx93 = side * 0.44 * p.sXZ, lz93 = 0.19 * p.sXZ;
+        const cyF93 = Math.cos(p.ry), syF93 = Math.sin(p.ry);
+        const hx93 = p.x + lx93 * cyF93 + lz93 * syF93, hz93 = pz - lx93 * syF93 + lz93 * cyF93;
+        const pvx93 = p._fhx93 === undefined ? 0 : (hx93 - p._fhx93), pvz93 = p._fhz93 === undefined ? 0 : (hz93 - p._fhz93);
+        p._fhx93 = hx93; p._fhz93 = hz93;
+        const latVel93 = Math.max(-3, Math.min(3, (pvx93 * cyF93 - pvz93 * syF93) * 22));
+        p._fwave93 = (p._fwave93 || 0) + (latVel93 - (p._fwave93 || 0)) * 0.18; // патч93: сглаженная lateral-скорость руки -> aWave (lag в шейдере)
+        if (wArr93 && wArr93.array) wArr93.array[fi93] = p._fwave93 || 0;
+        dF93.position.set(hx93, py, hz93);
+        const tiltBase93 = side * (0.32 + ((fi93 * 0.6180339) % 1) * 0.17); // патч100: база 18-28° наружу (seed по индексу)
+        const armSwing93 = Math.sin(t * 3.2 + ((fi93 * 0.6180339) % 1) * 6.28) * (0.28 + beatSnare * 0.25); // патч100: мах руки хоста по ТЗ
+        dF93.rotation.set(-0.05 + (p._fwave93 || 0) * 0.05 + armSwing93 * 0.35, p.ry + Math.sin(t * p.sp * 0.9 + p.ph) * 0.08, tiltBase93 + side * 0.06 + Math.sin(t * p.sp * 1.7 + p.ph) * 0.04 - (p._fwave93 || 0) * 0.10 + armSwing93); // патч100: наклон+мах вокруг пивота руки (bounce кика — в якоре py)
+        dF93.scale.set(p.sXZ, p.sY, p.sXZ);
+        dF93.updateMatrix();
+        flagPoleMesh.setMatrixAt(fi93, dF93.matrix);
+        upF93.set(0, 2.075 * p.sY, 0).applyEuler(dF93.rotation); // патч100: верх полотна вровень с кончиком древка (2.5*sY)
+        dF93.position.set(hx93 + upF93.x, py + upF93.y, hz93 + upF93.z);
+        dF93.updateMatrix();
+        flagClothMesh.setMatrixAt(fi93, dF93.matrix);
+      }
+      if (flagPoleMesh.instanceMatrix) flagPoleMesh.instanceMatrix.needsUpdate = true;
+      if (flagClothMesh.instanceMatrix) flagClothMesh.instanceMatrix.needsUpdate = true;
+      if (wArr93) wArr93.needsUpdate = true;
+      } catch (e93u) {}
+    }
+    if (performerGrp) {
+      performerGrp.position.y = 1.1 + Math.abs(Math.sin(t * 1.35)) * 0.012 * (0.5 + audioLevelSm);
+      performerGrp.rotation.z = Math.sin(t * 1.35) * 0.025 * (0.4 + audioLevelSm * 1.4);
+      if (performerHead && camera && camera.position && performerGrp) {
+        performerHead.rotation.x = Math.sin(t * 2.1) * 0.06 * (0.3 + audioLevelSm * 1.6);
+        const wantYawP = Math.atan2(camera.position.x - performerGrp.position.x, camera.position.z - performerGrp.position.z);
+        let dYawP = wantYawP - Math.PI;
+        while (dYawP > Math.PI) dYawP -= Math.PI * 2;
+        while (dYawP < -Math.PI) dYawP += Math.PI * 2;
+        const targetYawP = clamp(dYawP, -0.55, 0.55);
+        performerHead.rotation.y = (performerHead.userData.hy || 0) + (targetYawP - (performerHead.userData.hy || 0)) * 0.08;
+        performerHead.userData.hy = performerHead.rotation.y;
+      }
+    }
+  }
+    /* плановое отражение воды набережной: зеркальная камера + oblique clipping + проективная текстура */
+  function setupPlanarReflection() {
+    try {
+      reflRT = new THREE.WebGLRenderTarget(512, 512);
+      reflCam = new THREE.PerspectiveCamera(55, 1, 0.1, 280);
+      reflTexMat = new THREE.Matrix4();
+      if (waterMat && reflRT && reflRT.texture) waterMat.uniforms.uTex.value = reflRT.texture;
+    } catch (e) { reflRT = null; reflCam = null; }
+  }
+  function updatePlanarReflection() {
+    if (!reflRT || !reflCam || !waterMat || !waterMesh || !camera || !renderer) return;
+    try {
+      const nearWater = camera.position.z > 116 && camera.position.z < 174 && Math.abs(camera.position.y) < 9;
+      if (effectiveQuality === 'mobile' || !nearWater || cityFactor(camera.position.z) < 0.15) {
+        waterMat.uniforms.uUseRefl.value = 0;
+        return;
+      }
+      const S = updatePlanarReflection._s || (updatePlanarReflection._s = {
+        eye: new THREE.Vector3(), tgt: new THREE.Vector3(), up: new THREE.Vector3(),
+        fwd: new THREE.Vector3(), clip: new THREE.Vector4(), bias: null, biasOk: null,
+      });
+      if (!S.bias) {
+        S.bias = new THREE.Matrix4();
+        S.biasOk = !!(S.bias.set && S.bias.elements);
+        if (S.biasOk) S.bias.set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1);
+      }
+      if (!S.biasOk) { waterMat.uniforms.uUseRefl.value = 0; return; }
+      const reflY = -0.85;
+      S.eye.copy(camera.position);
+      S.eye.y = 2 * reflY - S.eye.y;
+      camera.getWorldDirection(S.fwd);
+      S.tgt.copy(camera.position).addScaledVector(S.fwd, 10);
+      S.tgt.y = 2 * reflY - S.tgt.y;
+      S.up.set(0, 1, 0).applyQuaternion(camera.quaternion);
+      S.up.y = -S.up.y;
+      reflCam.position.copy(S.eye);
+      reflCam.up.copy(S.up);
+      reflCam.lookAt(S.tgt);
+      reflCam.updateMatrixWorld();
+      reflCam.updateProjectionMatrix();
+      const pm = reflCam.projectionMatrix;
+      if (pm && pm.elements && reflCam.matrixWorldInverse) {
+        const clip = S.clip;
+        clip.set(0, 1, 0, -reflY);
+        clip.applyMatrix4(reflCam.matrixWorldInverse);
+        const e = pm.elements;
+        const qx = (Math.sign(clip.x) + e[8]) / e[0];
+        const qy = (Math.sign(clip.y) + e[9]) / e[5];
+        const qz = -1.0;
+        const qw = (1.0 + e[10]) / e[14];
+        const denom = clip.x * qx + clip.y * qy + clip.z * qz + clip.w * qw;
+        if (Math.abs(denom) > 1e-6) {
+          clip.multiplyScalar(2.0 / denom);
+          e[2] = clip.x;
+          e[6] = clip.y;
+          e[10] = clip.z + 1.0 - 0.003;
+          e[14] = clip.w;
+        }
+      }
+      if (reflTexMat && reflCam.matrixWorldInverse) {
+        reflTexMat.copy(S.bias).multiply(reflCam.projectionMatrix).multiply(reflCam.matrixWorldInverse);
+        waterMat.uniforms.uTexMatrix.value.copy(reflTexMat);
+      }
+      waterMesh.visible = false;
+      renderer.shadowMap.autoUpdate = false;
+      renderer.setRenderTarget(reflRT);
+      renderer.render(scene, reflCam);
+      renderer.shadowMap.autoUpdate = true;
+      renderer.setRenderTarget(null);
+      waterMesh.visible = true;
+      waterMat.uniforms.uUseRefl.value = 1;
+    } catch (e) {
+      try { if (waterMesh) waterMesh.visible = true; renderer.shadowMap.autoUpdate = true; renderer.setRenderTarget(null); } catch (e2) { /* ignore */ }
+      if (waterMat && waterMat.uniforms && waterMat.uniforms.uUseRefl) waterMat.uniforms.uUseRefl.value = 0;
+    }
+  }
+  /* экранная скорость камеры для motion blur в посте (камера/управление не меняются) */
+  function updateMotionBlurUniform() {
+    if (!postPass || !postMat || !postMat.uniforms.uVel || !camera || !camera.position) return;
+    try {
+      const S = updateMotionBlurUniform._s || (updateMotionBlurUniform._s = {
+        pos: null, fwd: null, tmp: new THREE.Vector3(), vel: new THREE.Vector2(0, 0),
+      });
+      if (!S.pos || !S.fwd) {
+        S.pos = camera.position.clone();
+        S.fwd = new THREE.Vector3();
+        camera.getWorldDirection(S.fwd);
+        return;
+      }
+      const right = _v3.set(1, 0, 0).applyQuaternion(camera.quaternion);
+      const up = _v2.set(0, 1, 0).applyQuaternion(camera.quaternion);
+      _v1.copy(camera.position).sub(S.pos);
+      const lx = _v1.dot(right), ly = _v1.dot(up);
+      camera.getWorldDirection(_v1);
+      let yawD = 0, pitchD = 0;
+      if (S.tmp && S.tmp.cross) {
+        S.tmp.copy(S.fwd).cross(_v1);
+        yawD = Math.asin(clamp(S.tmp.dot(up), -1, 1));
+        pitchD = Math.asin(clamp(_v1.dot(up) - S.fwd.dot(up), -1, 1));
+      }
+      const txv = clamp(-lx * 0.055 - yawD * 0.05, -0.014, 0.014);
+      const tyv = clamp(-ly * 0.055 - pitchD * 0.05, -0.014, 0.014);
+      S.vel.x += (txv - S.vel.x) * 0.4;
+      S.vel.y += (tyv - S.vel.y) * 0.4;
+      const uvv = postMat.uniforms.uVel.value;
+      if (uvv && uvv.set) { if (mobileLite) uvv.set(0, 0); else uvv.set(S.vel.x, S.vel.y); } // патч52: без motion-blur сэмплов на мобильных
+      S.pos.copy(camera.position);
+      S.fwd.copy(_v1);
+    } catch (e) { /* ignore */ }
+  }
+  function buildCity(maxAniso) {
+    cityGroup = new THREE.Group();
+    scene.add(cityGroup);
+    buildSkyDome();
+    const isMob = window.innerWidth < 760 || (navigator.userAgent && /Mobi|Android/i.test(navigator.userAgent));
+    const FRONT = 9.2;
+    const winList = [], trimList = [];
+    /* настоящие CC0 PBR-наборы Poly Haven (media/city): albedo sRGB, normal/roughness linear */
+    const pbrSet = (base) => ({
+      map: cityTex(base + '_color.jpg', true, maxAniso),
+      normalMap: cityTex(base + '_normal.jpg', false, maxAniso),
+      roughnessMap: cityTex(base + '_roughness.jpg', false, maxAniso),
+    });
+    const plasterMapsC = pbrSet('plaster');
+    const brickMapsC = pbrSet('brick');
+    const stoneMapsC = pbrSet('stone');
+    const asphaltMapsC = pbrSet('asphalt');
+    const facadeMat = (brick, tint) => new THREE.MeshStandardMaterial(Object.assign({}, brick ? brickMapsC : plasterMapsC, {
+      color: tint, roughness: 0.92, metalness: 0.0, envMapIntensity: 0.65,
+      aoMap: cityNoiseTexture(), aoMapIntensity: 0.45, bumpMap: cityNoiseTexture(), bumpScale: 0.25,
+    }));
+    const stoneDarkMat = new THREE.MeshStandardMaterial(Object.assign({}, stoneMapsC, {
+      color: 0x6f6a61, roughness: 1.0, metalness: 0.02, envMapIntensity: 0.45,
+      aoMap: cityNoiseTexture(), aoMapIntensity: 0.5, bumpMap: cityNoiseTexture(), bumpScale: 0.3,
+    }));
+    /* мокрый асфальт улицы настоящей PBR-текстурой поверх оболочки (z 80→166, тайл 3 м) */
+    {
+      const rpos2 = [], ruv2 = [], ridx2 = [];
+      let row2 = 0;
+      for (let rz2 = 80; rz2 <= 166; rz2 += 2) {
+        const s2 = sectionAt(rz2);
+        const emb2 = sstep(132, 138, rz2) * (1 - sstep(148, 154, rz2));
+        const rExt = lerp(s2.hw - 0.25, 9.05, emb2);
+        const lExt = s2.hw - 0.25;
+        rpos2.push(s2.cx - lExt, 0.045, rz2, s2.cx + rExt, 0.045, rz2);
+        ruv2.push(0, rz2 / 3.0, (lExt + rExt) / 3.0, rz2 / 3.0);
+        if (row2 > 0) { const a2 = (row2 - 1) * 2; ridx2.push(a2, a2 + 2, a2 + 1, a2 + 1, a2 + 2, a2 + 3); }
+        row2++;
+      }
+      const rgeo2 = new THREE.BufferGeometry();
+      rgeo2.setAttribute('position', new THREE.Float32BufferAttribute(rpos2, 3));
+      rgeo2.setAttribute('uv', new THREE.Float32BufferAttribute(ruv2, 2));
+      rgeo2.setIndex(ridx2);
+      rgeo2.computeVertexNormals();
+      const roadMesh = new THREE.Mesh(rgeo2, new THREE.MeshStandardMaterial(Object.assign({}, asphaltMapsC, {
+        map: cityTex('asphalt_color_clean.jpg', true, maxAniso),
+        color: 0x3c3d42, roughness: 0.62, metalness: 0.0, envMapIntensity: 0.8, side: THREE.DoubleSide,
+        normalScale: new THREE.Vector2(1.5, 1.5),
+        polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+      })));
+      roadMesh.receiveShadow = true;
+      cityGroup.add(roadMesh);
+    }
+    function addBuilding(side, z0, z1, hgt, brick, tint, front) {
+      const FR = front || FRONT;
+      const len = z1 - z0, zm = (z0 + z1) / 2;
+      const secM = sectionAt(zm);
+      const depth = 6 + srand() * 3;
+      const bgeo = new THREE.BoxGeometry(depth, hgt, len);
+      scaleBoxUV(bgeo, depth, hgt, len, brick ? 2.3 : 3.0);
+      const mesh = new THREE.Mesh(bgeo, facadeMat(brick, tint));
+      mesh.position.set(secM.cx + side * (FR + depth / 2), hgt / 2, zm);
+      mesh.castShadow = true; mesh.receiveShadow = true;
+      cityGroup.add(mesh);
+      const fx = secM.cx + side * FR;
+      const ry = side < 0 ? Math.PI / 2 : -Math.PI / 2;
+      for (let fy = 2.3; fy < hgt - 1.5; fy += 3.05) {
+        for (let wz = z0 + 1.5; wz < z1 - 1.2; wz += 1.95) {
+          if (srand() < 0.10) continue;
+          const lit = srand() < 0.24 ? 1 : (srand() < 0.12 ? 2 : 0);
+          winList.push({ x: fx - side * 0.05, y: fy, z: wz + (srand() - 0.5) * 0.06, ry: ry, lit: lit, sy: srand() < 0.2 ? 1.3 : 1 });
+          trimList.push({ x: fx - side * 0.10, y: fy - 0.82, z: wz, sx: 0.22, sy: 0.09, sz: 1.2, c: 0x6e675c });
+          trimList.push({ x: fx - side * 0.08, y: fy, z: wz - 0.56, sx: 0.14, sy: 1.62, sz: 0.14, c: 0x9a927f });
+          trimList.push({ x: fx - side * 0.08, y: fy, z: wz + 0.56, sx: 0.14, sy: 1.62, sz: 0.14, c: 0x9a927f });
+          trimList.push({ x: fx - side * 0.09, y: fy + 0.86, z: wz, sx: 0.18, sy: 0.14, sz: 1.3, c: 0xa39a86 });
+          if (fy > 2.6 && srand() < 0.15) {
+            trimList.push({ x: fx - side * 0.62, y: fy - 0.86, z: wz, sx: 1.25, sy: 0.1, sz: 1.5, c: 0x55504a });
+            trimList.push({ x: fx - side * 1.18, y: fy + 0.08, z: wz, sx: 0.05, sy: 0.05, sz: 1.5, c: 0x22252a });
+            [-0.62, 0, 0.62].forEach(dzB => {
+              trimList.push({ x: fx - side * 1.18, y: fy - 0.42, z: wz + dzB, sx: 0.045, sy: 0.95, sz: 0.045, c: 0x22252a });
+            });
+          }
+        }
+        trimList.push({ x: fx - side * 0.09, y: fy - 1.45, z: zm, sx: 0.18, sy: 0.13, sz: len, c: 0x75705f });
+      }
+      for (let wz2 = z0 + 2.48; wz2 < z1 - 1; wz2 += 3.9) {
+        trimList.push({ x: fx - side * 0.07, y: hgt / 2, z: wz2, sx: 0.16, sy: hgt, sz: 0.5, c: 0x8a8272 });
+      }
+      const doorZ = z0 + 2.48 + Math.floor(Math.max(0, (len - 5) / 3.9)) * 1.95;
+      trimList.push({ x: fx - side * 0.06, y: 1.15, z: doorZ, sx: 0.12, sy: 2.3, sz: 1.3, c: 0x1d1f24 });
+      trimList.push({ x: fx - side * 0.55, y: 2.45, z: doorZ, sx: 1.15, sy: 0.12, sz: 1.8, c: 0x4c463c });
+      trimList.push({ x: fx - side * 0.35, y: 0.09, z: doorZ, sx: 0.75, sy: 0.18, sz: 1.6, c: 0x55504a });
+      trimList.push({ x: fx - side * 0.13, y: hgt - 0.18, z: zm, sx: 0.5, sy: 0.36, sz: len + 0.25, c: 0x7e7768 });
+      trimList.push({ x: fx - side * 0.11, y: 0.55, z: zm, sx: 0.24, sy: 1.1, sz: len, c: 0x35322e });
+      trimList.push({ x: secM.cx + side * (FR + depth / 2), y: hgt + 0.12, z: zm, sx: depth + 0.2, sy: 0.24, sz: len + 0.2, c: 0x1e2126 });
+      const chim = 1 + Math.floor(srand() * 3);
+      for (let i = 0; i < chim; i++) {
+        trimList.push({ x: secM.cx + side * (FR + depth * (0.35 + srand() * 0.4)), y: hgt + 0.75, z: z0 + 1.5 + srand() * (len - 3), sx: 0.7, sy: 1.1, sz: 0.7, c: 0x4a3f38 });
+      }
+      // водосточная труба на углу
+      trimList.push({ x: fx - side * 0.18, y: hgt / 2, z: z1 - 0.4, sx: 0.14, sy: hgt, sz: 0.14, c: 0x2c2f33 });
+      return mesh;
+    }
+    // левая сторона: выход из пещеры → доходные дома → арка во двор → промкорпус → площадь
+    addBuilding(-1, 80, 90, 13, false, 0xb9a98c);
+    addBuilding(-1, 90, 102, 16, false, 0xb3a58c);
+    addBuilding(-1, 102, 106.5, 15, false, 0xa99c86);
+    addBuilding(-1, 110.5, 118, 17, false, 0xb8ab90);
+    addBuilding(-1, 118, 124, 18, false, 0xa3947c);
+    addBuilding(-1, 124, 130, 16, false, 0xada084);
+    addBuilding(-1, 130, 140, 11, false, 0xb5a488);
+    addBuilding(-1, 140, 150, 15, false, 0xaeb09a, 11.2);
+    addBuilding(-1, 150, 158, 18, false, 0xc0b096);
+    // правая сторона
+    addBuilding(1, 80, 92, 14, false, 0xbaa98d);
+    addBuilding(1, 92, 104, 16, false, 0xb5a78d);
+    addBuilding(1, 104, 116, 15, false, 0xac9c84);
+    addBuilding(1, 116, 124, 12, true, 0x8d7a68);
+    addBuilding(1, 124, 134, 17, false, 0xb1a186);
+    addBuilding(1, 152, 158, 16, false, 0xa99a80);
+    /* двор-колодец с аркой (левая сторона, z≈108.5) */
+    (function courtyard() {
+      const zc = 108.5, sec = sectionAt(zc), fx = sec.cx - FRONT;
+      const stone = new THREE.MeshStandardMaterial({ color: 0x8a8071, roughness: 0.92, metalness: 0.0, envMapIntensity: 0.3 });
+      const arch = new THREE.Mesh(new THREE.TorusGeometry(1.8, 0.32, 8, 18, Math.PI), stone);
+      arch.position.set(fx, 3.55, zc);
+      arch.rotation.y = Math.PI / 2;
+      arch.scale.set(1, 1.25, 1);
+      arch.castShadow = true; arch.receiveShadow = true;
+      cityGroup.add(arch);
+      trimList.push({ x: fx, y: 1.8, z: zc - 1.9, sx: 0.7, sy: 3.6, sz: 0.7, c: 0x847a69 });
+      trimList.push({ x: fx, y: 1.8, z: zc + 1.9, sx: 0.7, sy: 3.6, sz: 0.7, c: 0x847a69 });
+      trimList.push({ x: fx, y: 7.3, z: zc, sx: 0.5, sy: 3.0, sz: 4.6, c: 0x7d7465 });
+      const recessMat = facadeMat(false, 0x6f675c);
+      const back = new THREE.Mesh(new THREE.BoxGeometry(0.4, 11, 4.8), recessMat);
+      back.position.set(fx - 4.8, 5.5, zc); back.receiveShadow = true;
+      cityGroup.add(back);
+      [-1, 1].forEach(s2 => {
+        const wall = new THREE.Mesh(new THREE.BoxGeometry(4.8, 11, 0.35), recessMat);
+        wall.position.set(fx - 2.4, 5.5, zc + s2 * 2.2);
+        wall.receiveShadow = true;
+        cityGroup.add(wall);
+      });
+      trimList.push({ x: fx - 2.4, y: 0.03, z: zc, sx: 4.8, sy: 0.06, sz: 4.4, c: 0x2e2c28 });
+      [107.7, 109.3].forEach(wz => {
+        [2.6, 5.6, 8.6].forEach((fy, fi) => {
+          winList.push({ x: fx - 4.55, y: fy, z: wz, ry: Math.PI / 2, lit: fi === 1 && wz < 108.5 ? 1 : 0, sy: 1 });
+        });
+      });
+      for (let i = 0; i < 6; i++) {
+        trimList.push({ x: fx - 0.15, y: 1.7, z: zc - 1.6 + i * 0.22, sx: 0.05, sy: 3.4, sz: 0.05, c: 0x1e2124 });
+      }
+      trimList.push({ x: fx - 0.15, y: 3.1, z: zc - 1.1, sx: 0.06, sy: 0.08, sz: 1.2, c: 0x1e2124 });
+    })();
+    /* пожарная лестница (правая сторона, промышленный корпус z 116–124) */
+    (function fireEscape() {
+      const sec = sectionAt(120), fx = sec.cx + FRONT;
+      const yLev = [3.0, 5.9, 8.8, 11.7];
+      yLev.forEach((yy, i) => {
+        const zz = 117.6 + i * 1.65;
+        trimList.push({ x: fx - 0.55, y: yy, z: zz, sx: 0.9, sy: 0.07, sz: 2.3, c: 0x24272b });
+        trimList.push({ x: fx - 0.95, y: yy + 0.95, z: zz, sx: 0.06, sy: 0.06, sz: 2.3, c: 0x24272b });
+        if (i < yLev.length - 1) {
+          trimList.push({ x: fx - 0.55, y: yy + 1.45, z: zz + 0.85, sx: 0.07, sy: 3.3, sz: 0.07, rx: 0.62, c: 0x2a2d31 });
+        }
+      });
+      trimList.push({ x: fx - 0.3, y: 6.4, z: 123.4, sx: 0.06, sy: 12.4, sz: 0.06, c: 0x22252a });
+      trimList.push({ x: fx - 0.3, y: 6.4, z: 122.9, sx: 0.06, sy: 12.4, sz: 0.06, c: 0x22252a });
+    })();
+    /* набережная (правая сторона, z 134–152): парапет, вода, дальний берег */
+    (function embankment() {
+      for (let z = 134; z <= 152; z += 2) {
+        const s = sectionAt(z);
+        trimList.push({ x: s.cx + 9.35, y: 0.52, z: z + 1, sx: 0.5, sy: 1.04, sz: 2.06, c: 0x4b4e52 });
+        trimList.push({ x: s.cx + 9.35, y: 1.09, z: z + 1, sx: 0.62, sy: 0.1, sz: 2.06, c: 0x5a5e63 });
+      }
+      for (let z = 134.5; z <= 152; z += 1.5) {
+        const s = sectionAt(z);
+        trimList.push({ x: s.cx + 9.35, y: 1.52, z: z, sx: 0.07, sy: 0.85, sz: 0.07, c: 0x1c1e22 });
+      }
+      const railPts = [];
+      for (let z = 134; z <= 152; z += 3) { const s = sectionAt(z); railPts.push(new THREE.Vector3(s.cx + 9.35, 1.95, z)); }
+      const rail = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(railPts), 40, 0.04, 6),
+        new THREE.MeshStandardMaterial({ color: 0x1c1e22, roughness: 0.45, metalness: 0.8 }));
+      cityGroup.add(rail);
+      const wpos = [], widx = [];
+      for (let z = 133; z <= 153; z += 2) {
+        const s = sectionAt(z);
+        wpos.push(s.cx + 9.7, -0.85, z, s.cx + 21.8, -0.85, z);
+      }
+      for (let k = 0; k < wpos.length / 3 - 2; k++) { const a = k * 2; widx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+      const wgeo = new THREE.BufferGeometry();
+      wgeo.setAttribute('position', new THREE.Float32BufferAttribute(wpos, 3));
+      wgeo.setIndex(widx);
+      wgeo.computeVertexNormals();
+      waterMat = new THREE.ShaderMaterial({
+        uniforms: {
+          uTex: { value: null }, uTexMatrix: { value: new THREE.Matrix4() },
+          uTime: { value: 0 }, uUseRefl: { value: 0 },
+          uNoise: { value: cityNoiseTexture() },
+          uCamPos: { value: new THREE.Vector3() },
+          uFogColor: { value: new THREE.Color(0x46505d) }, uFogNear: { value: 30 }, uFogFar: { value: 235 },
+        },
+        vertexShader: `
+          uniform mat4 uTexMatrix;
+          varying vec4 vProj; varying vec3 vWorld; varying float vDist;
+          void main(){
+            vec4 wp = modelMatrix * vec4(position, 1.0);
+            vWorld = wp.xyz;
+            vProj = uTexMatrix * wp;
+            vec4 mv = viewMatrix * wp;
+            vDist = -mv.z;
+            gl_Position = projectionMatrix * mv;
+          }`,
+        fragmentShader: `
+          uniform sampler2D uTex, uNoise;
+          uniform float uTime, uUseRefl, uFogNear, uFogFar;
+          uniform vec3 uCamPos, uFogColor;
+          varying vec4 vProj; varying vec3 vWorld; varying float vDist;
+          void main(){
+            vec2 rippleUv = vWorld.xz * 0.35;
+            float n1 = texture2D(uNoise, rippleUv + vec2(uTime*0.015, uTime*0.008)).r;
+            float n2 = texture2D(uNoise, rippleUv*2.7 - vec2(uTime*0.011, 0.0)).r;
+            vec3 V = normalize(uCamPos - vWorld);
+            float fres = pow(1.0 - max(V.y, 0.0), 3.0);
+            vec3 deep = vec3(0.016, 0.026, 0.038);
+            vec3 skyRef = vec3(0.30, 0.35, 0.40) * (0.75 + 0.5*n1);
+            vec3 refl = skyRef;
+            if (uUseRefl > 0.5) {
+              vec4 pr = vProj;
+              pr.xy += (vec2(n1, n2) - 0.5) * 0.06 * pr.w;
+              vec2 puv = pr.xy / max(pr.w, 0.0001);
+              refl = texture2D(uTex, puv).rgb;
+            }
+            float rmix = clamp(0.25 + fres*0.75, 0.0, 1.0) * (uUseRefl > 0.5 ? 0.85 : 1.0);
+            vec3 col = mix(deep, refl, rmix);
+            col += vec3(0.9, 0.75, 0.5) * pow(max(n1*n2 - 0.18, 0.0), 2.0) * 0.6 * fres;
+            float fogF = smoothstep(uFogNear, uFogFar, vDist);
+            col = mix(col, uFogColor, fogF);
+            gl_FragColor = vec4(col, 1.0);
+          }`,
+      });
+      waterMesh = new THREE.Mesh(wgeo, waterMat);
+      cityGroup.add(waterMesh);
+      setupPlanarReflection();
+      [[134, 142, 13], [142, 150, 16], [150, 153, 12]].forEach(cfg => {
+        const zm = (cfg[0] + cfg[1]) / 2, s = sectionAt(zm);
+        const bgeoFar = new THREE.BoxGeometry(5, cfg[2], cfg[1] - cfg[0]);
+        scaleBoxUV(bgeoFar, 5, cfg[2], cfg[1] - cfg[0], 3.0);
+        const b = new THREE.Mesh(bgeoFar, facadeMat(false, 0x3d4249));
+        b.position.set(s.cx + 24.3, cfg[2] / 2, zm);
+        cityGroup.add(b);
+        for (let fy = 2.4; fy < cfg[2] - 1.4; fy += 3.05) {
+          for (let wz = cfg[0] + 1.4; wz < cfg[1] - 1; wz += 2.1) {
+            if (srand() < 0.4) continue;
+            winList.push({ x: s.cx + 21.75, y: fy, z: wz, ry: -Math.PI / 2, lit: srand() < 0.18 ? 2 : 0, sy: 1 });
+          }
+        }
+      });
+    })();
+    /* мостовая зона (z≈152): пролёт над улицей */
+    (function bridge() {
+      const bz = 152, bsec = sectionAt(bz);
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(19.6, 0.8, 4.6), stoneDarkMat);
+      deck.position.set(bsec.cx, 7.6, bz);
+      deck.castShadow = true; deck.receiveShadow = true;
+      cityGroup.add(deck);
+      [bz - 2.1, bz + 2.1].forEach(gz => {
+        const girder = new THREE.Mesh(new THREE.BoxGeometry(19.6, 0.5, 0.35), stoneDarkMat);
+        girder.position.set(bsec.cx, 7.05, gz);
+        cityGroup.add(girder);
+        const rib = new THREE.Mesh(new THREE.TorusGeometry(7.6, 0.16, 8, 26, Math.PI), stoneDarkMat);
+        rib.position.set(bsec.cx, 4.6, gz);
+        rib.scale.set(1.28, 0.72, 1);
+        rib.castShadow = true;
+        cityGroup.add(rib);
+        trimList.push({ x: bsec.cx, y: 8.95, z: gz, sx: 19.4, sy: 0.08, sz: 0.08, c: 0x24262a });
+      });
+    })();
+    /* тротуары и бордюры */
+    for (let z = 80; z <= 158; z += 2) {
+      const s = sectionAt(z);
+      trimList.push({ x: s.cx - 8.35, y: 0.07, z: z + 1, sx: 1.7, sy: 0.14, sz: 2.06, c: 0x2c2a28 });
+      if (!(z >= 134 && z < 152)) trimList.push({ x: s.cx + 8.35, y: 0.07, z: z + 1, sx: 1.7, sy: 0.14, sz: 2.06, c: 0x2c2a28 });
+    }
+    /* окна: тёмное стекло — PBR с отражениями окружения, тёплые окна — читаемое свечение */
+    const dummy = new THREE.Object3D();
+    {
+      const winGeo = new THREE.PlaneGeometry(0.95, 1.5);
+      const darkWinList = winList.filter(w => !w.lit);
+      const litWinList = winList.filter(w => w.lit);
+      const colW = new THREE.Color();
+      const winDarkMesh = new THREE.InstancedMesh(winGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.1, metalness: 0.1, envMapIntensity: 1.6 }), Math.max(1, darkWinList.length)); // патч91: стекло — зеркальный блик rough0.1
+      darkWinList.forEach((w, i) => {
+        dummy.position.set(w.x, w.y, w.z);
+        dummy.rotation.set(0, w.ry, 0);
+        dummy.scale.set(1, w.sy || 1, 1);
+        dummy.updateMatrix(); winDarkMesh.setMatrixAt(i, dummy.matrix);
+        colW.setHex(0x2a3644); winDarkMesh.setColorAt(i, colW);
+      });
+      winDarkMesh.instanceMatrix.needsUpdate = true;
+      if (winDarkMesh.instanceColor) winDarkMesh.instanceColor.needsUpdate = true;
+      cityGroup.add(winDarkMesh);
+      const winGlowTex91 = (() => { try { const wcv = makeCanvas(128, 192), wg = wcv.getContext('2d'); wg.fillStyle = '#3a2c1c'; wg.fillRect(0, 0, 128, 192); for (let gy91 = 0; gy91 < 5; gy91++) for (let gx91 = 0; gx91 < 3; gx91++) { const br91 = 0.45 + Math.random() * 0.55; wg.fillStyle = `rgb(${Math.round(255 * br91)},${Math.round(190 * br91)},${Math.round(110 * br91)})`; wg.fillRect(4 + gx91 * 40, 4 + gy91 * 36.8, 32, 28.8); } wg.strokeStyle = 'rgba(20,14,8,0.9)'; wg.lineWidth = 6; wg.strokeRect(3, 3, 122, 186); return canvasTex(wcv, true, 2); } catch (e) { return null; } })(); // патч91: вариация свечения по субпанелям окна
+      const winLitMesh = new THREE.InstancedMesh(winGeo, new THREE.MeshBasicMaterial({ color: 0xffffff, map: winGlowTex91 }), Math.max(1, litWinList.length)); // патч91: emissive-вид через карту субпанелей x instanceColor
+      litWinList.forEach((w, i) => {
+        dummy.position.set(w.x, w.y, w.z);
+        dummy.rotation.set(0, w.ry, 0);
+        dummy.scale.set(1, w.sy || 1, 1);
+        dummy.updateMatrix(); winLitMesh.setMatrixAt(i, dummy.matrix);
+        if (w.lit === 1) { colW.r = 0.62; colW.g = 0.30 + srand() * 0.10; colW.b = 0.14 + srand() * 0.07; }
+        else { const k2 = 0.24 + srand() * 0.12; colW.r = k2; colW.g = k2 * 0.64; colW.b = k2 * 0.36; }
+        winLitMesh.setColorAt(i, colW);
+      });
+      winLitMesh.instanceMatrix.needsUpdate = true;
+      if (winLitMesh.instanceColor) winLitMesh.instanceColor.needsUpdate = true;
+      cityGroup.add(winLitMesh);
+    }
+
+    /* каменные детали инстансингом */
+    const trimGeo = new THREE.BoxGeometry(1, 1, 1);
+    const trimMesh = new THREE.InstancedMesh(trimGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, metalness: 0.0, envMapIntensity: 0.35, aoMap: cityNoiseTexture(), aoMapIntensity: 0.35, bumpMap: cityNoiseTexture(), bumpScale: 0.12 }), Math.max(1, trimList.length));
+    {
+      const col = new THREE.Color();
+      trimList.forEach((t, i) => {
+        dummy.position.set(t.x, t.y, t.z);
+        dummy.rotation.set(t.rx || 0, t.ry || 0, t.rz || 0);
+        dummy.scale.set(t.sx, t.sy, t.sz);
+        dummy.updateMatrix();
+        trimMesh.setMatrixAt(i, dummy.matrix);
+        col.setHex(t.c);
+        trimMesh.setColorAt(i, col);
+      });
+    }
+    trimMesh.instanceMatrix.needsUpdate = true;
+    if (trimMesh.instanceColor) trimMesh.instanceColor.needsUpdate = true;
+    trimMesh.castShadow = true; trimMesh.receiveShadow = true;
+    cityGroup.add(trimMesh);
+    /* уличные фонари */
+    (function lamps() {
+      const glowCv = makeCanvas(128, 128);
+      const g = glowCv.getContext('2d');
+      const rg = g.createRadialGradient(64, 64, 2, 64, 64, 62);
+      rg.addColorStop(0, 'rgba(255,225,180,0.9)');
+      rg.addColorStop(0.4, 'rgba(255,200,130,0.28)');
+      rg.addColorStop(1, 'rgba(255,190,120,0)');
+      g.fillStyle = rg; g.fillRect(0, 0, 128, 128);
+      const glowTex = canvasTex(glowCv, true, 4);
+      const poleGeo = new THREE.CylinderGeometry(0.05, 0.09, 4.8, 8);
+      poleGeo.translate(0, 2.4, 0);
+      const poleMat = new THREE.MeshStandardMaterial({ color: 0x23262b, roughness: 0.5, metalness: 0.7 });
+      const lampDefs = [];
+      for (let z = 94, k = 0; z <= 152; z += 11.5, k++) lampDefs.push({ z: z, side: k % 2 === 0 ? -1 : 1 });
+      const poles = new THREE.InstancedMesh(poleGeo, poleMat, lampDefs.length);
+      const heads = new THREE.InstancedMesh(new THREE.SphereGeometry(0.16, 10, 8), new THREE.MeshBasicMaterial({ color: 0xffd9a0 }), lampDefs.length);
+      const arms = new THREE.InstancedMesh(new THREE.BoxGeometry(1.3, 0.07, 0.07), poleMat, lampDefs.length);
+      const glowMat = new THREE.SpriteMaterial({ map: glowTex, color: 0xffc98a, transparent: true, opacity: 0.16, depthWrite: false, blending: THREE.AdditiveBlending });
+      lampDefs.forEach((L, i) => {
+        const s = sectionAt(L.z);
+        const px = s.cx + L.side * 7.7;
+        dummy.position.set(px, 0, L.z); dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix(); poles.setMatrixAt(i, dummy.matrix);
+        dummy.position.set(px - L.side * 0.6, 4.65, L.z);
+        dummy.updateMatrix(); arms.setMatrixAt(i, dummy.matrix);
+        dummy.position.set(px - L.side * 1.2, 4.55, L.z);
+        dummy.updateMatrix(); heads.setMatrixAt(i, dummy.matrix);
+        const spr = new THREE.Sprite(glowMat);
+        spr.position.set(px - L.side * 1.2, 4.55, L.z);
+        spr.scale.set(1.5, 1.5, 1);
+        cityGroup.add(spr);
+        if (i % 2 === 0) {
+          const pl = new THREE.PointLight(0xffbe78, 16, 26, 1.9);
+          pl.position.set(px - L.side * 1.2, 4.5, L.z);
+          cityGroup.add(pl);
+        }
+      });
+      poles.castShadow = true;
+      cityGroup.add(poles); cityGroup.add(heads); cityGroup.add(arms);
+      const coneGeoLamp = new THREE.ConeGeometry(0.8, 4.4, 14, 1, true);
+      coneGeoLamp.translate(0, -2.2, 0);
+      const coneMatLamp = new THREE.MeshBasicMaterial({ color: 0xffc98a, transparent: true, opacity: 0.018, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: true });
+      const conesLamp = new THREE.InstancedMesh(coneGeoLamp, coneMatLamp, lampDefs.length);
+      lampDefs.forEach((L, i) => {
+        const s = sectionAt(L.z);
+        const px = s.cx + L.side * 7.7;
+        dummy.position.set(px - L.side * 1.2, 4.55, L.z);
+        dummy.rotation.set(0, 0, L.side * 0.16);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix(); conesLamp.setMatrixAt(i, dummy.matrix);
+      });
+      conesLamp.renderOrder = 6;
+      cityGroup.add(conesLamp);
+    })();
+    /* мокрый асфальт: лужи, люки, мусор у бордюров */
+    (function streetWear() {
+      // лужи-пятна убраны по визуальной приёмке (выглядели как красные пятна)
+      const manh = new THREE.InstancedMesh(new THREE.CircleGeometry(0.34, 14),
+        new THREE.MeshStandardMaterial({ color: 0x0c0d10, roughness: 0.55, metalness: 0.5 }), 12);
+      for (let i = 0; i < 12; i++) {
+        const z = 88 + srand() * 66, s = sectionAt(z);
+        dummy.position.set(s.cx + (srand() - 0.5) * 10, 0.052, z);
+        dummy.rotation.set(-Math.PI / 2, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix(); manh.setMatrixAt(i, dummy.matrix);
+      }
+      cityGroup.add(manh);
+      // листья убраны по визуальной приёмке: читались пунктирными дугами-артефактами у бордюров
+    })();
+    /* трамвайные рельсы на одном отрезке */
+    (function rails() {
+      const segs = [];
+      for (let z = 94; z <= 146; z += 2) segs.push(z);
+      const railMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.08, 0.05, 2.05),
+        new THREE.MeshStandardMaterial({ color: 0x8a8f96, roughness: 0.32, metalness: 0.9, envMapIntensity: 1.1 }), segs.length * 2);
+      let i = 0;
+      segs.forEach(z => {
+        const s = sectionAt(z);
+        [-0.75, 0.75].forEach(off => {
+          dummy.position.set(s.cx - 2.3 + off, 0.025, z + 1);
+          dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix(); railMesh.setMatrixAt(i++, dummy.matrix);
+        });
+      });
+      cityGroup.add(railMesh);
+    })();
+    /* провода через улицу */
+    [100, 124, 146].forEach(z => {
+      const s = sectionAt(z);
+      const pts = [
+        new THREE.Vector3(s.cx - 9.1, 9.6, z), new THREE.Vector3(s.cx - 4, 8.2, z + 0.4),
+        new THREE.Vector3(s.cx, 7.8, z), new THREE.Vector3(s.cx + 4, 8.2, z - 0.4),
+        new THREE.Vector3(s.cx + 9.1, 9.3, z),
+      ];
+      const wire = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 24, 0.011, 5),
+        new THREE.MeshBasicMaterial({ color: 0x0a0a0c }));
+      cityGroup.add(wire);
+    });
+    /* стойки с канатами вдоль красной дорожки — по разметке пользователя (image-270) */
+    (() => {
+      try {
+        const postParts = [];
+        const tops = { '-1': [], '1': [] };
+        for (let z = 73; z <= 157; z += 3.0) { // ограждение от выхода из пещеры до сцены, с обеих сторон
+          const s = sectionAt(z);
+          [-1, 1].forEach(side => {
+            const px = s.cx + side * Math.min(1.95, Math.max(1.9, s.hw - 0.7));
+            const gy = z < 84 ? 0.02 : 0.045;
+            postParts.push(
+              { geo: new THREE.CylinderGeometry(0.13, 0.15, 0.035, 12), x: px, y: gy + 0.017, z: z },
+              { geo: new THREE.CylinderGeometry(0.026, 0.030, 1.0, 10), x: px, y: gy + 0.535, z: z },
+              { geo: new THREE.SphereGeometry(0.052, 12, 10), x: px, y: gy + 1.055, z: z },
+            );
+            tops[String(side)].push(new THREE.Vector3(px, gy + 1.005, z));
+          });
+        }
+        const postMesh = new THREE.Mesh(mergeParts(postParts), new THREE.MeshStandardMaterial({ color: 0xa8863a, roughness: 0.32, metalness: 0.9, envMapIntensity: 1.5, emissive: 0x241806, emissiveIntensity: 0.7 }));
+        postMesh.castShadow = true; postMesh.receiveShadow = true;
+        cityGroup.add(postMesh);
+        const ropeMat = new THREE.MeshStandardMaterial({ color: 0xa8121c, roughness: 0.92, metalness: 0.0, emissive: 0x33040a, emissiveIntensity: 0.8 });
+        [-1, 1].forEach(side => {
+          const arr = tops[String(side)];
+          for (let i = 0; i + 1 < arr.length; i++) {
+            const a = arr[i], b = arr[i + 1];
+            const mid = a.clone().add(b).multiplyScalar(0.5); mid.y -= 0.24;
+            const curve = new THREE.CatmullRomCurve3([a, mid, b]);
+            const rope = new THREE.Mesh(new THREE.TubeGeometry(curve, 14, 0.034, 6), ropeMat);
+            rope.castShadow = true;
+            cityGroup.add(rope);
+          }
+        });
+      } catch (e) { /* стойки не должны ломать сцену */ }
+    })();
+    buildFinale(maxAniso);
+    buildRain(isMob);
+    buildMist(isMob);
+    buildCarpetPile();
+    setupCityAudio();
+  }
+  function buildRain(isMob) {
+    const N = isMob ? 900 : 2600;
+    const posArr = new Float32Array(N * 3);
+    const seedArr = new Float32Array(N);
+    for (let i = 0; i < N; i++) {
+      posArr[i * 3] = (srand() - 0.5) * 36;
+      posArr[i * 3 + 1] = srand() * 20;
+      posArr[i * 3 + 2] = (srand() - 0.5) * 36;
+      seedArr[i] = srand();
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(posArr, 3));
+    geo.setAttribute('aSeed', new THREE.Float32BufferAttribute(seedArr, 1));
+    rainMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 }, uCity: { value: 0 }, uPixelRatio: { value: 1 },
+        uCamPos: { value: new THREE.Vector3() },
+      },
+      vertexShader: `
+        uniform float uTime, uCity, uPixelRatio;
+        uniform vec3 uCamPos;
+        attribute float aSeed;
+        varying float vA;
+        void main(){
+          vec3 p = position;
+          p.y = mod(p.y - uTime*(8.0 + aSeed*3.5), 20.0);
+          p.xz = uCamPos.xz + (mod(p.xz - uCamPos.xz + 18.0, 36.0) - 18.0);
+          vec4 mv = modelViewMatrix * vec4(p, 1.0);
+          float dist = max(0.4, -mv.z);
+          gl_PointSize = clamp((1.0 + aSeed*1.0) * uPixelRatio * (5.5/dist), 1.0, 2.0*uPixelRatio);
+          vA = uCity * smoothstep(1.2, 3.0, dist) * (0.10 + aSeed*0.14);
+          gl_Position = projectionMatrix * mv;
+        }`,
+      fragmentShader: `
+        varying float vA;
+        void main(){
+          vec2 pc = gl_PointCoord - 0.5;
+          float a = smoothstep(0.5, 0.15, length(pc)) * vA;
+          if (a < 0.01) discard;
+          gl_FragColor = vec4(vec3(0.55, 0.62, 0.72), a);
+        }`,
+      transparent: true, depthWrite: false,
+    });
+    const rain = new THREE.Points(geo, rainMat);
+    rain.frustumCulled = false;
+    rain.renderOrder = 7;
+    scene.add(rain);
+  }
+  /* дымка/туман: GPU-частицы мягких пятен вокруг камеры, дрейф и wrap за камерой */
+  function buildMist(isMob) {
+    const N = isMob ? 180 : 380;
+    const posArr = new Float32Array(N * 3);
+    const seedArr = new Float32Array(N);
+    for (let i = 0; i < N; i++) {
+      posArr[i * 3] = (srand() - 0.5) * 60;
+      posArr[i * 3 + 1] = srand() * 13;
+      posArr[i * 3 + 2] = (srand() - 0.5) * 60;
+      seedArr[i] = srand();
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(posArr, 3));
+    geo.setAttribute('aSeed', new THREE.Float32BufferAttribute(seedArr, 1));
+    mistMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 }, uCity: { value: 0 }, uPixelRatio: { value: 1 },
+        uCamPos: { value: new THREE.Vector3() },
+      },
+      vertexShader: `
+        uniform float uTime, uCity, uPixelRatio;
+        uniform vec3 uCamPos;
+        attribute float aSeed;
+        varying float vA;
+        void main(){
+          vec3 p = position;
+          p.y += sin(uTime*0.13 + aSeed*17.0) * 0.7;
+          p.x += sin(uTime*0.05 + aSeed*29.0) * 1.5;
+          p.xz = uCamPos.xz + (mod(p.xz - uCamPos.xz + 30.0, 60.0) - 30.0);
+          vec4 mv = modelViewMatrix * vec4(p, 1.0);
+          float dist = max(0.4, -mv.z);
+          gl_PointSize = clamp((16.0 + aSeed*22.0) * uPixelRatio * (9.0/dist), 4.0, 58.0*uPixelRatio);
+          vA = uCity * smoothstep(5.0, 15.0, dist) * (1.0 - smoothstep(22.0, 46.0, dist)) * (0.02 + aSeed*0.035);
+          gl_Position = projectionMatrix * mv;
+        }`,
+      fragmentShader: `
+        varying float vA;
+        void main(){
+          vec2 pc = gl_PointCoord - 0.5;
+          float a = smoothstep(0.5, 0.08, length(pc)) * vA;
+          if (a < 0.004) discard;
+          gl_FragColor = vec4(vec3(0.52, 0.58, 0.66), a);
+        }`,
+      transparent: true, depthWrite: false,
+    });
+    const mist = new THREE.Points(geo, mistMat);
+    mist.frustumCulled = false;
+    mist.renderOrder = 7;
+    scene.add(mist);
+  }
+  /* ворс ковра + единственная подпись волокном у входа в пещеру */
+  function buildCarpetPile() {
+    const verts = new Float32Array([
+      -0.5, 0, 0, 0.5, 0, 0, -0.28, 0.55, 0.12,
+      0.5, 0, 0, 0.28, 0.55, 0.12, -0.28, 0.55, 0.12,
+      -0.28, 0.55, 0.12, 0.28, 0.55, 0.12, 0, 1, 0.3,
+    ]);
+    const norms = new Float32Array(27);
+    for (let i = 0; i < 9; i++) norms[i * 3 + 1] = 1;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(norms, 3));
+    const isMob = window.innerWidth < 760 || (navigator.userAgent && /Mobi|Android/i.test(navigator.userAgent));
+    const COUNT = isMob ? 55000 : 120000;
+    const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1.0, metalness: 0.0, side: THREE.DoubleSide, envMapIntensity: 0.25 });
+    pileMesh = new THREE.InstancedMesh(g, mat, COUNT);
+    pileTotal = COUNT;
+    const dummy = new THREE.Object3D();
+    const col = new THREE.Color();
+    const store = [];
+    const baseCols = [];
+    const jit = (c, dl, ds) => { try { c.offsetHSL((srand() - 0.5) * 0.02, (srand() - 0.5) * ds, (srand() - 0.5) * dl); } catch (e) { /* ignore */ } };
+    for (let i = 0; i < COUNT; i++) {
+      const z = 1.8 + srand() * 161;
+      const sec = sectionAt(z);
+      const x = sec.cx + (srand() - 0.5) * 3.3;
+      const tiltA = srand() * Math.PI * 2, tilt = srand() * 0.26;
+      dummy.position.set(x, z < 80 ? 0.02 : 0.088, z);
+      dummy.rotation.set(Math.sin(tiltA) * tilt, srand() * Math.PI * 2, Math.cos(tiltA) * tilt);
+      dummy.scale.set(0.010 + srand() * 0.007, 0.012 + srand() * 0.012, 0.012 + srand() * 0.012); // глубина тоже в сантиметрах, иначе ворс — 30см ленты
+      dummy.updateMatrix();
+      pileMesh.setMatrixAt(i, dummy.matrix);
+      col.setHex(0x9c2b38);
+      const cfPile = cityFactor(z);
+      if (cfPile > 0) col.lerp(_c1 ? _c1.setHex(0x571019) : col, cfPile * 0.45);
+      jit(col, 0.10, 0.15);
+      pileMesh.setColorAt(i, col);
+      store.push([x, z]);
+      baseCols.push(col.clone());
+    }
+    pileMesh.instanceMatrix.needsUpdate = true;
+    if (pileMesh.instanceColor) pileMesh.instanceColor.needsUpdate = true;
+    pileMesh.receiveShadow = true;
+    pileMesh.frustumCulled = false;
+    scene.add(pileMesh);
+    /* читаемая декаль той же единственной подписи поверх короткого ворса (без боковых конструкций) */
+    try {
+      const sigTex = new THREE.TextureLoader().load('media/posolosop/signature-print.png');
+      sigTex.colorSpace = THREE.SRGBColorSpace;
+      sigTex.anisotropy = Math.min(16, 8);
+      const sigGeo = new THREE.PlaneGeometry(3.4, 3.3);
+      sigGeo.rotateX(-Math.PI / 2);
+      sigGeo.rotateY(Math.PI);
+      const sigMesh = new THREE.Mesh(sigGeo, new THREE.MeshBasicMaterial({
+        color: 0x120406, alphaMap: sigTex, transparent: true, opacity: 0.82, depthWrite: false,
+      }));
+      const sigSec = sectionAt(7.6);
+      sigMesh.position.set(sigSec.cx, 0.042, 7.6);
+      sigMesh.renderOrder = 2;
+      scene.add(sigMesh);
+    } catch (e) { /* ignore */ }
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const cv = document.createElement('canvas');
+        cv.width = 256; cv.height = 256;
+        const gg = cv.getContext('2d');
+        gg.drawImage(img, 0, 0, 256, 256);
+        const data = gg.getImageData(0, 0, 256, 256).data;
+        const zc = 7.6, L = 3.3;
+        const inkCol = new THREE.Color(0x140507);
+        for (let i = 0; i < COUNT; i++) {
+          const x = store[i][0], z = store[i][1];
+          if (z < zc - L / 2 || z > zc + L / 2) continue;
+          const sec = sectionAt(z);
+          const u = (x - (sec.cx - 1.7)) / 3.4;
+          const v = (zc + L / 2 - z) / L;
+          const px = Math.max(0, Math.min(255, Math.round(u * 255)));
+          const py = Math.max(0, Math.min(255, Math.round(v * 255)));
+          const ink = data[(py * 256 + px) * 4] / 255;
+          if (ink > 0.03) {
+            const k = Math.max(0, Math.min(1, (ink - 0.3) / 0.4));
+            col.copy(baseCols[i]).lerp(inkCol, k);
+            jit(col, 0.02, 0.0);
+            pileMesh.setColorAt(i, col);
+          }
+        }
+        if (pileMesh.instanceColor) pileMesh.instanceColor.needsUpdate = true;
+      } catch (e) { /* ignore */ }
+    };
+    img.src = 'media/posolosop/signature-mask.png';
+  }
+  /* городской звук: генерируемый Web Audio эмбиент, без файлов и без автоплея музыки */
+  let cityAudioNodes = null, cityAudioTimer = 0, cityAudioInit = false;
+  function setupCityAudio() {
+    ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach(ev => {
+      try { window.addEventListener(ev, initCityAudio, { once: true, passive: true }); } catch (e) { /* ignore */ }
+    });
+  }
+  function initCityAudio() {
+    if (cityAudioInit) return;
+    cityAudioInit = true;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      const ctx = new AC();
+      const master = ctx.createGain();
+      master.gain.value = 0;
+      master.connect(ctx.destination);
+      const len = ctx.sampleRate * 2;
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const d = buf.getChannelData(0);
+      let last = 0;
+      for (let i = 0; i < len; i++) {
+        const w = Math.random() * 2 - 1;
+        last = last * 0.72 + w * 0.28;
+        d[i] = last * 2.4;
+      }
+      const mkChain = (filterSetup) => {
+        const src = ctx.createBufferSource();
+        src.buffer = buf; src.loop = true;
+        const f = filterSetup();
+        const g = ctx.createGain(); g.gain.value = 0;
+        src.connect(f); f.connect(g); g.connect(master);
+        src.start();
+        return g;
+      };
+      const wind = mkChain(() => { const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 340; return f; });
+      const rain = mkChain(() => { const f = ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 1500; f.Q.value = 0.45; return f; });
+      const cave = mkChain(() => { const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 115; return f; });
+      if (ctx.state === 'suspended') ctx.resume();
+      cityAudioNodes = { ctx: ctx, master: master, wind: wind, rain: rain, cave: cave };
+    } catch (e) { /* ignore */ }
+  }
+  function updateCityAudio(dt) {
+    if (!cityAudioNodes) return;
+    cityAudioTimer += dt;
+    if (cityAudioTimer < 0.18) return;
+    cityAudioTimer = 0;
+    try {
+      const n = cityAudioNodes, t = n.ctx.currentTime;
+      const cf = cityFactor(cam.z);
+      const playing = window.GalPlayer && window.GalPlayer.status === 'playing';
+      const duck = playing ? 0.32 : 1.0;
+      n.wind.gain.setTargetAtTime((0.003 + cf * 0.012) * duck, t, 0.4); // патч32: ветер приглушён в ~4 раза
+      n.rain.gain.setTargetAtTime(0, t, 0.3); // патч32: слой «дождя» (шип 1,5 кГц) убран — перекрывал рэп со сцены
+      n.cave.gain.setTargetAtTime((0.055 * (1 - cf) + 0.01) * duck, t, 0.4);
+      n.master.gain.setTargetAtTime(0.9, t, 0.6);
+    } catch (e) { /* ignore */ }
+  }
+
+/* патч38: аудиореактивность — AnalyserNode (fftSize 256, smoothing 0.82) -> uBass/uMid/uBeatPhase.
+     Сцена: собственный контекст на stageAudio. Галерея: переиспользуется GalPlayer._analyser (второй
+     MediaElementSource на тот же элемент браузер запрещает). Пауза: фоновый пульс по ТЗ. */
+  let beatCtx = null, beatAnalyser = null, beatFreqData = null, beatGalTuned = false, beatStageHooked = false, beatSrcName = 'fallback'; // патч39
+  let beatSnare = 0, beatCounter = 0, beatPrevGate = 0, beatLastCountT = -9; // патч40: каналы транзиентов
+  let beatBass = 0, beatMid = 0, beatPhase = 0;
+function ensureStageCapture() { // патч54: элемент сцены уходит в WebAudio только когда контекст реально running
+    if (!beatCtx || !beatAnalyser || beatStageHooked || !stageAudio) return;
+    if (stageDirectOnly55) return; // патч55: WebView — только прямой звук
+    if (beatCtx.state !== 'running') return; // suspended-контекст глушит захваченный элемент в ноль — прямой звук лучше тишины
+    try {
+      const src = beatCtx.createMediaElementAudioSource(stageAudio);
+      src.connect(beatAnalyser);
+      beatStageHooked = true;
+      if (!stageGainNode) {
+        stageGainNode = beatCtx.createGain();
+        stageGainNode.gain.value = Math.pow(stageProx, 0.9) * 0.95;
+        beatAnalyser.connect(stageGainNode);
+        stageGainNode.connect(beatCtx.destination);
+      }
+      stageAudio.volume = 1;
+    } catch (e) { beatStageHooked = true; /* уже захвачен ранее */ }
+  }
+function initBeatAnalysis() {
+    if (beatAnalyser) return;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC || !stageAudio) return;
+      beatCtx = new AC();
+      beatAnalyser = beatCtx.createAnalyser();
+      beatAnalyser.fftSize = 256;
+      beatAnalyser.smoothingTimeConstant = 0.25; // патч40: минимум размазывания транзиентов
+      beatFreqData = new Uint8Array(beatAnalyser.frequencyBinCount);
+      if (beatCtx.state === 'suspended' && beatCtx.resume) { const pr = beatCtx.resume(); if (pr && pr.catch) pr.catch(() => {}); if (pr && pr.then) { try { pr.then(() => ensureStageCapture()); } catch (e) {} } } // патч54: ctx создан в жесте; захват — после перехода в running
+      ensureStageCapture(); // патч54: running сразу — захват тут же, suspended — отложенно из жестов/updateBeatAudio
+    } catch (e) { /* фолбэк-пульс */ }
+  }
+  function beatAvg(data, sampleRate, f0, f1) {
+    const binHz = sampleRate / 256;
+    let sm = 0, n = 0;
+    const i0 = Math.max(0, Math.floor(f0 / binHz)), i1 = Math.min(data.length - 1, Math.ceil(f1 / binHz));
+    for (let i = i0; i <= i1; i++) { sm += data[i]; n++; }
+    return n ? (sm / n) / 255 : 0;
+  }
+function updateBeatAudio(dt) {
+    try {
+      if (!beatAnalyser && (cityAudioInit || stageGestured)) initBeatAnalysis();
+      if (beatAnalyser && !beatStageHooked && stageAudio) ensureStageCapture(); // патч54: захват только на running-контексте
+      if (beatCtx && beatCtx.state === 'suspended' && (updateBeatAudio._nR = (updateBeatAudio._nR || 0) + 1) % 30 === 0 && beatCtx.resume) { const pr = beatCtx.resume(); if (pr && pr.catch) pr.catch(() => {}); } // патч41: суспенднутый контекст не должен глушить анализатор навсегда
+      if (window.GalPlayer && GalPlayer._analyser && !beatGalTuned) { beatGalTuned = true; try { GalPlayer._analyser.smoothingTimeConstant = 0.25; } catch (e) {} }
+      if (window.GalPlayer && GalPlayer._actx && GalPlayer._actx.state === 'suspended' && GalPlayer.resumeAudio) GalPlayer.resumeAudio();
+      const stageOn = stageAudio && !stageAudio.paused && beatStageHooked && beatCtx && beatCtx.state === 'running' && stageGainNode && stageGainNode.gain.value > 0.01; // патч54: аудит бита — только живой граф
+      const galOn = window.GalPlayer && GalPlayer.status === 'playing' && GalPlayer._analyser && GalPlayer._freq;
+      let data = null, sr = 44100;
+      if (galOn) { GalPlayer._analyser.getByteFrequencyData(GalPlayer._freq); data = GalPlayer._freq; sr = (GalPlayer._actx && GalPlayer._actx.sampleRate) || 44100; beatSrcName = 'gal'; } // патч56: играет картина — бит от неё в приоритете
+      else if (stageOn && beatAnalyser && beatFreqData) { beatAnalyser.getByteFrequencyData(beatFreqData); data = beatFreqData; sr = beatCtx.sampleRate; beatSrcName = 'stage'; }
+      let haveSignal = false;
+      if (data) {
+        const rawKick = Math.max(data[0], data[1], data[2]) / 255; // патч41: максимум бин (фундамент кика в одном бине), не среднее с пустым DC
+        const gateKick = Math.pow(Math.min(1, Math.max(0, (rawKick - 0.30) / 0.70)), 2.0);
+        beatBass = gateKick > beatBass ? gateKick : beatBass * 0.84;
+        let sSum = 0; const sN = Math.min(28, data.length - 18);
+        for (let bi = 18; bi < 18 + sN; bi++) sSum += data[bi];
+        const rawSnare = sN > 0 ? (sSum / sN) / 255 : 0;
+        const gateSnare = Math.pow(Math.min(1, Math.max(0, (rawSnare - 0.22) / 0.78)), 1.8);
+        beatSnare = Math.max(gateSnare, beatSnare * 0.82);
+        if (gateKick > 0.55 && beatPrevGate <= 0.55 && elapsed - beatLastCountT > 0.18) { beatCounter += 1; beatLastCountT = elapsed; }
+        beatPrevGate = gateKick;
+        beatMid += (Math.min(1, beatAvg(data, sr, 250, 2000) * 1.15) - beatMid) * 0.3;
+        haveSignal = rawKick > 0.18 || rawSnare > 0.12;
+      }
+      if (!haveSignal) {
+        // патч41: анализатор молчит (нет музыки / SoundCloud / тихий фрагмент) — гарантированный бит 120 BPM, толпа двигается всегда
+        beatSrcName = data ? beatSrcName + '-weak' : 'fallback';
+        const ph = elapsed * 12.566;
+        const kickPulse = Math.pow(0.5 + 0.5 * Math.sin(ph), 3.0);
+        const snarePulse = Math.pow(0.5 + 0.5 * Math.sin(ph + Math.PI), 3.0) * 0.8;
+        beatBass += (kickPulse - beatBass) * 0.35;
+        beatSnare += (snarePulse - beatSnare) * 0.35;
+        if (kickPulse > 0.85 && beatPrevGate <= 0.85 && elapsed - beatLastCountT > 0.25) { beatCounter += 1; beatLastCountT = elapsed; }
+        beatPrevGate = kickPulse;
+        beatMid += (0.25 * (0.5 + 0.5 * Math.sin(ph * 0.5)) - beatMid) * 0.05;
+      }
+      beatPhase += dt * (1.8 + beatBass * 3.5);
+      if (window.__beatDebug && (updateBeatAudio._n2 = (updateBeatAudio._n2 || 0) + 1) % 30 === 0) { try { console.log('[beat]', beatSrcName, 'kick=', beatBass.toFixed(3), 'snare=', beatSnare.toFixed(3), 'count=', beatCounter); } catch (e) {} }
+    } catch (e) { /* аудиореактивность не критична */ }
+  }
+  function buildEnvironment() {
+    const es = new THREE.Scene();
+    const room = new THREE.Mesh(new THREE.BoxGeometry(20, 12, 20),
+      new THREE.MeshBasicMaterial({ side: THREE.BackSide, color: new THREE.Color(0.04, 0.025, 0.03) }));
+    es.add(room);
+    const panel = (w, h, col, x, y, z, ry, rx) => {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: col }));
+      m.position.set(x, y, z); m.rotation.set(rx || 0, ry || 0, 0); es.add(m);
+    };
+    panel(8, 5, new THREE.Color(3.2, 0.35, 0.22), -9.8, 2, 0, Math.PI / 2);
+    panel(8, 5, new THREE.Color(2.4, 2.0, 1.5), 9.8, 2, 0, -Math.PI / 2);
+    panel(10, 4, new THREE.Color(1.7, 1.3, 0.75), 0, 5.9, 0, 0, Math.PI / 2);
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const tex = pmrem.fromScene(es, 0.06).texture;
+    pmrem.dispose();
+    return tex;
+  }
+
+  /* --- пост: HDR -> ACES -> зерно/виньетка/halation/хроматика (без дешёвого VHS) --- */
+  const POST_VERT = `
+    varying vec2 vUv;
+    void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
+  const POST_FRAG = `
+    uniform sampler2D tDiffuse;
+    uniform vec2 uRes;
+    uniform float uTime, uExposure, uGrain, uVig, uCA, uHalation, uReveal, uCityGrade, uBloom;
+    uniform vec2 uVel;
+    varying vec2 vUv;
+    float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    vec3 aces(vec3 x){ return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
+    vec3 toSRGB(vec3 c){ return mix(c * 12.92, 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
+    void main(){
+      vec2 uv = vUv;
+      vec2 d = uv - 0.5;
+      float r2 = dot(d, d);
+      float ca = uCA * (0.35 + r2 * 2.4);
+      vec3 col;
+      col.r = texture2D(tDiffuse, uv + d * ca).r;
+      col.g = texture2D(tDiffuse, uv).g;
+      col.b = texture2D(tDiffuse, uv - d * ca).b;
+      // motion blur: направленные сэмплы вдоль экранной скорости камеры (0 в покое)
+      float blurAmt = min(length(uVel), 0.014);
+      if (blurAmt > 0.0004) {
+        vec3 mcol = col;
+        vec2 stepUv = uVel * 0.18;
+        mcol += texture2D(tDiffuse, uv + stepUv).rgb;
+        mcol += texture2D(tDiffuse, uv - stepUv).rgb;
+        mcol += texture2D(tDiffuse, uv + stepUv*2.0).rgb;
+        mcol += texture2D(tDiffuse, uv - stepUv*2.0).rgb;
+        mcol += texture2D(tDiffuse, uv + stepUv*3.2).rgb;
+        mcol += texture2D(tDiffuse, uv - stepUv*3.2).rgb;
+        col = mix(col, mcol / 7.0, clamp(blurAmt / 0.014, 0.0, 1.0) * 0.75);
+      }
+      // селективный блум: яркое (AMWA, кнопки, купол, лучи) мягко светится до ACES, остальное не трогаем
+      vec3 bloom = vec3(0.0);
+      vec2 px = vec2(1.0) / max(uRes, vec2(1.0));
+      for (int i = 0; i < 4; i++) {
+        float ang = 1.5707963 * float(i);
+        vec2 dirT = vec2(cos(ang), sin(ang));
+        bloom += texture2D(tDiffuse, uv + dirT * px * 2.0).rgb;
+        bloom += texture2D(tDiffuse, uv + dirT * px * 7.0).rgb;
+      }
+      bloom *= 0.125;
+      float lumB = dot(bloom, vec3(0.2126, 0.7152, 0.0722));
+      float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      col += bloom * smoothstep(1.15, 2.6, lumB) * uBloom; // патч48: порог селективного блума поднят (anti-clipping)
+      col += bloom * smoothstep(1.1, 2.0, lum) * uHalation * 0.35; // патч48: гала-ореол приглушён
+      col = aces(col * uExposure);
+      // колоргрейд: город холоднее и приглушённее, тени — сине-серые, света — тёплые, мягкая S-кривая
+      float lum2 = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      float satG = mix(1.06, 0.82, uCityGrade);
+      col = mix(vec3(lum2), col, satG);
+      col = mix(col, col * vec3(0.92, 0.99, 1.09), (1.0 - smoothstep(0.0, 0.45, lum2)) * uCityGrade * 0.55);
+      col = mix(col, col * vec3(1.06, 1.0, 0.9), smoothstep(0.55, 1.0, lum2) * 0.35);
+      col = col*col*(3.0 - 2.0*col) * 0.35 + col * 0.65;
+      col *= 1.0 - uVig * smoothstep(0.18, 0.92, r2 * 1.7);
+      col *= uReveal;
+      float n = hash(uv * uRes * 0.5 + fract(uTime) * 171.31);
+      col += (n - 0.5) * uGrain;
+      gl_FragColor = vec4(toSRGB(col), 1.0);
+    }`;
+  function buildPost() {
+    postScene = new THREE.Scene();
+    postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    postMat = new THREE.ShaderMaterial({
+      vertexShader: POST_VERT, fragmentShader: POST_FRAG,
+      uniforms: {
+        tDiffuse: { value: null }, uRes: { value: new THREE.Vector2(1, 1) },
+        uTime: { value: 0 }, uExposure: { value: 1.05 }, uGrain: { value: 0 }, uReveal: { value: 0 },
+        uVig: { value: 0.48 }, uCA: { value: 0.0009 }, uHalation: { value: 0.12 }, uBloom: { value: 0.55 },
+        uCityGrade: { value: 0 }, uVel: { value: new THREE.Vector2(0, 0) },
+        depthTest: false, depthWrite: false,
+      },
+      depthTest: false, depthWrite: false,
+    });
+    const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), postMat);
+    quad.frustumCulled = false;
+    postScene.add(quad);
+  }
+  function ensureRt() {
+    const w = Math.max(2, Math.floor(window.innerWidth * renderer.getPixelRatio()));
+    const h = Math.max(2, Math.floor(window.innerHeight * renderer.getPixelRatio()));
+    const samples = PRESETS[effectiveQuality].samples || 0;
+    if (rt && !needsRt && rt.width === w && rt.height === h) return;
+    if (rt) rt.dispose();
+    rt = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, samples: samples });
+    needsRt = false;
+    if (postMat) { postMat.uniforms.tDiffuse.value = rt.texture; postMat.uniforms.uRes.value.set(w, h); }
+  }
+
+  function resize() {
+    if (!renderer || !camera) return;
+    const w = window.innerWidth, h = window.innerHeight;
+    const preset = PRESETS[effectiveQuality];
+    let dpr = Math.min(window.devicePixelRatio || 1, preset.dpr);
+    if (capDprMoving) dpr = Math.min(dpr, 1.5); // патч33: при движении режем разрешение
+    if (effectiveQuality === 'mobile' && w < 760) dpr = Math.min(dpr, 1.35);
+    if (mobileLite) dpr = Math.min(dpr, 1.25); // патч52: главный рычаг FPS на мобильных
+    dpr *= qualityState.dynScale;
+    renderer.setPixelRatio(dpr);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / Math.max(1, h);
+    camera.updateProjectionMatrix();
+    if (postPass) ensureRt();
+    if (pointsMat) {
+      const dbh = renderer.domElement.height || h;
+      pointsMat.uniforms.uScale.value = dbh / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)));
+    }
+  }
+  function applyRenderMode() {
+    const P = PRESETS[effectiveQuality];
+    postPass = !!P.post && qualityState.dynPost;
+    if (postPass) {
+      renderer.toneMapping = THREE.NoToneMapping;
+    } else {
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.12;
+    }
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    needsRt = true;
+  }
+  function applyQuality(q) {
+    effectiveQuality = q;
+    if (!renderer) return;
+    const P = PRESETS[q];
+    qualityState.dynScale = 1;
+    qualityState.dynPost = true;
+    qualityState.dynShadows = true;
+    const wantShadow = !mobileLite && P.shadows && qualityState.dynShadows; // патч52: на мобильных shadowmap выключен (контактные пятна и AO остаются)
+    if (renderer.shadowMap.enabled !== wantShadow) {
+      renderer.shadowMap.enabled = wantShadow;
+      scene.traverse(o => { if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => { m.needsUpdate = true; }); });
+    }
+    if (keyLight) {
+      keyLight.castShadow = wantShadow;
+      if (wantShadow) {
+        const sz = P.shadowSize || 1024;
+        if (keyLight.shadow.mapSize.x !== sz) {
+          keyLight.shadow.mapSize.set(sz, sz);
+          if (keyLight.shadow.map) { keyLight.shadow.map.dispose(); keyLight.shadow.map = null; }
+        }
+      }
+    }
+    if (pointsObj) {
+      pointsObj.geometry.setDrawRange(0, P.particles);
+      pointsObj.visible = P.particles > 0;
+    }
+    applyRenderMode();
+    resize();
+  }
+  function adaptiveStep() {
+    qualityState.adaptTimer = 0;
+    if (effectiveQuality === 'mobile') return;
+    const fps = qualityState.fpsEma;
+    if (fps < 42) {
+      if (qualityState.dynScale > 0.62) { qualityState.dynScale = Math.max(0.6, qualityState.dynScale * 0.85); resize(); }
+      else if (qualityState.dynShadows) {
+        qualityState.dynShadows = false;
+        renderer.shadowMap.enabled = false;
+        if (keyLight) keyLight.castShadow = false;
+        scene.traverse(o => { if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => { m.needsUpdate = true; }); });
+      } else if (qualityState.dynPost) { qualityState.dynPost = false; applyRenderMode(); resize(); }
+    } else if (fps > 57 && qualityState.dynScale < 1) {
+      qualityState.dynScale = Math.min(1, qualityState.dynScale * 1.08);
+      resize();
+    }
+  }
+
+  function initThree() {
+    renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, powerPreference: 'high-performance', stencil: false });
+    if (!renderer) throw new Error('renderer failed');
+    canvas.addEventListener('webglcontextlost', e => {
+      e.preventDefault(); threeReady = false;
+      const n = document.getElementById('gal-nogl'); if (n) n.hidden = false;
+    });
+    canvas.addEventListener('webglcontextrestored', () => {
+      threeReady = true;
+      const n = document.getElementById('gal-nogl'); if (n) n.hidden = true;
+    });
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    scene = new THREE.Scene();
+    fogDark = new THREE.Color(0x0b0206);
+    fogLight = new THREE.Color(0x8e97a3); // холодный серый вместо бежевого: переход в город не «пылит»
+    scene.fog = new THREE.Fog(fogDark.clone(), 16, 95);
+    scene.background = scene.fog.color;
+    camera = new THREE.PerspectiveCamera(55, window.innerWidth / Math.max(1, window.innerHeight), 0.1, 280);
+    raycaster = new THREE.Raycaster();
+    scene.add(camera);
+    _v1 = new THREE.Vector3(); _v2 = new THREE.Vector3(); _v3 = new THREE.Vector3();
+    _q1 = new THREE.Quaternion(); _e1 = new THREE.Euler(); _c1 = new THREE.Color(); _c2 = new THREE.Color();
+    _desPos = new THREE.Vector3(); _desQuat = new THREE.Quaternion();
+    // маршрут камеры
+    const pts = [];
+    for (let z = -2; z <= 166; z += 13) {
+      const sec = sectionAt(z);
+      pts.push(new THREE.Vector3(sec.cx, EYE_Y + Math.sin(z * 0.09) * 0.3, z));
+    }
+    curve = new THREE.CatmullRomCurve3(pts, false, 'catmullrom', 0.5);
+    curveLen = curve.getLength();
+    curveSamples = curve.getSpacedPoints(300);
+    scrollS = clamp(scrollS, 3, curveLen - 6);
+    targetS = scrollS;
+    const maxAniso = renderer.capabilities.getMaxAnisotropy();
+    makeSurfaceTextures(maxAniso);
+    // свет: по залам, плюс фонарь камеры
+    hemiLight = new THREE.HemisphereLight(0x4a3038, 0x140509, 0.4);
+    scene.add(hemiLight);
+    keyLight = new THREE.DirectionalLight(0xffe0d0, 0.4);
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.set(1024, 1024);
+    keyLight.shadow.camera.left = -16; keyLight.shadow.camera.right = 16;
+    keyLight.shadow.camera.top = 16; keyLight.shadow.camera.bottom = -16;
+    keyLight.shadow.camera.near = 1; keyLight.shadow.camera.far = 60;
+    keyLight.shadow.bias = -0.0004;
+    keyLight.shadow.normalBias = 0.03;
+    keyLight.shadow.radius = 4;
+    scene.add(keyLight); scene.add(keyLight.target);
+    headLight = new THREE.SpotLight(0xffc4a3, 55, 46, 0.52, 0.55, 1.5);
+    headLight.position.set(0, 0, 0.15);
+    headLight.target.position.set(0, 0, -6);
+    camera.add(headLight); camera.add(headLight.target);
+    [14, 38, 62, 86, 110, 134].forEach(z => {
+      const sec = sectionAt(z), f = zoneFactor(z);
+      const pl = new THREE.PointLight(gradientColor(0xff5a3a, 0xffe6bb, f).getHex(), 26, 30, 1.8);
+      pl.position.set(sec.cx, Math.min(sec.h * 0.68, z > 84 ? 7.5 : 99), z);
+      pl.userData.base = 20 + f * 12;
+      zoneLights.push(pl);
+      scene.add(pl);
+    });
+    [112, 140].forEach(z => {
+      const sec = sectionAt(z);
+      const sp = new THREE.SpotLight(0xffe8c0, 0, 42, 0.55, 0.7, 1.6);
+      sp.position.set(sec.cx, Math.min(sec.h * 0.85, 11), z - 6);
+      sp.target.position.set(sec.cx, 2.2, z + 10);
+      sp.userData.z = z; sp.userData.base = 130;
+      accentSpots.push(sp);
+      scene.add(sp); scene.add(sp.target);
+    });
+    scene.environment = buildEnvironment();
+    caveEnvTex = scene.environment;
+    buildShell();
+    buildArchitecture();
+    buildMembranes();
+    buildShafts();
+    buildParticles();
+    buildExhibits3D(maxAniso);
+    buildDistortion(maxAniso);
+    buildCity(maxAniso);
+    buildPost();
+    freePos = curve.getPointAt(clamp(scrollS / curveLen, 0, 1));
+    freeVel = new THREE.Vector3();
+    if (mode === 'free') {
+      const pp = pathPoseAt(scrollS);
+      cam.yaw += pp.yaw; cam.pitch += pp.pitch;
+    }
+    applyQuality(effectiveQuality);
+    const pp0 = pathPoseAt(scrollS);
+    camera.position.copy(pp0.pos);
+    camera.quaternion.setFromEuler(_e1.set(cam.pitch + (mode === 'scroll' ? pp0.pitch : 0), Math.PI + (mode === 'scroll' ? pp0.yaw + cam.yaw : cam.yaw), 0, 'YXZ'));
+    updateCameraPose(0.016, true);
+  }
+
+  /* ================= движение и камера ================= */
+  let speedS = 0;
+  function hideHintSoon() {
+    const h = document.getElementById('gal-hint');
+    if (!h || h.classList.contains('gone')) return;
+    clearTimeout(hintTimer);
+    hintTimer = setTimeout(() => h.classList.add('gone'), 2600);
+  }
+  function stepMovement(dt) {
+    if (mode === 'scroll') {
+      if (keys['w'] || keys['arrowup']) targetS += (keys['shift'] ? 11 : 6.5) * dt;
+      if (keys['s'] || keys['arrowdown']) targetS -= 6.5 * dt;
+      if (keys['a'] || keys['arrowleft']) cam.yaw = clamp(cam.yaw + 1.7 * dt, -2.8, 2.8); // патч51: крест влево/вправо — осмотр в прокрутке
+      if (keys['d'] || keys['arrowright']) cam.yaw = clamp(cam.yaw - 1.7 * dt, -2.8, 2.8);
+      targetS = clamp(targetS, 3, curveLen - 6);
+      const prev = scrollS;
+      scrollS += (targetS - scrollS) * Math.min(1, dt * 3.0);
+      speedS = dt > 0 ? (scrollS - prev) / dt : 0;
+      if (!dragging && !keys['a'] && !keys['d'] && !keys['arrowleft'] && !keys['arrowright']) { // патч51: не возвращать взгляд, пока держат влево/вправо
+        cam.yaw += (0 - cam.yaw) * Math.min(1, dt * 1.4);
+        cam.pitch += (0 - cam.pitch) * Math.min(1, dt * 1.4);
+      }
+      if (Math.abs(targetS - scrollS) > 0.5) hideHintSoon();
+      if (!threeReady) cam.z = clamp(scrollS, Z_MIN, Z_MAX);
+    } else if (freePos && freeVel) {
+      const fx = Math.sin(cam.yaw), fz = Math.cos(cam.yaw);
+      // right = forward × up (экранная правая рука при движении к +Z)
+      let rx = -fz, rz = fx;
+      const rl = Math.hypot(rx, rz) || 1; rx /= rl; rz /= rl;
+      let f = 0, s = 0;
+      if (keys['w'] || keys['arrowup']) f += 1;
+      if (keys['s'] || keys['arrowdown']) f -= 1;
+      if (keys['d'] || keys['arrowright']) s += 1;
+      if (keys['a'] || keys['arrowleft']) s -= 1;
+      const sp = keys['shift'] ? 9.5 : 5.2;
+      const wishX = (fx * f + rx * s) * sp, wishZ = (fz * f + rz * s) * sp;
+      const k = 1 - Math.exp(-dt * 6);
+      freeVel.x += (wishX - freeVel.x) * k;
+      freeVel.z += (wishZ - freeVel.z) * k;
+      freePos.x += freeVel.x * dt;
+      freePos.z += freeVel.z * dt;
+      const sec = sectionAt(freePos.z);
+      const latLim = lerp(lerp(sec.hw - 1.0, 8.4, cityFactor(freePos.z)), 12.5, sstep(154, 160, freePos.z));
+      freePos.x = clamp(freePos.x, sec.cx - latLim, sec.cx + latLim);
+      freePos.z = clamp(freePos.z, Z_MIN, Z_MAX);
+      freePos.y = EYE_Y;
+      scrollS = targetS = arcForZ(freePos.z);
+      speedS = freeVel.length();
+      if (f || s) hideHintSoon();
+    }
+  }
+  /* ================= появление галереи и кинематографичная камера у экспонатов ================= */
+  function revealFactor() {
+    if (introDone) return 1;
+    const t = clamp(threeElapsed / 3.2, 0, 1);
+    return t * t * (3 - 2 * t);
+  }
+  function cancelIntro() { introActive = false; introDone = true; }
+  function startCamApproach(ex) {
+    if (!threeReady || !camera || !ex || !ex.group || !ex.inward) return;
+    const toPos = ex.group.position.clone().addScaledVector(ex.inward, ex.approachDist || 3.0);
+    toPos.y = ex.group.position.y + 0.1;
+    const m = new THREE.Matrix4().lookAt(toPos, ex.group.position, new THREE.Vector3(0, 1, 0));
+    const toQuat = new THREE.Quaternion().setFromRotationMatrix(m);
+    camAnim = { t: 0, dur: 1.0, mode: 'in', fromPos: camera.position.clone(), fromQuat: camera.quaternion.clone(), toPos: toPos, toQuat: toQuat };
+  }
+  function startCamReturn() {
+    if (!camAnim || camAnim.mode !== 'in') return;
+    camAnim = { t: 0, dur: 0.7, mode: 'out', fromPos: camera.position.clone(), fromQuat: camera.quaternion.clone(), toPos: null, toQuat: null };
+  }
+  function applyCamAnim(dt) {
+    if (!camAnim) return;
+    camAnim.t += dt;
+    const k = clamp(camAnim.t / camAnim.dur, 0, 1);
+    const e = k * k * (3 - 2 * k);
+    if (camAnim.mode === 'in') {
+      camera.position.lerpVectors(camAnim.fromPos, camAnim.toPos, e);
+      camera.quaternion.slerpQuaternions(camAnim.fromQuat, camAnim.toQuat, e);
+    } else if (_desPos && _desQuat) {
+      camera.position.lerpVectors(camAnim.fromPos, _desPos, e);
+      camera.quaternion.slerpQuaternions(camAnim.fromQuat, _desQuat, e);
+    }
+    cam.x = camera.position.x;
+    cam.z = camera.position.z;
+    if (k >= 1 && camAnim.mode === 'out') camAnim = null; // 'in' удерживает позу у экспоната до возврата
+  }
+  window.__camApproach = startCamApproach;
+  window.__camReturn = startCamReturn;
+  function updateCameraPose(dt, snap) {
+    if (!camera || !curve) return;
+    const u = clamp(scrollS / Math.max(1, curveLen), 0, 1);
+    const pos = curve.getPointAt(u);
+    const ahead = curve.getPointAt(clamp(u + 7 / Math.max(1, curveLen), 0, 1));
+    let desYaw, desPitch, fovTarget;
+    const desPos = _v3.copy(pos);
+    if (mode === 'scroll') {
+      const fx = ahead.x - pos.x, fy = ahead.y - pos.y, fz = ahead.z - pos.z;
+      const fl = Math.max(0.001, Math.hypot(fx, fy, fz));
+      const yawPath = Math.atan2(fx, fz);
+      const pitchPath = Math.asin(clamp(fy / fl, -1, 1));
+      desYaw = yawPath + cam.yaw;
+      desPitch = pitchPath + cam.pitch;
+      if (pointer.inside && !dragging) {
+        // экранная правая рука: f × up
+        let rx = (fy * 0 - fz * 1) / fl, rz = (fx * 1 - fy * 0) / fl;
+        const rl = Math.hypot(rx, rz) || 1; rx /= rl; rz /= rl;
+        desPos.x += rx * pointer.nx * 0.3;
+        desPos.y += -pointer.ny * 0.12;
+        desYaw += pointer.nx * 0.045;
+        desPitch += -pointer.ny * 0.03;
+      }
+      if (focused && focused.group && !dragging) {
+        _v1.copy(focused.group.position).sub(pos);
+        const yawTo = Math.atan2(_v1.x, _v1.z);
+        desYaw += wrapAngle(yawTo - desYaw) * 0.16;
+        const pitchTo = Math.atan2(_v1.y, Math.hypot(_v1.x, _v1.z));
+        desPitch += (pitchTo - desPitch) * 0.1;
+      }
+      fovTarget = 55 + clamp(Math.abs(speedS) * 0.5, 0, 7) - (focused ? 3 : 0);
+      if (introActive && !introDone) {
+        const bk = curve.getPointAt(clamp((scrollS - 7) / Math.max(1, curveLen), 0, 1));
+        desPos.lerpVectors(bk, desPos, revealFactor());
+      }
+    } else {
+      desPos.copy(freePos);
+      desYaw = cam.yaw; desPitch = cam.pitch;
+      fovTarget = 56 + clamp((freeVel ? freeVel.length() : 0) * 0.7, 0, 9);
+    }
+    _e1.set(desPitch, Math.PI + desYaw, 0, 'YXZ');
+    _q1.setFromEuler(_e1);
+    if (_desPos && _desQuat) { _desPos.copy(desPos); _desQuat.copy(_q1); }
+    if (snap || transActive) {
+      if (snap) {
+        camera.position.copy(desPos);
+        camera.quaternion.copy(_q1);
+      } else {
+        transT += dt;
+        const k = clamp(transT / transDur, 0, 1);
+        const e = k * k * (3 - 2 * k);
+        camera.position.lerpVectors(transFromPos, desPos, e);
+        camera.quaternion.slerpQuaternions(transFromQuat, _q1, e);
+        if (k >= 1) transActive = false;
+      }
+    } else if (mode === 'scroll') {
+      camera.position.lerp(desPos, Math.min(1, dt * 7));
+      camera.quaternion.slerp(_q1, Math.min(1, dt * 6.5));
+    } else {
+      camera.position.copy(desPos);
+      camera.quaternion.slerp(_q1, Math.min(1, dt * 16));
+    }
+    // лёгкий процедурный шатание от скорости (почти незаметно)
+    const spd = mode === 'scroll' ? Math.abs(speedS) : (freeVel ? freeVel.length() : 0);
+    const amp = clamp(spd / 9, 0, 1) * 0.02;
+    if (amp > 0.001) {
+      camera.position.y += Math.sin(elapsed * 11.3) * amp;
+      camera.position.x += Math.sin(elapsed * 9.1 + 1.7) * amp * 0.7;
+    }
+    if (camera.aspect < 1) fovTarget = Math.min(80, fovTarget + (1 - camera.aspect) * 26);
+    camera.fov += (fovTarget - camera.fov) * Math.min(1, dt * 2.2);
+    camera.updateProjectionMatrix();
+    cam.x = camera.position.x;
+    cam.z = camera.position.z;
+  }
+
+  /* ================= рейкастинг, фокус, атмосфера ================= */
+  let raycaster = null;
+  function pickAt(clientX, clientY) {
+    if (!threeReady || !raycaster) return null;
+    const ndcX = (clientX / Math.max(1, window.innerWidth)) * 2 - 1;
+    const ndcY = -(clientY / Math.max(1, window.innerHeight)) * 2 + 1;
+    _v1.set(ndcX, ndcY, 0.5);
+    raycaster.setFromCamera(_v1, camera);
+    const hits = raycaster.intersectObjects(displayMeshes.concat(mediaHitMeshes), false);
+    return hits.length ? hits[0] : null;
+  }
+  function projectWorld(v3) {
+    _v2.copy(v3);
+    const camDir = camera.getWorldDirection(_v1);
+    _v2.sub(camera.position);
+    if (_v2.dot(camDir) <= 0) return null;
+    const dist = _v2.length();
+    _v2.copy(v3).project(camera);
+    return { x: (_v2.x * 0.5 + 0.5) * window.innerWidth, y: (-_v2.y * 0.5 + 0.5) * window.innerHeight, dist };
+  }
+  function updateHoverFocus(dt) {
+    let hov = null;
+    if (pointer.inside && threeReady) {
+      const hit = pickAt(pointer.x, pointer.y);
+      if (hit && hit.object.userData.exhibit) {
+        hov = hit.object.userData.exhibit;
+        if (hovered !== hov && hit.uv) {
+          hov.ripOx = hit.uv.x; hov.ripOy = hit.uv.y; hov.ripStart = elapsed;
+        }
+      }
+    }
+    hovered = hov;
+    const lvl = (window.GalPlayer && GalPlayer.current && GalPlayer.current.kind === 'audio') ? GalPlayer.getAudioLevel() : 0;
+    audioLevelSm += (lvl - audioLevelSm) * Math.min(1, dt * 12);
+    const VW = window.innerWidth, VH = window.innerHeight;
+    let best = null, bestScore = 1e18;
+    exhibits.forEach(ex => {
+      ex.hover += ((hov === ex ? 1 : 0) - ex.hover) * Math.min(1, dt * 10);
+      if (ex.hover < 0.001) ex.hover = 0;
+      if (ex.group) {
+        ex.group.scale.setScalar((ex.baseScale || 1) * (1 + ex.hover * 0.03));
+        if (ex.basePos) ex.group.position.copy(ex.basePos).addScaledVector(ex.inward, ex.hover * 0.06);
+      }
+      if (!ex.texRequested && ex.requestTexture && ex.group && camera) {
+        const dNow = ex.group.position.distanceTo(camera.position);
+        if (dNow < (effectiveQuality === 'mobile' ? 30 : 48)) ex.requestTexture();
+      }
+      if (ex.material) {
+        const un = ex.material.uniforms;
+        un.uTime.value = elapsed;
+        un.uHover.value = ex.hover;
+        un.uRipAge.value = Math.max(0, elapsed - ex.ripStart);
+        un.uAudio.value = audioLevelSm;
+        un.uRipOrigin.value.set(ex.ripOx, ex.ripOy);
+        if (scene) {
+          un.uFogColor.value.copy(scene.fog.color);
+          un.uFogNear.value = scene.fog.near;
+          un.uFogFar.value = scene.fog.far;
+        }
+      }
+      if (ex.group && threeReady) {
+        const pr = projectWorld(ex.group.position);
+        if (pr && pr.dist < 24) {
+          const dx = pr.x - VW / 2, dy = pr.y - VH / 2;
+          const score = Math.abs(dx) * 1.3 + Math.abs(dy) + pr.dist * 6;
+          if (Math.abs(dx) < VW * 0.30 && Math.abs(dy) < VH * 0.36 && score < bestScore) { best = ex; bestScore = score; }
+        }
+      }
+    });
+    focused = best;
+    const label = document.getElementById('gal-focus');
+    if (label) label.style.opacity = '0'; // патч24: плавающий оверлей убран — управление стеклянными панелями у постеров
+  }
+function updateClubLights(t) { // патч47: клубный свет в бит — вспышки спотов/лучей и перелив цвета
+    try {
+      const k = beatBass || 0, sn = beatSnare || 0;
+      const strobe = (beatCounter % 8 === 0 && k > 0.5) ? 1 : 0; // вспышка каждую 8-ю долю
+      const hue = (t * 0.045 + beatCounter * 0.008) % 1;
+      if (!_clubCol) { try { _clubCol = new THREE.Color(); } catch (e2) { _clubCol = null; } } // патч47: THREE уже загружен к кадрам
+      const hasCol = !!(_clubCol && _clubCol.setHSL);
+      if (hasCol) _clubCol.setHSL(hue, 0.85, 0.58);
+      clubLights.spots.forEach(sp => {
+        sp.intensity = (sp.userData.base || 150) * (1 + k * 1.4 + sn * 0.6 + strobe * 1.1);
+        if (hasCol && sp.color) {
+          if (!sp.userData.baseCol) sp.userData.baseCol = sp.color.clone();
+          sp.color.copy(sp.userData.baseCol).lerp(_clubCol, (sp.userData.clubMix || 0.45) * (0.6 + 0.4 * k));
+        }
+      });
+      clubLights.points.forEach(pl => { pl.intensity = (pl.userData.base || 55) * (1 + k * 0.9 + sn * 0.4 + strobe * 0.8); });
+      clubLights.mats.forEach(en => {
+        const op58 = Math.min(en.base * (1 + k * 2.0 + sn * 0.7 + strobe * 1.6), en.base * 4.2, 0.12); // патч58: жёсткий кап 0.12
+        en.mat.opacity = op58;
+        if (en.mat.uniforms && en.mat.uniforms.uOpacity) en.mat.uniforms.uOpacity.value = op58; // патч58: шейдерные конусы/лучи
+        if (hasCol && en.mat.color) {
+          if (!en.mat.userData) en.mat.userData = {};
+          if (!en.mat.userData.baseCol) en.mat.userData.baseCol = en.mat.color.clone();
+          en.mat.color.copy(en.mat.userData.baseCol).lerp(_clubCol, en.mix * (0.55 + 0.45 * k));
+        }
+      });
+      clubLights.beams.forEach(bm => { bm.mesh.rotation.z = bm.base + Math.sin(t * 0.45 + bm.ph) * 0.055 + Math.sin(t * 1.7 + bm.ph * 2.0) * 0.02 * (0.4 + k); });
+    } catch (e) { /* клубный свет не критичен */ }
+  }
+  function updateAtmosphere() {
+    if (!threeReady) return;
+    const f = zoneFactor(cam.z);
+    const cf = cityFactor(cam.z);
+    const rv = revealFactor();
+    const wantEnv = cf > 0.03 ? (cityEnvTex || caveEnvTex) : caveEnvTex;
+    if (wantEnv && scene.environment !== wantEnv) scene.environment = wantEnv;
+    scene.fog.color.copy(fogDark).lerp(fogLight, f);
+    if (fogCityCol) scene.fog.color.lerp(fogCityCol, cf);
+    scene.fog.near = lerp(lerp(18, 22, f), 30, cf);
+    scene.fog.far = lerp(lerp(112, 128, f), 195, cf); // патч29: дальняя толпа в атмосферу, собор fog:false резкий
+    hemiLight.intensity = lerp(0.62, 1.05, f) * (0.35 + 0.65 * rv) * (1.0 + beatBass * 0.5 + beatSnare * 0.28); // патч47: клубный пульс
+    hemiLight.color.copy(_c1.setHex(0x4a3038)).lerp(_c2.setHex(0xfff2dd), f);
+    hemiLight.groundColor.copy(_c1.setHex(0x140509)).lerp(_c2.setHex(0x9a8a70), f);
+    if (cf > 0) { hemiLight.color.lerp(_c1.setHex(0xa9bfd6), cf); hemiLight.groundColor.lerp(_c2.setHex(0x3c4148), cf); }
+    if (cf > 0) hemiLight.intensity = lerp(hemiLight.intensity, 0.9, cf) * (1.0 + beatBass * 0.5 + beatSnare * 0.28); // патч47
+    keyLight.intensity = lerp(0.75, 1.5, f) * (0.3 + 0.7 * rv) * (1.0 + beatBass * 0.35 + beatSnare * 0.2); // патч47
+    if (!keyLight.userData.baseCol) keyLight.userData.baseCol = keyLight.color.clone();
+    keyLight.color.copy(keyLight.userData.baseCol).lerp(_c1.setHex(0xbfcddd), cf);
+    headLight.intensity = (lerp(55, 26, f) + audioLevelSm * 10) * (0.45 + 0.55 * rv) * (1 - cf * 0.78);
+    headLight.color.copy(_c1.setHex(0xffc4a3)).lerp(_c2.setHex(0xfff1d8), f);
+    if (cf > 0) headLight.color.lerp(_c1.setHex(0xdfe8f2), cf * 0.8);
+    zoneLights.forEach(pl => { pl.intensity = (pl.userData.base * (0.6 + 0.45 * zoneFactor(pl.position.z)) + audioLevelSm * 2) * (0.35 + 0.65 * rv) * (1.0 + beatBass * 0.55 + beatSnare * 0.3); }); // патч47
+    updateClubLights(elapsed); // патч47: клубные споты/лучи в бит
+    shaftMats.forEach(m => { m.uniforms.uTime.value = elapsed; m.uniforms.uAudio.value = audioLevelSm; m.uniforms.uIntensity.value = m.userData.base * (0.3 + 0.7 * rv) * (1 + audioLevelSm * 0.3); });
+    membraneMats.forEach(m => {
+      m.uniforms.uTime.value = elapsed;
+      m.uniforms.uAudio.value = audioLevelSm;
+      m.uniforms.uIntensity.value = (m.userData.base || 0.9) * (0.35 + 0.65 * rv);
+      m.uniforms.uFogColor.value.copy(scene.fog.color);
+      m.uniforms.uFogNear.value = scene.fog.near;
+      m.uniforms.uFogFar.value = scene.fog.far;
+    });
+    if (pointsMat) { pointsMat.uniforms.uTime.value = elapsed; pointsMat.uniforms.uAudio.value = audioLevelSm; pointsMat.uniforms.uOpacity.value = 0.55 * rv; if (pointsMat.uniforms.uKick) { pointsMat.uniforms.uKick.value = beatBass; pointsMat.uniforms.uSnare.value = beatSnare; pointsMat.uniforms.uBeatPhase.value = beatPhase; } } // патч40
+    if (postPass && postMat) {
+      postMat.uniforms.uExposure.value = lerp(1.05, 1.18, f) * (1 - cf * 0.13) * (1.0 + beatBass * 0.18 + beatSnare * 0.08); // патч47: экспозиция дышит с битом
+      postMat.uniforms.uGrain.value = 0; // белого шума больше нет: зерно отключено полностью
+      postMat.uniforms.uReveal.value = rv;
+      postMat.uniforms.uVig.value = lerp(0.5, 0.34, f);
+      postMat.uniforms.uBloom.value = 0.5 + cf * 0.18; // патч29: в городе купол и лучи светятся сильнее
+      postMat.uniforms.uCityGrade.value = cf;
+    } else if (renderer) {
+      renderer.toneMappingExposure = lerp(1.05, 1.18, f);
+    }
+    // ключевой свет следует впереди камеры — архитектура получает тени именно здесь
+    const ahead = camera.getWorldDirection(_v1);
+    keyLight.position.copy(camera.position).addScaledVector(ahead, 16);
+    keyLight.position.y += 9;
+    keyLight.target.position.copy(camera.position).addScaledVector(ahead, 10);
+    keyLight.target.updateMatrixWorld();
+    accentSpots.forEach(sp => {
+      const prox = clamp(1 - Math.abs(cam.z - sp.userData.z) / 46, 0, 1);
+      sp.intensity = sp.userData.base * prox * zoneFactor(cam.z) * rv * (1.0 + beatBass * 1.1 + beatSnare * 0.5); // патч47: акценты вспухают на кик
+    });
+    if (skyMat) { skyMat.uniforms.uCity.value = cf; skyMat.uniforms.uTime.value = elapsed; if (skyDome) skyDome.position.copy(camera.position); }
+    if (waterMat) {
+      waterMat.uniforms.uTime.value = elapsed;
+      waterMat.uniforms.uCamPos.value.copy(camera.position);
+      waterMat.uniforms.uFogColor.value.copy(scene.fog.color);
+      waterMat.uniforms.uFogNear.value = scene.fog.near;
+      waterMat.uniforms.uFogFar.value = scene.fog.far;
+    }
+    if (mistMat) {
+      mistMat.uniforms.uTime.value = elapsed;
+      mistMat.uniforms.uCity.value = cf;
+      mistMat.uniforms.uCamPos.value.copy(camera.position);
+      try { mistMat.uniforms.uPixelRatio.value = renderer.getPixelRatio(); } catch (e) { /* ignore */ }
+    }
+    if (rainMat) {
+      rainMat.uniforms.uTime.value = elapsed;
+      rainMat.uniforms.uCity.value = cf;
+      rainMat.uniforms.uCamPos.value.copy(camera.position);
+      try { rainMat.uniforms.uPixelRatio.value = renderer.getPixelRatio(); } catch (e) { /* ignore */ }
+    }
+    amwVeils.forEach(v => { v.rotation.z = Math.sin(elapsed * 0.4 + v.userData.phase) * 0.03; });
+    const wantWorld = cam.z > 70 ? 'amwaposol' : 'posolosop';
+    if (window.DualWorld && window.DualWorld.get() !== wantWorld) window.DualWorld.set(wantWorld, true);
+    const zEl = document.getElementById('gal-zone');
+    if (zEl) { const zn = zoneName(cam.z); if (zEl.textContent !== zn) zEl.textContent = zn; }
+  }
+  function renderFrame() {
+    updatePlanarReflection();
+    updateMotionBlurUniform();
+    if (postPass) {
+      ensureRt();
+      if (postMat) postMat.uniforms.uTime.value = elapsed;
+      renderer.setRenderTarget(rt);
+      renderer.render(scene, camera);
+      renderer.setRenderTarget(null);
+      renderer.render(postScene, postCam);
+    } else {
+      renderer.render(scene, camera);
+    }
+  }
+  function loop(t) {
+    if (!running) return;
+    raf = requestAnimationFrame(loop);
+    const dt = clamp((t - lastT) / 1000 || 0.016, 0.001, 0.05);
+    lastT = t;
+    elapsed += dt;
+    if (dt > 0) qualityState.fpsEma += (1 / dt - qualityState.fpsEma) * 0.04;
+    qualityState.adaptTimer += dt;
+    if (qualityState.adaptTimer > 2.5 && threeReady) adaptiveStep();
+    if (threeReady && !introDone) { threeElapsed += dt; if (threeElapsed >= 3.2) { introDone = true; introActive = false; } }
+    stepMovement(dt);
+    if (threeReady) {
+      updateCameraPose(dt, false);
+      applyCamAnim(dt);
+      // патч33: камера едет -> pixelRatio 1.5 (overdraw), остановились -> вернуть полный
+      if (camera && camera.position) {
+        if (!loop._pv) loop._pv = new THREE.Vector3();
+        const mvD = loop._pv.distanceTo(camera.position);
+        loop._pv.copy(camera.position);
+        const isMoving = mvD > 0.015;
+        if (isMoving !== loop._mov) { loop._mov = isMoving; capDprMoving = isMoving; resize(); }
+      }
+      updateHoverFocus(dt);
+      updateAtmosphere();
+      updateDistortion(dt);
+      updateCityAudio(dt);
+      updateBeatAudio(dt); // патч38: анализатор битов в каждый кадр
+      updateCrowd();
+      renderFrame();
+    }
+  }
+
+  /* ================= ввод ================= */
+  function setMode(m, silent) {
+    const prev = mode;
+    mode = m === 'free' ? 'free' : 'scroll';
+    try { localStorage.setItem('gal_mode', mode); } catch (e) { /* ignore */ }
+    if (threeReady && camera && prev !== mode) {
+      transFromPos = camera.position.clone();
+      transFromQuat = camera.quaternion.clone();
+      transT = 0; transActive = true;
+      if (mode === 'free' && freePos) {
+        const pp = pathPoseAt(scrollS);
+        freePos.copy(pp.pos);
+        freeVel.set(0, 0, 0);
+        cam.yaw = pp.yaw + cam.yaw;
+        cam.pitch = pp.pitch + cam.pitch;
+      } else if (mode === 'scroll' && freePos) {
+        targetS = arcForZ(freePos.z);
+        scrollS = targetS;
+        const pp = pathPoseAt(scrollS);
+        cam.yaw = wrapAngle(cam.yaw - pp.yaw);
+        cam.pitch = clamp(cam.pitch - pp.pitch, -0.55, 0.55);
+      }
+    } else if (freePos && mode === 'scroll') {
+      targetS = arcForZ(freePos.z); scrollS = targetS;
+    }
+    const b1 = document.getElementById('gal-mode-scroll');
+    const b2 = document.getElementById('gal-mode-free');
+    if (b1) b1.classList.toggle('on', mode === 'scroll');
+    if (b2) b2.classList.toggle('on', mode === 'free');
+    const h = document.getElementById('gal-hint');
+    if (h) { const coarse51 = !!(window.matchMedia && window.matchMedia('(pointer:coarse)').matches); h.innerHTML = mode === 'scroll'
+      ? '<b>Плывите вперёд</b> — колесо мыши или свайп вверх. Мышь — осмотр. Клик по работе открывает музыку.' + (coarse51 ? ' На телефоне движение — крест слева внизу (верх/низ/лево/право), осмотр — свайп.' : '')
+      : '<b>Свободная прогулка</b> — W A S D или стрелки, мышь — осмотр, колесо — ближе/дальше. Клик по работе открывает музыку.' + (coarse51 ? ' На телефоне — крест слева внизу, осмотр — свайп.' : ''); } // патч51
+    if (!silent) { h.classList.remove('gone'); hideHintSoon(); }
+  }
+  function bindInput() {
+    canvas.addEventListener('pointerdown', e => {
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pointers.size === 1) dragging = { x: e.clientX, y: e.clientY, t: performance.now(), moved: 0 };
+      if (pointers.size === 2) {
+        const p = [...pointers.values()];
+        pinchDist = Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y);
+      }
+      try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    });
+    canvas.addEventListener('pointermove', e => {
+      pointer.x = e.clientX; pointer.y = e.clientY; pointer.inside = true;
+      pointer.nx = (e.clientX / Math.max(1, window.innerWidth)) * 2 - 1;
+      pointer.ny = (e.clientY / Math.max(1, window.innerHeight)) * 2 - 1;
+      if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pointers.size === 2) {
+        const p = [...pointers.values()];
+        const nd = Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y);
+        const delta = nd - pinchDist;
+        pinchDist = nd;
+        if (mode === 'free' && freePos) {
+          freePos.z = clamp(freePos.z + delta * 0.05, Z_MIN, Z_MAX);
+          scrollS = targetS = arcForZ(freePos.z);
+        } else {
+          targetS = clamp(targetS + delta * 0.05, 3, curveLen - 6);
+        }
+        hideHintSoon();
+        return;
+      }
+      if (!dragging) return;
+      const dx = e.clientX - dragging.x, dy = e.clientY - dragging.y;
+      dragging.moved += Math.abs(dx) + Math.abs(dy);
+      if (dragging.moved > 5) {
+        cancelIntro(); startCamReturn();
+        cam.yaw = clamp(cam.yaw - dx * 0.0032, -2.8, 2.8);
+        cam.pitch = clamp(cam.pitch - dy * 0.0022, -0.55, 0.55);
+        if (mode === 'scroll') targetS = clamp(targetS - dy * 0.035, 3, curveLen - 6);
+        hideHintSoon();
+      }
+      dragging.x = e.clientX; dragging.y = e.clientY;
+    });
+    const endPointer = e => {
+      const wasDrag = dragging;
+      pointers.delete(e.pointerId);
+      if (pointers.size < 2) pinchDist = 0;
+      if (pointers.size === 0) {
+        if (wasDrag && wasDrag.moved <= 6 && performance.now() - wasDrag.t < 500) {
+          pointer.x = e.clientX; pointer.y = e.clientY; pointer.inside = true;
+          const hit = pickAt(e.clientX, e.clientY);
+          if (hit && hit.object.userData.media && hit.object.userData.exhibit) {
+            const mex = hit.object.userData.exhibit;
+            try {
+              if (hit.object.userData.media === 'stop') { if (GalPlayer.current && GalPlayer.current.exhibit === mex) GalPlayer.stop(); }
+              else if (GalPlayer.current && GalPlayer.current.exhibit === mex) GalPlayer.toggle();
+              else GalPlayer.playExhibit(mex);
+            } catch (err) { /* ignore */ }
+          }
+          else if (hit && hit.object.userData.exhibit) openExhibit(hit.object.userData.exhibit, true);
+          else if (focused && Math.hypot(e.clientX - window.innerWidth / 2, e.clientY - window.innerHeight / 2) < 140) openExhibit(focused, true);
+        }
+        dragging = null;
+      }
+    };
+    canvas.addEventListener('pointerup', endPointer);
+    canvas.addEventListener('pointercancel', endPointer);
+    canvas.addEventListener('pointerleave', () => { pointer.inside = false; });
+    canvas.addEventListener('wheel', e => {
+      e.preventDefault();
+      cancelIntro(); startCamReturn();
+      const d = clamp(e.deltaY, -220, 220);
+      if (mode === 'scroll') targetS = clamp(targetS + d * 0.016, 3, curveLen - 6);
+      else if (freePos) { freePos.z = clamp(freePos.z + d * 0.008, Z_MIN, Z_MAX); scrollS = targetS = arcForZ(freePos.z); }
+      hideHintSoon();
+    }, { passive: false });
+    try { // патч51: сенсорный крест верх/низ/лево/право — те же keys, что WASD
+      const dpadMap = { up: 'w', down: 's', left: 'a', right: 'd' };
+      document.querySelectorAll('#gal-dpad .gal-dpad-btn').forEach(btn => {
+        const kk = dpadMap[btn.dataset.dir]; if (!kk) return;
+        const dn51 = e => { e.preventDefault(); keys[kk] = true; btn.classList.add('on'); cancelIntro(); startCamReturn(); hideHintSoon(); try { btn.setPointerCapture(e.pointerId); } catch (err) {} };
+        const up51 = () => { keys[kk] = false; btn.classList.remove('on'); };
+        btn.addEventListener('pointerdown', dn51);
+        btn.addEventListener('pointerup', up51);
+        btn.addEventListener('pointercancel', up51);
+        btn.addEventListener('lostpointercapture', up51);
+        btn.addEventListener('contextmenu', ev2 => ev2.preventDefault());
+      });
+    } catch (e) { /* мобильный крест не критичен */ }
+    window.addEventListener('keydown', e => {
+      const tag = (e.target && e.target.tagName) || '';
+      const modalOpen = window.RR.Modal && window.RR.Modal.isOpen();
+      const k = (e.key || '').toLowerCase();
+      if (k === 'escape') {
+        if (!modalOpen) {
+          const ev = document.getElementById('exhibit-view');
+          if (ev && !ev.hidden) { closeExhibit(); return; }
+        }
+        return;
+      }
+      if (k === 'enter' && !modalOpen && !/INPUT|TEXTAREA|SELECT|BUTTON/.test(tag)) {
+        const ev = document.getElementById('exhibit-view');
+        if (focused && ev && ev.hidden) { openExhibit(focused, true); return; }
+      }
+      if (modalOpen) return;
+      if (/INPUT|TEXTAREA|SELECT/.test(tag)) return;
+      if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) e.preventDefault();
+      keys[k] = true; keys['shift'] = e.shiftKey;
+      if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].indexOf(k) >= 0) { cancelIntro(); startCamReturn(); }
+    });
+    window.addEventListener('keyup', e => { keys[(e.key || '').toLowerCase()] = false; keys['shift'] = e.shiftKey; });
+    window.addEventListener('resize', () => { if (threeReady) resize(); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && running && !raf) { lastT = performance.now(); raf = requestAnimationFrame(loop); } });
+    const ev = document.getElementById('exhibit-view');
+    if (ev) ev.addEventListener('pointermove', e => {
+      const img = document.getElementById('ex-img');
+      if (!img) return;
+      const nx = (e.clientX / Math.max(1, window.innerWidth)) - 0.5;
+      const ny = (e.clientY / Math.max(1, window.innerHeight)) - 0.5;
+      img.style.transform = 'scale(1.04) translate(' + (nx * -14) + 'px,' + (ny * -10) + 'px)';
+    });
+  }
+
+  /* ================= HUD / настройки ================= */
+  function openGalSettings() {
+    const win = window.RR.Modal.open({
+      id: 'gal-settings', seg: 'galsettings', tier: 'compact', title: 'Настройки галереи',
+      content: '<div class="f-grid">' +
+        '<div class="f-field full"><span class="f-label">Режим перемещения</span>' +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+        '<button class="btn sm" id="gs-mode-scroll" type="button">Прокрутка — вперёд по маршруту</button>' +
+        '<button class="btn sm" id="gs-mode-free" type="button">Свободно — WASD</button></div></div>' +
+        '<div class="f-field full"><span class="f-label">Качество графики</span>' +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+        '<button class="btn sm" data-q="auto" type="button">Авто</button>' +
+        '<button class="btn sm" data-q="ultra" type="button">Ultra</button>' +
+        '<button class="btn sm" data-q="high" type="button">High</button>' +
+        '<button class="btn sm" data-q="mobile" type="button">Mobile</button></div>' +
+        '<div class="f-hint">Ultra — тени 2048, HDR-постобработка и максимум частиц; High — сбалансировано; Mobile — облегчённая сцена для телефонов. При просадке FPS качество само снизится по шагам.</div></div>' +
+        '</div>',
+      footer: '<button class="btn ghost sm" id="gs-close" type="button">Готово</button>',
+    });
+    if (!win) return;
+    const mark = () => {
+      const ms = $('#gs-mode-scroll', win.bodyEl), mf = $('#gs-mode-free', win.bodyEl);
+      if (ms) ms.className = 'btn sm' + (mode === 'scroll' ? ' primary' : ' ghost');
+      if (mf) mf.className = 'btn sm' + (mode === 'free' ? ' primary' : ' ghost');
+      $$('[data-q]', win.bodyEl).forEach(b => {
+        b.className = 'btn sm' + (b.getAttribute('data-q') === quality ? ' primary' : ' ghost');
+      });
+    };
+    mark();
+    $('#gs-mode-scroll', win.bodyEl).addEventListener('click', () => { setMode('scroll'); mark(); });
+    $('#gs-mode-free', win.bodyEl).addEventListener('click', () => { setMode('free'); mark(); });
+    $$('[data-q]', win.bodyEl).forEach(b => b.addEventListener('click', () => {
+      quality = b.getAttribute('data-q');
+      try { localStorage.setItem('gal_quality3', quality); } catch (e) { /* ignore */ }
+      effectiveQuality = quality === 'auto' ? 'ultra' : quality; // патч28
+      if (threeReady) applyQuality(effectiveQuality);
+      mark();
+    }));
+    $('#gs-close', win.footEl).addEventListener('click', () => window.RR.Modal.closeTopUI());
+  }
+  function bindHud() {
+    document.addEventListener('click', e => {
+      if (e.target.closest('#gal-mode-scroll')) setMode('scroll');
+      else if (e.target.closest('#gal-mode-free')) setMode('free');
+      else if (e.target.closest('#gal-settings-btn')) openGalSettings();
+      else if (e.target.closest('#gal-help')) {
+        const h = document.getElementById('gal-hint');
+        if (h) { h.classList.remove('gone'); hideHintSoon(); }
+      } else if (e.target.closest('#ex-close')) closeExhibit();
+      else if (e.target.closest('#ex-play')) {
+        if (!currentEx) return;
+        if (GalPlayer.current && GalPlayer.current.exhibit === currentEx) GalPlayer.toggle();
+        else GalPlayer.playExhibit(currentEx);
+      } else if (e.target.closest('#ex-more')) {
+        if (currentEx && currentEx.kind === 'release' && window.RR.Route['release']) {
+          window.RR.Route['release'](currentEx.refId, 'release-' + currentEx.refId, { fromClick: true });
+        } else if (currentEx && currentEx.kind === 'photo' && currentEx.refId !== '__ref' && window.RR.Route['photo']) {
+          window.RR.Route['photo'](currentEx.refId, 'photo-' + currentEx.refId, { fromClick: true });
+        }
+      }
+    });
+  }
+
+  /* ================= старт ================= */
+  async function loadThree() {
+    if (window.THREE) return window.THREE;
+    const url = new URL('vendor/three.module.js', scriptUrl).href;
+    return await import(url);
+  }
+  function start() {
+    buildExhibits();
+    bindInput();
+    bindHud();
+    setMode(mode, true);
+    running = true;
+    lastT = performance.now();
+    raf = requestAnimationFrame(loop);
+    hideHintSoon();
+    loadThree().then(ns => {
+      THREE = ns;
+      initThree();
+      threeReady = true;
+    }).catch(err => {
+      threeReady = false;
+      console.error('WebGL/Three.js недоступен, показан fallback:', err);
+      const n = document.getElementById('gal-nogl');
+      if (n) n.hidden = false;
+    });
+  }
+  let tries = 0;
+  const boot = setInterval(() => {
+    tries++;
+    const ready = window.RR.state && window.RR.state.releases && window.RR.state.releases.length;
+    const seedReady = window.LOV_SEED && window.LOV_SEED.releases && window.LOV_SEED.releases.length;
+    if (ready || seedReady || tries > 60) {
+      clearInterval(boot);
+      if (!ready && seedReady) window.RR.state = window.LOV_SEED;
+      start();
+    }
+  }, 150);
+
+  window.DualGallery = {
+    debug() {
+      return {
+        x: cam.x, z: cam.z, targetZ: targetS, yaw: cam.yaw, pitch: cam.pitch, mode, zone: zoneName(cam.z),
+        exhibits: exhibits.length, focused: focused ? focused.title : null,
+        hovered: hovered ? hovered.title : null, quads: displayMeshes.length, mediaBars: mediaHitMeshes.length, glOK: threeReady,
+        quality: effectiveQuality, userQuality: quality, three: !!THREE,
+        drawCalls: renderer ? renderer.info.render.calls : 0,
+        triangles: renderer ? renderer.info.render.triangles : 0,
+        grain: postMat ? postMat.uniforms.uGrain.value : -1, bloom: postMat && postMat.uniforms.uBloom ? postMat.uniforms.uBloom.value : -1,
+        reveal: postMat ? postMat.uniforms.uReveal.value : -1,
+        loadedTex: exhibits.filter(e => e.loaded).length,
+        dither: distTotal, distMax: +distMaxInfl.toFixed(3), distOn: !!distObj, cityOn: !!cityGroup, pile: pileTotal, crowd: crowdTotal, souls: (soulPoints && soulPoints.geometry && soulPoints.geometry.attributes && soulPoints.geometry.attributes.position) ? soulPoints.geometry.attributes.position.count : 0, flames: (flamePoints && flamePoints.geometry && flamePoints.geometry.attributes && flamePoints.geometry.attributes.position) ? flamePoints.geometry.attributes.position.count : 0, beatBass: +beatBass.toFixed(3), beatSnare: +beatSnare.toFixed(3), beatCount: beatCounter, beatMid: +beatMid.toFixed(3), beatSrc: beatSrcName, stageState: (stageAudio ? (stageAudio.paused ? 'paused' : 'play') : 'none') + '/' + (stageDirectOnly55 ? 'direct' : 'graph') + '/' + (stageUnlocked55 ? 'unl' : 'lock') + '/' + Math.round(stageProx * 100) + '/duck' + Math.round(stageGalDuck * 100), shells: crowdTotal, glowOn: !!glowMesh, shellErr: (typeof window !== 'undefined' && window.__shellErr32) || null, cathedralOn: !!cathedralGroup, performerOn: !!performerGrp, perfGlb: perfGlbOn57, mistOn: !!mistMat, planarOn: !!(waterMat && waterMat.uniforms.uUseRefl && waterMat.uniforms.uUseRefl.value > 0.5), // патч39: debug + beat-поля выше
+        camPos: camera ? [camera.position.x, camera.position.y, camera.position.z] : null,
+        ex0: (exhibits[0] && exhibits[0].group) ? [exhibits[0].group.position.x, exhibits[0].group.position.y, exhibits[0].group.position.z] : null,
+      };
+    },
+    teleport(z, x, yaw, pitch) {
+      transActive = false;
+      const zz = clamp(z, Z_MIN, Z_MAX);
+      if (mode === 'free' && freePos) {
+        const sec = sectionAt(zz);
+        freePos.set(clamp(x === undefined ? sec.cx : x, sec.cx - lerp(lerp(sec.hw - 1.0, 8.4, cityFactor(zz)), 12.5, sstep(154, 160, zz)), sec.cx + lerp(lerp(sec.hw - 1.0, 8.4, cityFactor(zz)), 12.5, sstep(154, 160, zz))), EYE_Y, zz);
+        if (freeVel) freeVel.set(0, 0, 0);
+        cam.yaw = yaw || 0; cam.pitch = pitch || 0;
+        scrollS = targetS = arcForZ(zz);
+      } else {
+        scrollS = targetS = arcForZ(zz);
+        cam.yaw = yaw || 0; cam.pitch = pitch || 0;
+        if (freePos && curve) freePos.copy(pathPoseAt(scrollS).pos);
+      }
+      cam.z = zz;
+      if (threeReady) updateCameraPose(0.05, true);
+    },
+    setMode(m) { setMode(m); },
+    projectAt(i) {
+      const ex = exhibits[i];
+      if (!ex || !ex.group || !threeReady) return null;
+      const pr = projectWorld(ex.group.position);
+      return pr ? { x: pr.x, y: pr.y } : null;
+    },
+    openAt(i) { const ex = exhibits[i]; if (ex) openExhibit(ex, true); },
+    playerState() {
+      const c = GalPlayer.current;
+      return { status: GalPlayer.status, kind: c ? c.kind : null, title: c ? c.title : null, ready: GalPlayer.scReady, dur: c && c.kind === 'sc' ? GalPlayer.scDuration : (GalPlayer.audio ? GalPlayer.audio.duration : 0) };
+    },
+    setQuality(q) {
+      quality = q;
+      effectiveQuality = q === 'auto' ? detectQuality() : q;
+      if (threeReady) applyQuality(effectiveQuality);
+    },
+    isOpen: () => running,
+  };
+})();
