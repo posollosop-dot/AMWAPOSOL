@@ -420,7 +420,9 @@
   let renderer = null, scene = null, camera = null, curve = null, curveSamples = [];
   let hemiLight = null, keyLight = null, headLight = null;
   const zoneLights = [];
+  let _clubCol = null; // патч47: переливаемое клубное свечение (THREE на верхнем уровне ещё null — создаём лениво в updateClubLights)
   const accentSpots = [];
+  const clubLights = { spots: [], points: [], mats: [], beams: [] }; // патч47: клубный свет (споты/точки/лучи)
   const amwVeils = [];
   let threeElapsed = 0, introActive = true, introDone = false;
   let camAnim = null, _desPos = null, _desQuat = null;
@@ -2057,25 +2059,30 @@
       cathSpot.position.set(axisX - 18, 4, 168);
       cathSpot.target.position.set(axisX, 56, 202);
       cityGroup.add(cathSpot); cityGroup.add(cathSpot.target);
+      clubLights.spots.push(cathSpot); cathSpot.userData.base = 210; cathSpot.userData.clubMix = 0.38; // патч47
       const cathSpot2 = new THREE.SpotLight(0xffe2b8, 170, 170, 0.34, 0.55, 1.4);
       cathSpot2.position.set(axisX + 18, 4, 168);
       cathSpot2.target.position.set(axisX, 56, 202);
       cityGroup.add(cathSpot2); cityGroup.add(cathSpot2.target);
+      clubLights.spots.push(cathSpot2); cathSpot2.userData.base = 170; cathSpot2.userData.clubMix = 0.38; // патч47
       const cathRim = new THREE.SpotLight(0xcfe0ff, 260, 220, 0.42, 0.6, 1.3);
       cathRim.position.set(axisX + 34, 64, 232);
       cathRim.target.position.set(axisX, 48, 202);
       cityGroup.add(cathRim); cityGroup.add(cathRim.target);
+      clubLights.spots.push(cathRim); cathRim.userData.base = 260; cathRim.userData.clubMix = 0.5; // патч47
       [-11, 0, 11].forEach(ux => {
         const up = new THREE.PointLight(0xffbe78, 55, 42, 1.8);
         up.position.set(axisX + ux, 2.5, 178);
-        cityGroup.add(up);
+        cityGroup.add(up); clubLights.points.push(up); up.userData.base = 55; // патч47
       }); // патч30: мягкая тёплая подсветка колоннады снизу // патч29: холодный контур купола и колоннады на фоне неба
       // патч27: лучи прожекторов в небо над собором
       const beamMat = new THREE.MeshBasicMaterial({ color: 0xdceaff, transparent: true, opacity: 0.065, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false });
-      [[-16, 0.30], [-7, 0.16], [7, -0.16], [16, -0.30]].forEach(bm => {
+      clubLights.mats.push({ mat: beamMat, base: 0.065, mix: 0.5 }); // патч47
+      [[-16, 0.30], [-7, 0.16], [7, -0.16], [16, -0.30]].forEach((bm, bi) => { // патч47: качание лучей
         const cone = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 3.2, 105, 12, 1, true), beamMat);
         cone.position.set(axisX + bm[0], 58, 196);
         cone.rotation.z = bm[1];
+        clubLights.beams.push({ mesh: cone, base: bm[1], ph: bi * 1.7 }); // патч47
         cone.renderOrder = 8;
         cityGroup.add(cone);
       });
@@ -2354,6 +2361,7 @@
         color: 0xffd9a0, transparent: true, opacity: 0.045, blending: THREE.AdditiveBlending,
         depthWrite: false, side: THREE.DoubleSide,
       });
+      clubLights.mats.push({ mat: coneMat, base: 0.045, mix: 0.6 }); // патч47
       [[-6.2, 8.3, -3.8], [6.2, 8.3, -3.8]].forEach(src => {
         const from = new THREE.Vector3(src[0], src[1], src[2]);
         const to = new THREE.Vector3(0, 1.7, -1.0);
@@ -2371,6 +2379,7 @@
       spot.position.set(0, 8.4, -3.5);
       spot.target.position.set(0, 1.6, -1.0);
       S.add(spot); S.add(spot.target);
+      clubLights.spots.push(spot); spot.userData.base = 150; spot.userData.clubMix = 0.62; // патч47
     })();
     /* --- исполнитель: нейтральный плейсхолдер до получения фотографий пользователя --- */
     (function performer() {
@@ -4960,6 +4969,33 @@ function updateBeatAudio(dt) {
     const label = document.getElementById('gal-focus');
     if (label) label.style.opacity = '0'; // патч24: плавающий оверлей убран — управление стеклянными панелями у постеров
   }
+function updateClubLights(t) { // патч47: клубный свет в бит — вспышки спотов/лучей и перелив цвета
+    try {
+      const k = beatBass || 0, sn = beatSnare || 0;
+      const strobe = (beatCounter % 8 === 0 && k > 0.5) ? 1 : 0; // вспышка каждую 8-ю долю
+      const hue = (t * 0.045 + beatCounter * 0.008) % 1;
+      if (!_clubCol) { try { _clubCol = new THREE.Color(); } catch (e2) { _clubCol = null; } } // патч47: THREE уже загружен к кадрам
+      const hasCol = !!(_clubCol && _clubCol.setHSL);
+      if (hasCol) _clubCol.setHSL(hue, 0.85, 0.58);
+      clubLights.spots.forEach(sp => {
+        sp.intensity = (sp.userData.base || 150) * (1 + k * 1.4 + sn * 0.6 + strobe * 1.1);
+        if (hasCol && sp.color) {
+          if (!sp.userData.baseCol) sp.userData.baseCol = sp.color.clone();
+          sp.color.copy(sp.userData.baseCol).lerp(_clubCol, (sp.userData.clubMix || 0.45) * (0.6 + 0.4 * k));
+        }
+      });
+      clubLights.points.forEach(pl => { pl.intensity = (pl.userData.base || 55) * (1 + k * 0.9 + sn * 0.4 + strobe * 0.8); });
+      clubLights.mats.forEach(en => {
+        en.mat.opacity = Math.min(en.base * (1 + k * 2.0 + sn * 0.7 + strobe * 1.6), en.base * 4.2);
+        if (hasCol && en.mat.color) {
+          if (!en.mat.userData) en.mat.userData = {};
+          if (!en.mat.userData.baseCol) en.mat.userData.baseCol = en.mat.color.clone();
+          en.mat.color.copy(en.mat.userData.baseCol).lerp(_clubCol, en.mix * (0.55 + 0.45 * k));
+        }
+      });
+      clubLights.beams.forEach(bm => { bm.mesh.rotation.z = bm.base + Math.sin(t * 0.45 + bm.ph) * 0.055 + Math.sin(t * 1.7 + bm.ph * 2.0) * 0.02 * (0.4 + k); });
+    } catch (e) { /* клубный свет не критичен */ }
+  }
   function updateAtmosphere() {
     if (!threeReady) return;
     const f = zoneFactor(cam.z);
@@ -4971,18 +5007,19 @@ function updateBeatAudio(dt) {
     if (fogCityCol) scene.fog.color.lerp(fogCityCol, cf);
     scene.fog.near = lerp(lerp(18, 22, f), 30, cf);
     scene.fog.far = lerp(lerp(112, 128, f), 195, cf); // патч29: дальняя толпа в атмосферу, собор fog:false резкий
-    hemiLight.intensity = lerp(0.62, 1.05, f) * (0.35 + 0.65 * rv);
+    hemiLight.intensity = lerp(0.62, 1.05, f) * (0.35 + 0.65 * rv) * (1.0 + beatBass * 0.5 + beatSnare * 0.28); // патч47: клубный пульс
     hemiLight.color.copy(_c1.setHex(0x4a3038)).lerp(_c2.setHex(0xfff2dd), f);
     hemiLight.groundColor.copy(_c1.setHex(0x140509)).lerp(_c2.setHex(0x9a8a70), f);
     if (cf > 0) { hemiLight.color.lerp(_c1.setHex(0xa9bfd6), cf); hemiLight.groundColor.lerp(_c2.setHex(0x3c4148), cf); }
-    if (cf > 0) hemiLight.intensity = lerp(hemiLight.intensity, 0.9, cf);
-    keyLight.intensity = lerp(0.75, 1.5, f) * (0.3 + 0.7 * rv);
+    if (cf > 0) hemiLight.intensity = lerp(hemiLight.intensity, 0.9, cf) * (1.0 + beatBass * 0.5 + beatSnare * 0.28); // патч47
+    keyLight.intensity = lerp(0.75, 1.5, f) * (0.3 + 0.7 * rv) * (1.0 + beatBass * 0.35 + beatSnare * 0.2); // патч47
     if (!keyLight.userData.baseCol) keyLight.userData.baseCol = keyLight.color.clone();
     keyLight.color.copy(keyLight.userData.baseCol).lerp(_c1.setHex(0xbfcddd), cf);
     headLight.intensity = (lerp(55, 26, f) + audioLevelSm * 10) * (0.45 + 0.55 * rv) * (1 - cf * 0.78);
     headLight.color.copy(_c1.setHex(0xffc4a3)).lerp(_c2.setHex(0xfff1d8), f);
     if (cf > 0) headLight.color.lerp(_c1.setHex(0xdfe8f2), cf * 0.8);
-    zoneLights.forEach(pl => { pl.intensity = (pl.userData.base * (0.6 + 0.45 * zoneFactor(pl.position.z)) + audioLevelSm * 2) * (0.35 + 0.65 * rv); });
+    zoneLights.forEach(pl => { pl.intensity = (pl.userData.base * (0.6 + 0.45 * zoneFactor(pl.position.z)) + audioLevelSm * 2) * (0.35 + 0.65 * rv) * (1.0 + beatBass * 0.55 + beatSnare * 0.3); }); // патч47
+    updateClubLights(elapsed); // патч47: клубные споты/лучи в бит
     shaftMats.forEach(m => { m.uniforms.uTime.value = elapsed; m.uniforms.uAudio.value = audioLevelSm; m.uniforms.uIntensity.value = m.userData.base * (0.3 + 0.7 * rv) * (1 + audioLevelSm * 0.3); });
     membraneMats.forEach(m => {
       m.uniforms.uTime.value = elapsed;
@@ -4994,7 +5031,7 @@ function updateBeatAudio(dt) {
     });
     if (pointsMat) { pointsMat.uniforms.uTime.value = elapsed; pointsMat.uniforms.uAudio.value = audioLevelSm; pointsMat.uniforms.uOpacity.value = 0.55 * rv; if (pointsMat.uniforms.uKick) { pointsMat.uniforms.uKick.value = beatBass; pointsMat.uniforms.uSnare.value = beatSnare; pointsMat.uniforms.uBeatPhase.value = beatPhase; } } // патч40
     if (postPass && postMat) {
-      postMat.uniforms.uExposure.value = lerp(1.05, 1.18, f) * (1 - cf * 0.13);
+      postMat.uniforms.uExposure.value = lerp(1.05, 1.18, f) * (1 - cf * 0.13) * (1.0 + beatBass * 0.18 + beatSnare * 0.08); // патч47: экспозиция дышит с битом
       postMat.uniforms.uGrain.value = 0; // белого шума больше нет: зерно отключено полностью
       postMat.uniforms.uReveal.value = rv;
       postMat.uniforms.uVig.value = lerp(0.5, 0.34, f);
@@ -5011,7 +5048,7 @@ function updateBeatAudio(dt) {
     keyLight.target.updateMatrixWorld();
     accentSpots.forEach(sp => {
       const prox = clamp(1 - Math.abs(cam.z - sp.userData.z) / 46, 0, 1);
-      sp.intensity = sp.userData.base * prox * zoneFactor(cam.z) * rv;
+      sp.intensity = sp.userData.base * prox * zoneFactor(cam.z) * rv * (1.0 + beatBass * 1.1 + beatSnare * 0.5); // патч47: акценты вспухают на кик
     });
     if (skyMat) { skyMat.uniforms.uCity.value = cf; skyMat.uniforms.uTime.value = elapsed; if (skyDome) skyDome.position.copy(camera.position); }
     if (waterMat) {
