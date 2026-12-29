@@ -431,7 +431,7 @@
   let distObj = null, distMat = null, distGeo = null, distCenters = [], distVecs = [], distTotal = 0, distMaxInfl = 0;
   let distColDark = null, distColLight = null;
   let skyMat = null, skyDome = null, rainMat = null, fogCityCol = null, cityGroup = null, pileMesh = null, pileTotal = 0;
-  let cityEnvTex = null, caveEnvTex = null, cathedralGroup = null, performerGrp = null, perfGlbHolder57 = null, perfGlbOn57 = false, perfMic57 = null, perfModel57 = null, perfPoseU58 = { uArmL1: { value: 0.82 }, uArmL2: { value: 1.30 }, uArmL3: { value: -0.38 }, uArmR1: { value: 0.58 }, uArmR2: { value: 1.02 }, uArmR3: { value: 0 }, uLegPh: { value: 0 }, uLegAmp: { value: 0 } }, crowdTotal = 0, performerArms = null, performerLegs = null, performerBaseX = 0, performerTorsoM = null, perfRimLight = null, flameEnvGlobal = 0, photoCrowdGroups = [];
+  let cityEnvTex = null, caveEnvTex = null, cathedralGroup = null, performerGrp = null, perfGlbHolder57 = null, perfGlbOn57 = false, perfMic57 = null, perfModel57 = null, perfBones60 = null, perfBoneQ60 = null, perfBoneE60 = null, perfPoseU58 = { uArmL1: { value: 0.82 }, uArmL2: { value: 1.30 }, uArmL3: { value: -0.38 }, uArmR1: { value: 0.58 }, uArmR2: { value: 1.02 }, uArmR3: { value: 0 }, uLegPh: { value: 0 }, uLegAmp: { value: 0 } }, crowdTotal = 0, performerArms = null, performerLegs = null, performerBaseX = 0, performerTorsoM = null, perfRimLight = null, flameEnvGlobal = 0, photoCrowdGroups = [];
   let mistMat = null, waterMat = null, waterMesh = null, reflRT = null, reflCam = null, reflTexMat = null;
   let shellMesh = null, pointsObj = null, pointsMat = null;
   const membraneMats = [], shaftMats = [], displayMeshes = [], mediaHitMeshes = [];
@@ -3413,7 +3413,8 @@
       ud.moveW58 = damp50(ud.moveW58 || 0, (ud.spdSm > 0.22 ? 1 : 0), 3.5);
       const yawCrowd58 = Math.PI / 2 + Math.sin(t * 0.17) * 0.10 + (ud.dropF || 0) * Math.sin(t * 0.9) * 0.10;
       const yawMove58 = ud.spdSm > 0.03 ? Math.atan2(-vel58z, vel58x) : yawCrowd58;
-      performerGrp.rotation.y = yawCrowd58 + Math.atan2(Math.sin(yawMove58 - yawCrowd58), Math.cos(yawMove58 - yawCrowd58)) * (ud.moveW58 || 0);
+      const yawOff60 = Math.max(-0.61, Math.min(0.61, Math.atan2(Math.sin(yawMove58 - yawCrowd58), Math.cos(yawMove58 - yawCrowd58)))); // патч60: жёсткий кламп ±35° от зала, кратчайшая дуга — без кручения через ±π
+      performerGrp.rotation.y = yawCrowd58 + yawOff60 * (ud.moveW58 || 0);
     } else performerGrp.rotation.y = Math.PI + faceTurn * 0.7 + (ud.dropF || 0) * Math.sin(t * 0.9) * 0.12;
     performerGrp.rotation.z = Math.sin(t * 6.3) * 0.035 + kick * 0.02;
     performerGrp.rotation.x = 0.05 + kick * 0.10; // резкий кивок корпусом в удар
@@ -3441,24 +3442,28 @@
       perfGlbHolder57.rotation.x = kick * 0.07 + Math.sin(t * 1.7 + 1.0) * 0.02;
       perfGlbHolder57.position.y = Math.abs(Math.sin(t * 4.6)) * 0.012;
     }
-    if (perfGlbOn57 && perfModel57) { // патч58: вершинный позинг рук/ног + микрофон в кисти (костей в GLB нет — шейдер по маскам тела)
-      const wave58 = Math.max(0, snr - 0.55) / 0.45;
+    if (perfGlbOn57 && perfBones60) { // патч60: костный позинг строго поверх restQuat (шейдер патча58 удалён — взрывал меш)
+      const wave60 = Math.max(0, snr - 0.55) / 0.45;
       ud.walkPh58 = (ud.walkPh58 || 0) + dt * (ud.spdSm || 0) * 6.0;
       ud.legAmp58 = damp50(ud.legAmp58 || 0, Math.min(0.42, (ud.spdSm || 0) * 0.55), 5);
-      perfPoseU58.uArmL1.value = 0.82 + mid * 0.05 * Math.sin(t * 9.0); // левое плечо: вперёд ~47°
-      perfPoseU58.uArmL2.value = 1.30 + mid * 0.07 * Math.sin(t * 7.3 + 1.0); // локоть согнут ~75°, кисть у лица
-      perfPoseU58.uArmR1.value = 0.58 - kick * 0.30 + Math.sin(t * 6.3) * 0.04; // правое плечо поднято вперёд, кик — вниз
-      perfPoseU58.uArmR2.value = 1.02 - kick * 0.48 + wave58 * 0.35; // локоть ~60°, резкий чоп в кик, взмах на снейр
-      perfPoseU58.uArmR3.value = -wave58 * 0.55; // снейр: широкий взмах правой вбок
-      perfPoseU58.uLegPh.value = ud.walkPh58;
-      perfPoseU58.uLegAmp.value = ud.legAmp58;
-      if (perfMic57) { // микрофон в левой кисти: та же кинематика, что шейдер, + прицел в рот
-        const hp58 = perfHandL58(perfPoseU58.uArmL1.value, perfPoseU58.uArmL2.value, perfPoseU58.uArmL3.value);
-        perfMic57.position.set(hp58[0], hp58[1], hp58[2]);
-        const dv58 = new THREE.Vector3(-0.03 - hp58[0], 0.325 - hp58[1], -0.01 - hp58[2]).normalize().multiplyScalar(0.65);
-        dv58.y += 0.45; dv58.normalize();
-        perfMic57.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dv58);
-      }
+      if (!perfBoneQ60) { perfBoneQ60 = new THREE.Quaternion(); perfBoneE60 = new THREE.Euler(); }
+      const setB60 = (nm, ex, ey, ez) => { const b = perfBones60[nm]; if (b && b.userData.restQ60) { perfBoneQ60.setFromEuler(perfBoneE60.set(ex, ey, ez)); b.quaternion.copy(b.userData.restQ60).multiply(perfBoneQ60); } };
+      setB60('shoulderL', 0, 0, 0.80 + mid * 0.05 * Math.sin(t * 9.0)); // плечо вперёд, локоть согнут — микрофон у рта
+      setB60('forearmL', 0, 0, 1.15 + mid * 0.07 * Math.sin(t * 7.3 + 1.0));
+      setB60('handL', 0, 0, 0.30);
+      setB60('shoulderR', -wave60 * 0.55, 0, 0.58 - kick * 0.30); // снейр — взмах вбок (Euler X), кик — вниз
+      setB60('forearmR', 0, 0, 1.02 - kick * 0.48 + wave60 * 0.30); // резкий чоп предплечьем в кик
+      setB60('handR', 0, 0, 0.25 - kick * 0.25);
+      setB60('head', 0, Math.sin(t * 0.9) * 0.18, -0.05 - kick * 0.08);
+      setB60('chest', Math.sin(t * 6.3) * 0.02, 0, 0.04 + kick * 0.05);
+      setB60('spine', 0, 0, 0.03 + kick * 0.03);
+      const ph60 = ud.walkPh58, am60 = ud.legAmp58; // походка: бёдра противофазно, колени догибаются на переносе
+      setB60('thighL', 0, 0, Math.sin(ph60) * am60);
+      setB60('thighR', 0, 0, -Math.sin(ph60) * am60);
+      setB60('shinL', 0, 0, -Math.max(0, -Math.cos(ph60)) * am60 * 0.9 - kick * 0.05);
+      setB60('shinR', 0, 0, -Math.max(0, Math.cos(ph60)) * am60 * 0.9 - kick * 0.05);
+      setB60('footL', 0, 0, -Math.sin(ph60) * am60 * 0.5);
+      setB60('footR', 0, 0, Math.sin(ph60) * am60 * 0.5);
     }
   }
   function perfHandL58(a1, a2, a3) { // патч58: левая кисть в локальных коорд. модели — зеркало шейдерного позинга
@@ -3528,14 +3533,19 @@ objectNormal = normalize(objectNormal);`)
       import(loaderUrl57).then(mod57 => {
         try {
           const loader57 = new mod57.GLTFLoader();
-          loader57.load('/media/performer-3d/figure_tripo_lite.glb', gltf57 => {
+          loader57.load('/media/performer-3d/figure_tripo_skin_lite.glb', gltf57 => {
             try {
               const model57 = gltf57.scene;
               model57.scale.set(1.8, 1.8, 1.8); // Tripo нормализует модель в высоту ровно 1.0 (Y -0.5..0.5)
               model57.position.y = 0.9;
               model57.rotation.y = 0; // патч59: ИСПРАВЛЕНИЕ двойного -90° патча58 (группа уже даёт π/2 в зал; суммарно π/2 — фронт +X → зал)
               perfModel57 = model57;
-              model57.traverse(o57 => { if (o57.isMesh) { o57.castShadow = true; const m57 = o57.material; if (m57) { m57.envMapIntensity = 0.7; m57.flatShading = false; [m57.map, m57.metalnessMap, m57.roughnessMap, m57.normalMap].forEach(t57 => { if (t57) { t57.wrapS = THREE.ClampToEdgeWrapping; t57.wrapT = THREE.ClampToEdgeWrapping; t57.needsUpdate = true; } }); applyPerfPoseShader58(m57); } } });
+              perfBones60 = {}; // патч60: собираем кости, фиксируем restQuat, материал чиним от чёрной сыпи
+              model57.traverse(o57 => {
+                if (o57.isBone && o57.name) { o57.userData.restQ60 = o57.quaternion.clone(); perfBones60[o57.name] = o57; }
+                if (o57.isSkinnedMesh) { try { o57.normalizeSkinWeights(); } catch (e) {} }
+                if (o57.isMesh) { o57.castShadow = true; const m57 = o57.material; if (m57) { m57.envMapIntensity = 0.7; m57.flatShading = false; m57.transparent = false; m57.alphaTest = 0; m57.side = THREE.FrontSide; m57.depthWrite = true; if (m57.normalScale) m57.normalScale.set(0.75, 0.75); [m57.map, m57.metalnessMap, m57.roughnessMap, m57.normalMap].forEach(t57 => { if (t57) { t57.wrapS = THREE.ClampToEdgeWrapping; t57.wrapT = THREE.ClampToEdgeWrapping; t57.needsUpdate = true; } }); m57.needsUpdate = true; } }
+              });
               perfGlbHolder57.add(model57);
               const mic57 = new THREE.Group(); // патч58: микрофон — дочерний модели, следует за позингованной левой кистью
               const mb57 = new THREE.Mesh(new THREE.CylinderGeometry(0.0072, 0.0095, 0.095, 10), new THREE.MeshStandardMaterial({ color: 0x17181c, roughness: 0.35, metalness: 0.65 }));
@@ -3543,8 +3553,9 @@ objectNormal = normalize(objectNormal);`)
               const mh57 = new THREE.Mesh(new THREE.SphereGeometry(0.019, 12, 10), new THREE.MeshStandardMaterial({ color: 0x242428, roughness: 0.9 }));
               mh57.position.y = 0.025;
               mic57.add(mb57); mic57.add(mh57);
-              model57.add(mic57);
-              perfMic57 = mic57;
+              const handB60 = perfBones60 && perfBones60.handL; // патч60: микрофон в кости левой кисти — едет за рукой сам
+              if (handB60) { mic57.position.set(0.008, -0.03, 0); mic57.rotation.set(0, 0, Math.PI * 0.94); handB60.add(mic57); perfMic57 = mic57; }
+              else model57.add(mic57);
               performerGrp.children.forEach(c57 => { if (c57 !== perfGlbHolder57) c57.visible = false; }); // процедурный — только фолбэк при ошибке загрузки
               perfGlbOn57 = true;
             } catch (e) { /* остаётся процедурный исполнитель */ }
