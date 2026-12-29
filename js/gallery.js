@@ -2384,13 +2384,14 @@
           vec2 curlN(vec2 p){ float e = 0.12; float ny1 = fbm92(p + vec2(0.0, e)); float ny0 = fbm92(p - vec2(0.0, e)); float nx1 = fbm92(p + vec2(e, 0.0)); float nx0 = fbm92(p - vec2(e, 0.0)); return vec2(ny1 - ny0, nx0 - nx1) / e * 0.22; }
           float lum92(vec3 c){ return dot(c, vec3(0.299, 0.587, 0.114)); }
           void main(){
-            float centerMask = 1.0 - smoothstep(0.14, 0.34, length((vUv - 0.5) * vec2(1.3, 1.0)));
-            float luma0 = lum92(texture2D(uArtworkMap, vUv).rgb);
+            vec2 zuv = (vUv - 0.5) * 0.60 + 0.5; // патч97: зум арта x1.67 — эмблема крупнее в кадре экрана (все зоны считаются в пространстве картинки)
+            float centerMask = 1.0 - smoothstep(0.14, 0.34, length((zuv - 0.5) * vec2(1.3, 1.0)));
+            float luma0 = lum92(texture2D(uArtworkMap, zuv).rgb);
             float isBlackLiquid = (1.0 - smoothstep(0.05, 0.22, luma0)) * (1.0 - centerMask);
-            vec2 logoUv = (vUv - 0.5) * (1.0 - uKick * 0.14 * centerMask) + 0.5;
+            vec2 logoUv = (zuv - 0.5) * (1.0 - uKick * 0.14 * centerMask) + 0.5; // патч97: база — зумнутая координата
             float snrGate = smoothstep(0.45, 0.62, uSnare);
             logoUv.x += sin(floor(vUv.y * 28.0) + uTime * 40.0) * 0.015 * uSnare * snrGate * centerMask;
-            vec2 fluidOffset = curlN(vUv * 5.0 + vec2(uTime * 0.4, -uTime * 0.3)) * (0.012 + uKick * 0.022) * isBlackLiquid;
+            vec2 fluidOffset = curlN(zuv * 5.0 + vec2(uTime * 0.4, -uTime * 0.3)) * (0.012 + uKick * 0.022) * isBlackLiquid; // патч97
             vec3 tex = texture2D(uArtworkMap, logoUv + fluidOffset).rgb;
             float lumW = lum92(tex);
             float edge = clamp(length(fwidth(lumW)) * 6.0, 0.0, 1.0) * centerMask;
