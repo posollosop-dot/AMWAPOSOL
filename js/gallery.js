@@ -1843,21 +1843,21 @@
     const wallMat = new THREE.MeshStandardMaterial({
       map: plasterMaps.map, normalMap: plasterMaps.normalMap, roughnessMap: plasterMaps.roughnessMap,
       color: 0xb6a892, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.45,
-      aoMap: cityNoiseTexture(), aoMapIntensity: 0.4, bumpMap: cityNoiseTexture(), bumpScale: 0.2,
+      aoMap: cityNoiseTexture(), aoMapIntensity: 0.4, bumpMap: cityNoiseTexture(), bumpScale: 0.2, fog: false,
     });
     const marbleMat = new THREE.MeshStandardMaterial({
       map: plasterMaps.map, normalMap: plasterMaps.normalMap, roughnessMap: plasterMaps.roughnessMap,
       color: 0xe0d9c8, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.55,
-      aoMap: cityNoiseTexture(), aoMapIntensity: 0.35, bumpMap: cityNoiseTexture(), bumpScale: 0.12,
+      aoMap: cityNoiseTexture(), aoMapIntensity: 0.35, bumpMap: cityNoiseTexture(), bumpScale: 0.12, fog: false,
     });
     const graniteMat = new THREE.MeshStandardMaterial({
       map: stoneMaps2.map, normalMap: stoneMaps2.normalMap, roughnessMap: stoneMaps2.roughnessMap,
       color: 0x8a857c, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.4,
-      aoMap: cityNoiseTexture(), aoMapIntensity: 0.45, bumpMap: cityNoiseTexture(), bumpScale: 0.25,
+      aoMap: cityNoiseTexture(), aoMapIntensity: 0.45, bumpMap: cityNoiseTexture(), bumpScale: 0.25, fog: false,
     });
-    const goldMat = new THREE.MeshStandardMaterial({ color: 0xc79a2e, metalness: 1.0, roughness: 0.36, envMapIntensity: 1.5 });
-    const bronzeMat = new THREE.MeshStandardMaterial({ color: 0x9a7a34, metalness: 0.95, roughness: 0.48, envMapIntensity: 1.2 });
-    const roofMat = new THREE.MeshStandardMaterial({ color: 0x39423e, roughness: 0.82, metalness: 0.08, envMapIntensity: 0.4 });
+    const goldMat = new THREE.MeshStandardMaterial({ color: 0xc79a2e, metalness: 1.0, roughness: 0.36, envMapIntensity: 1.5, fog: false });
+    const bronzeMat = new THREE.MeshStandardMaterial({ color: 0x9a7a34, metalness: 0.95, roughness: 0.48, envMapIntensity: 1.2, fog: false });
+    const roofMat = new THREE.MeshStandardMaterial({ color: 0x39423e, roughness: 0.82, metalness: 0.08, envMapIntensity: 0.4, fog: false });
     const glassMat = new THREE.MeshStandardMaterial({ color: 0x11161d, roughness: 0.12, metalness: 0.1, envMapIntensity: 1.4 });
     const glassList = [], litList = [];
     function fbox(parent, w, h, d, x, y, z, mat) {
@@ -1906,7 +1906,16 @@
     (function cathedral() {
       cathedralGroup = new THREE.Group();
       cathedralGroup.position.set(axisX, 0, 202);
+      cathedralGroup.scale.set(1.08, 1.08, 1.08);
       cityGroup.add(cathedralGroup);
+      const cathSpot = new THREE.SpotLight(0xffd9a8, 900, 170, 0.5, 0.45, 1.4);
+      cathSpot.position.set(axisX - 18, 4, 168);
+      cathSpot.target.position.set(axisX, 42, 202);
+      cityGroup.add(cathSpot); cityGroup.add(cathSpot.target);
+      const cathSpot2 = new THREE.SpotLight(0xffe2b8, 700, 170, 0.5, 0.5, 1.4);
+      cathSpot2.position.set(axisX + 18, 4, 168);
+      cathSpot2.target.position.set(axisX, 42, 202);
+      cityGroup.add(cathSpot2); cityGroup.add(cathSpot2.target);
       const G = cathedralGroup;
       fbox(G, 54, 1.0, 46, 0, 0.5, 0, graniteMat);
       fbox(G, 50, 1.0, 42, 0, 1.5, 0, graniteMat);
@@ -2127,7 +2136,7 @@
         fbox(S, 1.3, 0.85, 0.65, ap[0], 1.52, 3.4, deckMat);
       });
       const coneMat = new THREE.MeshBasicMaterial({
-        color: 0xffd9a0, transparent: true, opacity: 0.018, blending: THREE.AdditiveBlending,
+        color: 0xffd9a0, transparent: true, opacity: 0.045, blending: THREE.AdditiveBlending,
         depthWrite: false, side: THREE.DoubleSide,
       });
       [[-6.2, 8.3, -3.8], [6.2, 8.3, -3.8]].forEach(src => {
