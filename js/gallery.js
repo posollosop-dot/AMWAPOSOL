@@ -430,7 +430,7 @@
   let distObj = null, distMat = null, distGeo = null, distCenters = [], distVecs = [], distTotal = 0, distMaxInfl = 0;
   let distColDark = null, distColLight = null;
   let skyMat = null, skyDome = null, rainMat = null, fogCityCol = null, cityGroup = null, pileMesh = null, pileTotal = 0;
-  let cityEnvTex = null, caveEnvTex = null, cathedralGroup = null, performerGrp = null, crowdTotal = 0, performerArms = null, performerLegs = null, performerBaseX = 0, performerTorsoM = null, photoCrowdGroups = [];
+  let cityEnvTex = null, caveEnvTex = null, cathedralGroup = null, performerGrp = null, crowdTotal = 0, performerArms = null, performerLegs = null, performerBaseX = 0, performerTorsoM = null, perfRimLight = null, flameEnvGlobal = 0, photoCrowdGroups = [];
   let mistMat = null, waterMat = null, waterMesh = null, reflRT = null, reflCam = null, reflTexMat = null;
   let shellMesh = null, pointsObj = null, pointsMat = null;
   const membraneMats = [], shaftMats = [], displayMeshes = [], mediaHitMeshes = [];
@@ -2418,6 +2418,9 @@
       performerBaseX = axisX;
       performerGrp.rotation.y = Math.PI;
       cityGroup.add(performerGrp);
+      perfRimLight = new THREE.SpotLight(0xff6a30, 170, 46, 0.46, 0.65, 1.6); // патч50: Rim Light артиста (контровой оранжево-красный сзади-сверху)
+      perfRimLight.position.set(axisX, 9.6, 173.5);
+      cityGroup.add(perfRimLight); cityGroup.add(perfRimLight.target);
       const sculptGeo = (geo, fn) => {
         try {
           const pa = geo.attributes && geo.attributes.position;
@@ -2479,7 +2482,7 @@
       const skinMat = skinMatHero;
       const hairMatP = new THREE.MeshStandardMaterial({ color: 0x241a12, roughness: 0.92, metalness: 0.0 });
       const skinPlainMat = new THREE.MeshPhysicalMaterial({ color: 0xffffff, map: skinTexHero ? skinTexHero.map : null, bumpMap: skinTexHero ? skinTexHero.bump : null, bumpScale: 0.1, roughness: 0.62, metalness: 0.0, sheen: 0.3, sheenRoughness: 0.55, sheenColor: new THREE.Color(0xff9a6a), envMapIntensity: 0.5 });
-      const jacketMat = new THREE.MeshStandardMaterial({ color: 0x3d4249, roughness: 0.94, metalness: 0.0, bumpMap: cityFabricTexture(), bumpScale: 0.22 });
+      const jacketMat = new THREE.MeshStandardMaterial({ color: 0x23262b, roughness: 0.38, metalness: 0.05, envMapIntensity: 0.9, bumpMap: cityFabricTexture(), bumpScale: 0.22 }); // патч50: PBR-блик нейлона ветровки
       const pantsMat = new THREE.MeshStandardMaterial({ color: 0x17181c, roughness: 0.96, metalness: 0.0, bumpMap: cityFabricTexture(), bumpScale: 0.1 });
       const shoeMat = new THREE.MeshStandardMaterial({ color: 0x0d0e11, roughness: 0.7, metalness: 0.05 });
       const limb = (r1, r2, len) => { const g = new THREE.CylinderGeometry(r1, r2, len, 10); g.translate(0, -len / 2, 0); return g; };
@@ -2521,7 +2524,7 @@
       collar.position.set(0, 1.60, 0.01); performerGrp.add(collar);
       const hood = new THREE.Mesh(new THREE.TorusGeometry(0.115, 0.05, 10, 18), new THREE.MeshStandardMaterial({ color: 0x31363e, roughness: 0.95 }));
       hood.position.set(0, 1.56, -0.06); hood.rotation.x = 1.15; hood.scale.set(1, 0.8, 1); hood.castShadow = true; performerGrp.add(hood);
-      // шарнирные руки: правая с микрофоном у рта, левая качает в такт (анимация — updatePerformer)
+      // шарнирные руки: левая с микрофоном у рта, правая качает в зал (анимация — updatePerformer, патч50)
       const mkArmP = (side, withMic) => {
         const shG = new THREE.Group(); shG.position.set(side * 0.26, 1.52, 0); performerGrp.add(shG);
         const capM = new THREE.Mesh(new THREE.SphereGeometry(0.08, 12, 10), jacketMat);
@@ -2573,7 +2576,7 @@
         }
         return { sh: shG, el: elG };
       };
-      performerArms = { r: mkArmP(1, true), l: mkArmP(-1, false) };
+      performerArms = { r: mkArmP(1, false), l: mkArmP(-1, true) }; // патч50: микрофон в левой руке (Locked Vocal Pose)
       const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.055, 0.1, 10), skinPlainMat);
       neck.position.set(0, 1.58, 0);
       performerGrp.add(neck);
@@ -2961,20 +2964,22 @@
         cityGroup.add(soulPoints);
         // патч48: вертикальные билборд-плашки пламени удалены — над головами только редкие точечные искры soulPoints
         try { // патч49: концертные факелы-струи вдоль дорожки — 7 сопел с каждой стороны за стойками, один Points-буфер
-          const jetZ = [78, 93, 108, 123, 138, 150, 159];
-          const jetPos = [];
-          [-1, 1].forEach(sd3 => { jetZ.forEach(z3 => { const sc3 = sectionAt(z3); jetPos.push([sc3.cx + sd3 * 2.55, 0.38, z3]); }); });
+          const jAxisX = sectionAt(160).cx || 0; // патч50: ось сцены
+          const jetPos = [ // патч50: ровно 4 сопла на авансцене по разметке (индекс 0-1 — внешние пары для chase внешняя->внутренняя)
+            [jAxisX - 5.85, 1.48, 163.10], [jAxisX + 5.85, 1.48, 163.10],
+            [jAxisX - 3.25, 1.48, 163.10], [jAxisX + 3.25, 1.48, 163.10],
+          ];
           const nozParts = [];
           jetPos.forEach(jp => {
-            nozParts.push({ geo: new THREE.BoxGeometry(0.36, 0.20, 0.36), x: jp[0], y: 0.10, z: jp[2] });
-            nozParts.push({ geo: new THREE.CylinderGeometry(0.075, 0.095, 0.20, 7), x: jp[0], y: 0.27, z: jp[2] });
-            nozParts.push({ geo: new THREE.CylinderGeometry(0.045, 0.045, 0.06, 7), x: jp[0], y: 0.38, z: jp[2] });
+            nozParts.push({ geo: new THREE.BoxGeometry(0.36, 0.20, 0.36), x: jp[0], y: 1.20, z: jp[2] }); // патч50: сопла стоят на полу подиума (y=1.1)
+            nozParts.push({ geo: new THREE.CylinderGeometry(0.075, 0.095, 0.20, 7), x: jp[0], y: 1.37, z: jp[2] });
+            nozParts.push({ geo: new THREE.CylinderGeometry(0.045, 0.045, 0.06, 7), x: jp[0], y: 1.48, z: jp[2] });
           });
           flameNozzleMat = new THREE.MeshStandardMaterial({ color: 0x1a1c1e, roughness: 0.45, metalness: 0.8, emissive: 0xff5a1a, emissiveIntensity: 0.35 });
           const nozMesh = new THREE.Mesh(mergeParts(nozParts), flameNozzleMat);
           nozMesh.castShadow = true; nozMesh.frustumCulled = false;
           cityGroup.add(nozMesh);
-          const PER = 450, fP = [], fJet = [], fLife = [], fRnd = [], fIdx = [];
+          const PER = 700, fP = [], fJet = [], fLife = [], fRnd = [], fIdx = []; // патч50: 4 струи по 700 = 2800 точек
           jetPos.forEach((jp, ji) => {
             for (let i = 0; i < PER; i++) {
               fP.push(jp[0], jp[1], jp[2]); fJet.push(jp[0], jp[1], jp[2]);
@@ -3003,15 +3008,15 @@
                 burstI += smoothstep(8.2, 8.25, ctC) * (1.0 - smoothstep(8.40, 8.45, ctC));
                 float kickI = uRealBeat * smoothstep(0.85, 1.0, uKick) * (0.35 + 0.65 * fract(aJetIndex * 0.6180339)); // одиночные вспышки на пиках реального кика
                 float inten = clamp(max(mainI, max(burstI, kickI * 0.85)), 0.0, 1.0);
-                float jetH = clamp(mainI * 7.0 + burstI * 4.6 + kickI * 3.2, 0.0, 8.0); // 6-8 м главный, 4-5 м перебивки
+                float jetH = clamp(mainI * 6.2 + burstI * 5.2 + kickI * 3.2, 0.0, 6.5); // патч50: почти до верхней фермы (5.5-6.5 м от пола подиума)
                 float progress = fract(uTime * 2.2 + aLifeOffset);
                 float y = pow(progress, 0.65) * jetH; // баллистика: быстрый старт, торможение к вершине
                 float swirlDir = aRandom.z > 0.5 ? 1.0 : -1.0;
                 float ang = aRandom.x * 6.28318 + uTime * (1.5 + aRandom.y * 3.0) * swirlDir;
-                float rad = 0.08 + pow(progress, 1.4) * 0.65 * (0.55 + 0.45 * sin(uTime * 15.0 + aRandom.x * 6.28 + progress * 9.0)); // узкое сопло -> турбулентное расширение
+                float rad = 0.08 + pow(progress, 1.4) * 0.38 * (0.55 + 0.45 * sin(uTime * 15.0 + aRandom.x * 6.28 + progress * 9.0)); // патч50: строго вертикально, умеренное расширение
                 rad = max(rad, 0.01) * aRandom.y;
                 vec3 p = aJetPos + vec3(cos(ang) * rad, y, sin(ang) * rad);
-                p.x += progress * progress * 0.30 * sin(uTime * 0.7 + aJetIndex * 1.3); // лёгкий снос ветерком
+                p.x += progress * progress * 0.08 * sin(uTime * 0.7 + aJetIndex * 1.3); // патч50: минимальный снос
                 vec4 mv = modelViewMatrix * vec4(p, 1.0);
                 float dist = max(0.4, -mv.z);
                 float camd = length(p - uCamPos);
@@ -3049,7 +3054,7 @@
                 #include <tonemapping_fragment>
                 #include <colorspace_fragment>
               }`,
-            transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+            transparent: true, depthWrite: false, depthTest: true, blending: THREE.AdditiveBlending, // патч50: толпа и плакаты перекрывают огонь по глубине
           });
           const flamePts = new THREE.Points(fGeo, flamePtsMat);
           flamePts.frustumCulled = false; flamePts.renderOrder = 8;
@@ -3060,7 +3065,7 @@
           fgG.addColorStop(0, 'rgba(255,150,60,0.85)'); fgG.addColorStop(0.5, 'rgba(255,90,25,0.35)'); fgG.addColorStop(1, 'rgba(200,50,10,0)');
           fg2.fillStyle = fgG; fg2.fillRect(0, 0, 128, 128);
           flameGlowMat = new THREE.MeshBasicMaterial({ map: canvasTex(fgCv, true, 4), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.12 });
-          const glowPartsF = jetPos.map(jp => ({ geo: new THREE.CircleGeometry(1.7, 18), x: jp[0], y: 0.055, z: jp[2], rx: -Math.PI / 2 }));
+          const glowPartsF = jetPos.map(jp => ({ geo: new THREE.CircleGeometry(1.25, 18), x: jp[0], y: 1.115, z: jp[2], rx: -Math.PI / 2 })); // патч50: пятна на полу подиума
           const glowMeshF = new THREE.Mesh(mergeParts(glowPartsF), flameGlowMat);
           glowMeshF.renderOrder = 3; glowMeshF.frustumCulled = false;
           cityGroup.add(glowMeshF);
@@ -3387,26 +3392,47 @@
     updateCrowd(0);
   }
   /* исполнитель на сцене: ходит по подиуму, читает в микрофон, качает рукой в такт */
-  function updatePerformer() {
+  function updatePerformer() { // патч50: аудиореактивная хореография артиста (uKick/uSnare/uMid + roaming по сцене)
     if (!performerGrp || !performerArms) return;
     const t = elapsed;
-    const pace = Math.sin(t * 0.35);
-    performerGrp.position.x = performerBaseX + pace * 2.1;
-    performerGrp.position.y = 1.1 + Math.abs(Math.sin(t * 6.3)) * 0.05;
-    performerGrp.rotation.y = Math.PI + pace * 0.32 + Math.sin(t * 0.7) * 0.12;
-    performerGrp.rotation.z = Math.sin(t * 6.3) * 0.035 + Math.sin(t * 0.23) * 0.018;
-    performerGrp.rotation.x = 0.05 + Math.sin(t * 6.3 + 0.7) * 0.025;
-    if (performerTorsoM) { const brH = 1 + Math.sin(t * 1.15) * 0.013; performerTorsoM.scale.set(1.12 * brH, 1, 0.8 * brH); }
-    const beat = Math.sin(t * 6.3);
-    performerArms.r.sh.rotation.set(-1.15 + beat * 0.07, 0, -0.15);
-    performerArms.r.el.rotation.set(-2.25 + beat * 0.10, 0, 0.06);
-    performerArms.l.sh.rotation.set(-0.5 + Math.sin(t * 6.3 + 1.2) * 0.4, 0, -0.5);
-    performerArms.l.el.rotation.set(-0.55 + Math.sin(t * 6.3 + 1.8) * 0.32, 0, 0);
-    if (performerLegs && performerLegs.length === 2) {
-      performerLegs[0].rotation.x = Math.sin(t * 6.3) * 0.15;
-      performerLegs[1].rotation.x = Math.sin(t * 6.3 + Math.PI) * 0.15;
+    const ud = performerGrp.userData || (performerGrp.userData = {});
+    const dt = ud.lastT === undefined ? 0.016 : Math.min(0.05, Math.max(0.001, t - ud.lastT)); ud.lastT = t;
+    const kick = beatBass || 0, snr = beatSnare || 0, mid = beatMid || 0;
+    const damp50 = (a, b, l) => a + (b - a) * (1 - Math.exp(-l * dt));
+    ud.dropF = damp50(ud.dropF || 0, kick > 0.65 ? 1 : 0, 5); // дроп: выход к авансцене
+    if (snr > 0.75 && (ud.prevSn || 0) <= 0.75) { ud.stepT = 0; ud.stepDir = (ud.stepDir || 1) * -1; } // снейр-пик: боковой перескок со сменой стороны
+    ud.prevSn = snr; ud.stepT = (ud.stepT === undefined ? 9 : ud.stepT + dt);
+    const stepK = ud.stepT < 0.38 ? Math.sin((ud.stepT / 0.38) * Math.PI) : 0;
+    const roamX = Math.max(-4.2, Math.min(4.2, Math.sin(t * 0.21) * 2.7 + Math.sin(t * 0.073 + 1.7) * 1.5 + (ud.stepDir || 1) * stepK * 0.55));
+    const roamZ = Math.max(-1.8, Math.min(1.8, (Math.sin(t * 0.16 + 0.6) * 0.9 + 0.4) * (1 - (ud.dropF || 0)) - 1.7 * (ud.dropF || 0) + Math.max(0, Math.sin(t * 0.11)) * 0.5));
+    ud.xSm = damp50(ud.xSm === undefined ? performerBaseX : ud.xSm, performerBaseX + roamX, 4.5);
+    ud.zSm = damp50(ud.zSm === undefined ? 166.2 : ud.zSm, 166.2 + roamZ, 4.0);
+    performerGrp.position.x = ud.xSm;
+    performerGrp.position.z = ud.zSm;
+    performerGrp.position.y = 1.1 - kick * 0.055 + Math.abs(Math.sin(t * 6.3)) * 0.012; // swagger bounce: пружинный присед таза в кик
+    const faceTurn = Math.sin(t * 0.17) * 0.38 + (ud.stepDir || 1) * stepK * 0.5;
+    performerGrp.rotation.y = Math.PI + faceTurn * 0.7 + (ud.dropF || 0) * Math.sin(t * 0.9) * 0.12;
+    performerGrp.rotation.z = Math.sin(t * 6.3) * 0.035 + kick * 0.02;
+    performerGrp.rotation.x = 0.05 + kick * 0.10; // резкий кивок корпусом в удар
+    if (performerTorsoM) { const brH = 1 + Math.sin(t * 1.15) * 0.013 + kick * 0.01; performerTorsoM.scale.set(1.12 * brH, 1, 0.8 * brH); }
+    if (performerLegs && performerLegs.length === 2) { // кач коленями в бит + шаг в перескоке
+      performerLegs[0].rotation.x = Math.sin(t * 6.3) * 0.10 + kick * 0.14 + stepK * 0.35 * (ud.stepDir === 1 ? 1 : -0.2);
+      performerLegs[1].rotation.x = Math.sin(t * 6.3 + Math.PI) * 0.10 + kick * 0.14 + stepK * 0.35 * (ud.stepDir === -1 ? 1 : -0.2);
+      performerLegs[0].rotation.z = Math.sin(t * 3.15) * 0.03 + stepK * 0.10;
+      performerLegs[1].rotation.z = -Math.sin(t * 3.15) * 0.03 - stepK * 0.10;
     }
-    if (performerHead) performerHead.rotation.set(0.1 + Math.sin(t * 6.3 + 0.4) * 0.05, Math.sin(t * 0.9) * 0.3, Math.sin(t * 6.3) * 0.04);
+    if (performerArms) {
+      performerArms.l.sh.rotation.set(-1.05 + mid * 0.05 * Math.sin(t * 9.0), 0, 0.20); // левая с микрофоном: фиксирована у рта
+      performerArms.l.el.rotation.set(-2.20 + mid * 0.07 * Math.sin(t * 7.3 + 1.0), 0, 0.05); // микропокачивание на uMid
+      const wave = Math.max(0, snr - 0.55) / 0.45; // широкий взмах в зал на пиках снейра
+      performerArms.r.sh.rotation.set(-0.85 - kick * 0.38 - wave * 0.45, 0, -0.18 - wave * 0.85); // правая: фирменный кач ладонью вниз
+      performerArms.r.el.rotation.set(-0.55 - kick * 0.55 + wave * 0.30, 0, 0.06); // упругий толчок предплечьем в кик
+    }
+    if (performerHead) performerHead.rotation.set(0.10 + kick * 0.12 + Math.sin(t * 6.3 + 0.4) * 0.04, Math.sin(t * 0.9) * 0.3 - faceTurn * 0.5, Math.sin(t * 0.9) * 0.05); // голова держит взгляд в зрителей
+    if (perfRimLight) { // патч50: контровой свет усиливается залпами факелов и киком
+      perfRimLight.intensity = 150 + (flameEnvGlobal || 0) * 340 + kick * 140;
+      if (perfRimLight.target && perfRimLight.target.position) perfRimLight.target.position.set(performerGrp.position.x, performerGrp.position.y + 1.25, performerGrp.position.z);
+    }
   }
   /* стадийный трек «Прогон»: при приближении к сцене нарастает, остальная музыка затухает */
   let stageAudio = null, stageProx = 0, stageDuckBase = null, stageGestured = false;
@@ -3484,6 +3510,7 @@ function updateCrowd() {
         const sstep49 = (a, b, x) => { const u = Math.min(1, Math.max(0, (x - a) / (b - a))); return u * u * (3 - 2 * u); };
         const fEnv = Math.max(sstep49(0, 0.15, fct) * (1 - sstep49(1.3, 1.8, fct)), sstep49(7.0, 7.05, fct) * (1 - sstep49(7.2, 7.25, fct)), sstep49(7.6, 7.65, fct) * (1 - sstep49(7.8, 7.85, fct)), sstep49(8.2, 8.25, fct) * (1 - sstep49(8.4, 8.45, fct)));
         if (shellMat && shellMat.uniforms && shellMat.uniforms.uFlame) shellMat.uniforms.uFlame.value = fEnv;
+        flameEnvGlobal = fEnv; // патч50: конверт факелов для контровоя артиста
         if (flamePtsMat) {
           flamePtsMat.uniforms.uTime.value = t;
           flamePtsMat.uniforms.uKick.value = beatBass;
@@ -3493,7 +3520,7 @@ function updateCrowd() {
         }
         if (flameNozzleMat) flameNozzleMat.emissiveIntensity = 0.30 + fEnv * 2.2 + Math.sin(t * 13.0) * 0.06; // тлеющий пилот в простое + вспышка сопла
         if (flameGlowMat) flameGlowMat.opacity = 0.10 + fEnv * 0.42; // огненные блики на мокром асфальте у сопел
-        if (runnerMatRef) runnerMatRef.emissiveIntensity = fEnv * 0.16; // ковёр подсвечен факелами
+        if (runnerMatRef) runnerMatRef.emissiveIntensity = fEnv * 0.09; // патч50: факелы на сцене — ковёр подсвечен у её кромки
       } catch (e) { /* факелы не критичны */ }
     }
     if (crowdMistTexs && crowdMistTexs.length) { for (let i = 0; i < crowdMistTexs.length; i++) { const mt = crowdMistTexs[i]; if (mt && mt.offset) mt.offset.x = ((t * 0.008 * (i % 2 ? 1 : -1)) % 1 + 1) % 1; } } // патч35: медленный дрейф тумана
