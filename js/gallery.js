@@ -743,6 +743,34 @@
       const extRunner = new THREE.Mesh(egeo, runnerMat);
       extRunner.receiveShadow = true;
       scene.add(extRunner);
+    { // патч48: контактная тень вдоль краёв ковра и линии стоек ограждения (пик затемнения по краю полотна ±1.7 м от оси, уходит под стойки)
+      try {
+        const shCv = makeCanvas(128, 16); const shg = shCv.getContext('2d');
+        const shGrad = shg.createLinearGradient(0, 0, 128, 0);
+        shGrad.addColorStop(0, 'rgba(0,0,0,0)'); shGrad.addColorStop(0.5, 'rgba(0,0,0,0.55)'); shGrad.addColorStop(1, 'rgba(0,0,0,0)');
+        shg.fillStyle = shGrad; shg.fillRect(0, 0, 128, 16);
+        const shTex = canvasTex(shCv, false, 4); shTex.wrapS = THREE.ClampToEdgeWrapping; shTex.wrapT = THREE.RepeatWrapping;
+        const shMat = new THREE.MeshBasicMaterial({ map: shTex, transparent: true, depthWrite: false, side: THREE.DoubleSide });
+        const shRows = [];
+        secs.forEach(e => { shRows.push({ z: e.z, cx: e.s.cx, y: (e.z < 80 ? 0.03 : 0.09) + 0.012 }); });
+        for (let ez = 156; ez <= 162.81; ez += 1.7) { const es2 = sectionAt(ez); shRows.push({ z: ez, cx: es2.cx, y: 0.102 }); }
+        [-1, 1].forEach(sd2 => {
+          const sp2 = [], suv2 = [], sidx2 = [];
+          shRows.forEach((r2, k2) => {
+            sp2.push(r2.cx + sd2 * 2.10, r2.y, r2.z, r2.cx + sd2 * 1.30, r2.y, r2.z);
+            suv2.push(0, r2.z * 0.2, 1, r2.z * 0.2);
+            if (k2 > 0) { const a3 = (k2 - 1) * 2; sidx2.push(a3, a3 + 1, a3 + 2, a3 + 1, a3 + 3, a3 + 2); }
+          });
+          const sgeo2 = new THREE.BufferGeometry();
+          sgeo2.setAttribute('position', new THREE.Float32BufferAttribute(sp2, 3));
+          sgeo2.setAttribute('uv', new THREE.Float32BufferAttribute(suv2, 2));
+          sgeo2.setIndex(sidx2);
+          const strip2 = new THREE.Mesh(sgeo2, shMat);
+          strip2.renderOrder = 2;
+          scene.add(strip2);
+        });
+      } catch (e) { /* контактные тени не критичны */ }
+    }
     }
     // подпись теперь одна и живёт волокном ворса у входа (buildCarpetPile), а не принтом по всей длине
 
@@ -1951,7 +1979,7 @@
   }
   let crowdPersons = [], crowdMeshes = [], performerHead = null, crowdAO = null, crowdPoster = null;
   let soulMat = null, soulPoints = null; // патч31: эфирная толпа частиц
-  let flameMat = null, flamePoints = null; // патч43: языковое пламя толпы (instanced billboard)
+  let flameMat = null, flamePoints = null; // патч43/48: билборд-пламя удалено патчем48 (debug flames=0)
   let shellMat = null, ghostMesh = null, glowMesh = null;
   let crowdMistTexs = []; // патч35: текстуры красного тумана у ног толпы // патч32: призрачная Fresnel-оболочка + свет под ногами
   function buildFinale(maxAniso) {
@@ -2850,10 +2878,10 @@
             sOrg.push(ox, oy, oz);
             sFig.push(p.sY || 1, p.sp || 1, p.ph || 0);
             sPart.push(4); sEdge.push(0.45 + srand() * 0.2);
-            sSize.push(0.021 * (0.8 + srand() * 0.6)); sSeed.push(srand() * 100);
+            sSize.push(0.027 * (0.8 + srand() * 0.6)); sSeed.push(srand() * 100); // патч48: мелкая точечная искра
             sWalk.push(p.walk ? 1 : 0, p.walk ? wRange * Math.sign(p.walk) : 0, p.walk ? Math.abs(p.walk) : 0, 0);
           };
-          if (srand() < 0.8) pushSpark((srand() - 0.5) * 0.05 * p.sXZ, 1.82 * p.sY, (srand() - 0.5) * 0.05 * p.sXZ); // патч43: редкие угольки; язык пламени — система ниже
+          if (srand() < 0.8) pushSpark((srand() - 0.5) * 0.05 * p.sXZ, 1.82 * p.sY, (srand() - 0.5) * 0.05 * p.sXZ); // патч48: редкие восходящие искры точками
         });
         const mkA = (arr, item) => new THREE.Float32BufferAttribute(new Float32Array(arr), item);
         const sGeo = new THREE.BufferGeometry();
@@ -2914,11 +2942,11 @@
               vec2 c = gl_PointCoord * 2.0 - 1.0;
               float d = length(c);
               if (d >= 1.0) discard;
-              float a = smoothstep(1.0, 0.05, d) * vAlpha;
-              vec3 gold = vec3(1.55, 1.02, 0.38); // патч42: пламя ярче
-              vec3 ruby = vec3(1.25, 0.10, 0.20);
-              vec3 col = mix(gold, ruby, clamp(vEdge, 0.0, 1.0));
-              col *= (0.85 + 0.30 * sin(uTime * 1.3 + vSeed * 2.9)) * 1.35; // патч42: языки пламени
+              float a = (1.0 - smoothstep(0.05, 1.0, d)) * vAlpha; // патч48: мягкий радиальный спрайт
+              vec3 rubyDeep = vec3(1.0, 0.22, 0.05); // патч48: рубиново-янтарный спектр частиц
+              vec3 amberPk = vec3(1.0, 0.55, 0.10);
+              vec3 col = mix(amberPk, rubyDeep, clamp(vEdge, 0.0, 1.0));
+              col = clamp(col * (0.85 + 0.30 * sin(uTime * 1.3 + vSeed * 2.9)), 0.0, 1.6); // патч48: без выбеленного пересвета
               gl_FragColor = vec4(col * a, a);
               #include <tonemapping_fragment>
               #include <colorspace_fragment>
@@ -2929,93 +2957,7 @@
         soulPoints.frustumCulled = false;
         soulPoints.renderOrder = 6;
         cityGroup.add(soulPoints);
-        try { // патч43: пламя — instanced billboard-языки на голову и плечо каждой фигуры (искры 0.02 м были невидны глазу)
-          const fPos = [], fSeed = [], fKind = [], fFig = [], fWalk = [];
-          persons.forEach(p => {
-            const ox = p.x, oy = p.baseY || 0, oz = p.z;
-            const fx = Math.sin(p.ry), fz = Math.cos(p.ry), rx = Math.cos(p.ry), rz = -Math.sin(p.ry);
-            const sideR = p.v === 2 ? 1 : (p.v === 3 ? -1 : 0);
-            const wRange = p.walk ? ((p.zMax || p.z) - (p.zMin || p.z)) / 2 : 0;
-            const pushF = (lx, ly, lz, kind) => {
-              fPos.push(ox + rx * lx + fx * lz, oy + ly, oz + rz * lx + fz * lz);
-              fSeed.push(srand() * 100); fKind.push(kind);
-              fFig.push(p.sY || 1, p.sp || 1, p.ph || 0);
-              fWalk.push(p.walk ? 1 : 0, p.walk ? wRange * Math.sign(p.walk) : 0, p.walk ? Math.abs(p.walk) : 0, 0);
-            };
-            pushF((srand() - 0.5) * 0.04 * p.sXZ, 1.82 * p.sY, (srand() - 0.5) * 0.04 * p.sXZ, 0); // над макушкой
-            const shSide = sideR !== 0 ? sideR : (srand() < 0.5 ? -1 : 1);
-            pushF(shSide * (0.17 + srand() * 0.05) * p.sXZ, 1.50 * p.sY, (srand() - 0.5) * 0.05 * p.sXZ, 1); // над плечом
-          });
-          const planeF = new THREE.PlaneGeometry(1, 1);
-          const fGeo = new THREE.InstancedBufferGeometry();
-          fGeo.index = planeF.index;
-          fGeo.setAttribute('position', planeF.attributes.position);
-          fGeo.setAttribute('uv', planeF.attributes.uv);
-          fGeo.setAttribute('iPos', new THREE.InstancedBufferAttribute(new Float32Array(fPos), 3));
-          fGeo.setAttribute('iSeed', new THREE.InstancedBufferAttribute(new Float32Array(fSeed), 1));
-          fGeo.setAttribute('iKind', new THREE.InstancedBufferAttribute(new Float32Array(fKind), 1));
-          fGeo.setAttribute('iFig', new THREE.InstancedBufferAttribute(new Float32Array(fFig), 3));
-          fGeo.setAttribute('iWalk', new THREE.InstancedBufferAttribute(new Float32Array(fWalk), 4));
-          fGeo.instanceCount = Math.floor(fPos.length / 3);
-          flameMat = new THREE.ShaderMaterial({
-            uniforms: { uTime: { value: 0 }, uKick: { value: 0 }, uSnare: { value: 0 }, uBeatPhase: { value: 0 } },
-            vertexShader: `
-              attribute vec3 iPos; attribute vec3 iFig; attribute vec4 iWalk;
-              attribute float iSeed; attribute float iKind;
-              uniform float uTime, uKick, uSnare, uBeatPhase;
-              varying vec2 vUv; varying float vSeed; varying float vKind; varying float vFade; varying float vFlick;
-              void main(){
-                vUv = uv;
-                vec3 center = iPos;
-                float ph = iFig.z; float sp = iFig.y;
-                center.z += iWalk.x * sin(uTime * 0.5 * iWalk.z + ph * 2.7) * iWalk.y;
-                center.y += iWalk.x * abs(sin(uTime * 2.4 * sp + ph)) * 0.035;
-                float kickWave = uKick * (0.7 + 0.3 * sin(uBeatPhase * 2.0 - (167.0 - center.z) * 0.45));
-                center.y += -kickWave * 0.24 + uSnare * 0.12; // синхрон с приседом/рывком тела — пламя не отрывается
-                center.x += sin(uTime * sp + ph) * 0.015;
-                float flick = 0.82 + 0.18 * sin(uTime * 11.0 + iSeed * 17.0) + 0.10 * sin(uTime * 23.0 + iSeed * 29.0) + 0.06 * sin(uTime * 37.0 + iSeed * 7.0);
-                float wdt = mix(0.27, 0.22, iKind) * iFig.x * (0.88 + 0.20 * flick + uKick * 0.35);
-                float hgt = mix(0.52, 0.42, iKind) * iFig.x * (0.78 + 0.38 * flick + uKick * 0.30 + uSnare * 0.12);
-                vec3 toCam = cameraPosition - center; toCam.y = 0.0; toCam = normalize(toCam);
-                vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), toCam));
-                float up01 = position.y + 0.5;
-                float lean = sin(uTime * 7.0 + iSeed * 13.0 + up01 * 6.0) * 0.035 * up01;
-                vec3 wp = center + right * (position.x * wdt + lean) + vec3(0.0, up01 * hgt - 0.05 * iFig.x, 0.0);
-                float camd = length(cameraPosition - center);
-                vFade = 1.0 - smoothstep(30.0, 42.0, camd);
-                vSeed = iSeed; vKind = iKind; vFlick = flick;
-                gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
-              }`,
-            fragmentShader: `
-              uniform float uTime;
-              varying vec2 vUv; varying float vSeed; varying float vKind; varying float vFade; varying float vFlick;
-              void main(){
-                if (vFade <= 0.001) discard;
-                float x = vUv.x - 0.5;
-                float wob = sin(uTime * 9.0 + vSeed * 21.0 + vUv.y * 7.0) * 0.05 * vUv.y;
-                float width = mix(0.30, 0.015, pow(vUv.y, 1.35));
-                float d = abs(x - wob) / max(width, 0.002);
-                float body = smoothstep(1.0, 0.12, d);
-                if (body <= 0.001) discard;
-                float core = smoothstep(0.55, 0.0, length(vec2(x * 1.7, (vUv.y - 0.16) * 1.2)));
-                vec3 colCore = vec3(2.6, 1.85, 0.80);
-                vec3 colMid = vec3(2.35, 0.98, 0.22);
-                vec3 colTip = vec3(1.9, 0.42, 0.07);
-                vec3 col = mix(colCore, colMid, smoothstep(0.04, 0.45, vUv.y));
-                col = mix(col, colTip, smoothstep(0.45, 0.95, vUv.y));
-                float vert = smoothstep(1.0, 0.72, vUv.y);
-                float a = body * vert * (0.45 + 0.55 * core) * vFade * vFlick;
-                gl_FragColor = vec4(col * a * 1.5, a);
-                #include <tonemapping_fragment>
-                #include <colorspace_fragment>
-              }`,
-            transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
-          });
-          flamePoints = new THREE.Mesh(fGeo, flameMat);
-          flamePoints.frustumCulled = false;
-          flamePoints.renderOrder = 7;
-          cityGroup.add(flamePoints);
-        } catch (e) { flamePoints = null; } // патч43: пламя не должно ронять сцену
+        // патч48: вертикальные билборд-плашки пламени удалены — над головами только редкие точечные искры soulPoints
       }
 // патч35: стелющийся красный туман на уровне колен вдоль левой и правой толпы (скрывает контакт ног с асфальтом)
       try {
@@ -3208,62 +3150,28 @@
             uniform float uTime; uniform vec3 uCamPos; uniform float uAudio; uniform float uKick; uniform float uSnare; uniform float uBeatPhase;
             void main(){
               vec3 V = normalize(uCamPos - vWp);
-              float rim = pow(1.0 - max(dot(normalize(vN), V), 0.0), 1.8); // патч37: расширенная кривая Френеля
-              float outline = smoothstep(0.06, 0.70, rim); // патч37: широкое мягкое свечение (bloom bleed) сглаживает стыки меша // патч34: тонкая чёткая кромка по ТЗ
+              float rim = pow(1.0 - max(dot(normalize(vN), V), 0.0), 3.8); // патч48: узкий острый контур (anti-overbloom)
+              float outline = smoothstep(0.04, 0.45, rim); // патч48: контур зажат под кривую 3.8
               float pulse = 0.9 + 0.1 * sin(uTime * 1.7 + vPh);
               vec3 innerCol = vec3(0.008, 0.0012, 0.0028); // патч34: глубокий чёрно-рубиновый #120608, почти поглощает свет
-              vec3 edgeCol = vec3(2.20, 0.75, 0.22) * pulse * (1.0 + uKick * 3.2 + uSnare * 1.8); // патч40: стробо-вспышка на кик/снейр
+              vec3 edgeCol = mix(vec3(1.0, 0.22, 0.05), vec3(1.0, 0.55, 0.10), clamp(uKick, 0.0, 1.0)) * pulse * (1.0 + uKick * 1.6 + uSnare * 0.9); // патч48: рубиново-янтарный спектр, янтарь только на пиках uKick
               float camd = length(uCamPos - vWp);
-              edgeCol *= 1.0 - smoothstep(90.0, 180.0, camd) * 0.45;
-              vec3 partCol = innerCol; // патч46: скелеты вместо монолитов
-              partCol = vKind > 0.5 ? vec3(0.58, 0.54, 0.46) * (0.45 + 0.55 * max(dot(normalize(vN), V), 0.0)) * (1.0 + uKick * 0.5) : partCol;
-              partCol = vKind > 1.5 ? vec3(0.70, 0.66, 0.57) * (0.50 + 0.50 * max(dot(normalize(vN), V), 0.0)) * (1.0 + uKick * 0.5) : partCol;
+              float distFade = 1.0 - smoothstep(12.0, 55.0, camd); // патч48: aerial perspective — нет светящейся стены вдали
+              edgeCol = clamp(edgeCol * distFade, 0.0, 1.6); // патч48: кламп пиков emissive (anti-clipping)
+              vec3 partCol = vec3(0.06, 0.04, 0.05) * (0.55 + 0.75 * max(dot(normalize(vN), V), 0.0)) * (1.0 + uKick * 0.4); // патч48: глубокий графитово-бронзовый обсидиан — база втрое темнее
+              partCol = vKind > 1.5 ? vec3(0.075, 0.047, 0.055) * (0.55 + 0.65 * max(dot(normalize(vN), V), 0.0)) * (1.0 + uKick * 0.4) : partCol; // патч48: тёмный матовый череп #140c0e
               vec3 col = mix(partCol, edgeCol, outline);
               vec3 fp = vLocal;
-              vec3 mp = fp; // патч44: координаты маски
+              // патч48: белой маски больше нет — тёмный череп, ниже только светящиеся дуги глаз
               float headM = smoothstep(1.82, 1.76, fp.y) * smoothstep(1.48, 1.58, fp.y) * smoothstep(0.0, 0.06, fp.z);
-              float eyeD = abs(length(vec2(abs(fp.x) - 0.045, (fp.y - 1.702) * 1.35)) - 0.020);
-              float eyeBand = (1.0 - smoothstep(0.0, fwidth(eyeD) * 1.2 + 0.005, eyeD)) * step(1.702, fp.y); // патч37: SDF-дуги ^ ^ с AA
-              float mouthD = length(vec2(fp.x * 1.15, (fp.y - 1.608) * 1.50));
-              float mouthBand = 1.0 - smoothstep(0.0, fwidth(mouthD) * 1.2 + 0.005, abs(mouthD - 0.024)); // патч37: SDF открытого рта
-              float mouthFill = smoothstep(0.027, 0.010, mouthD) * 0.45;
-              float mVar = fract(vPh * 0.3713); // патч44: вариации черт по человеку
-              float mVar2 = fract(vPh * 0.7317);
-              float dMask = length(vec2(mp.x / 0.118, (mp.y - 1.662) / 0.150));
-              float maskAmt = (1.0 - smoothstep(0.94, 1.03, dMask)) * smoothstep(0.0, 0.05, mp.z) * (1.0 - smoothstep(1.80, 1.86, mp.y)) * smoothstep(1.44, 1.54, mp.y);
-              vec3 maskPaint = vec3(0.88, 0.87, 0.84) * (0.55 + 0.45 * max(dot(normalize(vN), V), 0.0)) * (0.92 + 0.08 * sin(vPh * 13.0));
-              float mGx = clamp(vLook.x, -1.0, 1.0) * 0.013 * vLookF; // патч45: глаза следят за камерой
+              float mGx = clamp(vLook.x, -1.0, 1.0) * 0.013 * vLookF; // патч48: дуги следят за камерой
               float mGy = clamp(vLook.y, -1.0, 1.0) * 0.009 * vLookF;
-              float dEye = length(vec2((abs(mp.x - mGx) - 0.050) / (0.034 * (0.9 + 0.25 * mVar2)), (mp.y - 1.712 - mGy) / 0.021));
-              float eyeAmt = 1.0 - smoothstep(0.78, 1.12, dEye);
-              float dEyeIn = length(vec2((abs(mp.x - mGx) - 0.029) / 0.016, (mp.y - 1.688 - mGy) / 0.011));
-              float eyeInAmt = 1.0 - smoothstep(0.60, 1.10, dEyeIn);
-              float dripLen = 1.638 + 0.022 * mVar;
-              float dripAmt = (1.0 - smoothstep(0.003, 0.010, abs(abs(mp.x - mGx) - 0.046))) * (1.0 - smoothstep(1.694, 1.704, mp.y - mGy)) * smoothstep(dripLen - 0.012, dripLen + 0.010, mp.y);
-              float browD = abs(length(vec2(abs(mp.x - mGx * 0.7) - 0.050, (mp.y - 1.740 - mGy * 0.7) * 1.6)) - 0.030);
-              float browAmt = (1.0 - smoothstep(0.0, 0.007, browD)) * step(1.740 + mGy * 0.7, mp.y) * (1.0 - smoothstep(0.078, 0.100, abs(mp.x)));
-              float dNose = length(vec2(mp.x / 0.027, (mp.y - 1.663) / 0.034));
-              float noseAmt = 1.0 - smoothstep(0.70, 1.10, dNose);
-              float mo = 0.88 + 0.28 * mVar;
-              float dMouthM = length(vec2(mp.x / (0.048 * mo), (mp.y - 1.585) / 0.037));
-              float mouthAmt = 1.0 - smoothstep(0.82, 1.05, dMouthM);
-              float dTongue = length(vec2(mp.x / 0.026, (mp.y - 1.562) / 0.016));
-              float tongueAmt = (1.0 - smoothstep(0.5, 1.0, dTongue)) * mouthAmt;
-              float lineD = abs(length(vec2((abs(mp.x) - 0.046) / 0.030, (mp.y - 1.622) / 0.042)) - 1.0);
-              float lineAmt = (1.0 - smoothstep(0.0, 0.12, lineD)) * step(mp.y, 1.645) * step(1.555, mp.y) * smoothstep(0.028, 0.042, abs(mp.x));
-              float wr1 = (1.0 - smoothstep(0.0015, 0.004, abs(mp.y - 1.776))) * (1.0 - smoothstep(0.055, 0.088, abs(mp.x)));
-              float wr2 = (1.0 - smoothstep(0.0015, 0.004, abs(mp.y - 1.792))) * (1.0 - smoothstep(0.050, 0.082, abs(mp.x)));
-              float wr3 = (1.0 - smoothstep(0.0015, 0.004, abs(mp.y - 1.808))) * (1.0 - smoothstep(0.042, 0.072, abs(mp.x)));
-              float wrinkle = max(wr1, max(wr2, wr3));
-              float blackAmt = clamp(eyeAmt + eyeInAmt + dripAmt * 0.85 + browAmt * 0.92 + noseAmt + mouthAmt + lineAmt * 0.55, 0.0, 1.0) * maskAmt;
-              vec3 mouthCol = mix(vec3(0.012, 0.004, 0.004), vec3(0.10, 0.028, 0.028), tongueAmt);
-              maskPaint = mix(maskPaint, mouthCol, mouthAmt * 0.92 * maskAmt);
-              maskPaint = mix(maskPaint, vec3(0.014, 0.011, 0.013), blackAmt);
-              maskPaint *= 1.0 - 0.38 * smoothstep(0.86, 1.02, dMask) * maskAmt - 0.45 * wrinkle * maskAmt;
-              float faceGlow = clamp(eyeBand + mouthBand + mouthFill, 0.0, 1.0) * headM * (1.0 - maskAmt); // патч44: внутри маски глаза/рот чёрные, не светятся
-              vec3 faceCol = vec3(1.55, 0.90, 0.32) * (0.75 + 0.55 * uAudio) * (0.9 + 0.1 * sin(uBeatPhase * 0.5 + vPh)) * (1.0 + uKick * 3.2 + uSnare * 1.8); // патч40: лица вспыхивают на кик/снейр
-              col += faceCol * faceGlow * 1.6;
-              col = mix(col, maskPaint, maskAmt); // патч44: белая маска с чёрными чертами
+              float eyeD2 = abs(length(vec2(abs(fp.x - mGx) - 0.045, (fp.y - 1.702 - mGy) * 1.35)) - 0.020);
+              float eyeBand2 = (1.0 - smoothstep(0.0, fwidth(eyeD2) * 1.2 + 0.005, eyeD2)) * step(1.702 + mGy, fp.y); // патч48: минималистичные дуги прищуренных глаз ^ ^
+              float faceGlow = eyeBand2 * headM * distFade; // патч48: без чёрного контура, носа и круглого рта
+              vec3 faceCol = clamp(mix(vec3(1.0, 0.22, 0.05), vec3(1.0, 0.55, 0.10), clamp(uKick, 0.0, 1.0)) * (0.75 + 0.35 * uAudio) * (1.0 + uKick * 1.8 + uSnare * 1.0), 0.0, 1.6); // патч48: неоновые дуги в рубиново-янтарной гамме
+              col += faceCol * faceGlow * 1.2; // патч48: дуги ^ ^ поверх тёмного черепа
+              col *= mix(0.25, 1.0, smoothstep(0.0, 1.4, vWp.y)); // патч48: height AO (fake AO) — низ ног/рёбер темнее, передние фигуры отделены от задних
               gl_FragColor = vec4(col * (0.55 + 0.45 * outline), 1.0); // патч34: alpha=1, ноги цельные — вертикальных полос больше нет
               #include <tonemapping_fragment>
               #include <colorspace_fragment>
@@ -3289,7 +3197,7 @@
         grd32.addColorStop(1, 'rgba(120,20,40,0)');
         gg32.fillStyle = grd32; gg32.fillRect(0, 0, 128, 128);
         const glowGeo = mergeParts([{ geo: new THREE.CircleGeometry(0.62, 20), rx: -Math.PI / 2 }]);
-        glowMesh = new THREE.InstancedMesh(glowGeo, new THREE.MeshBasicMaterial({ map: canvasTex(glowCv, true, 4), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.55 }), persons.length);
+        glowMesh = new THREE.InstancedMesh(glowGeo, new THREE.MeshBasicMaterial({ map: canvasTex(glowCv, true, 4), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.30 }), persons.length); // патч48: пятна под ногами приглушены
         glowMesh.renderOrder = 2; glowMesh.frustumCulled = false;
         cityGroup.add(glowMesh);
         persons.forEach((p, i) => { p.glowIdx = i; });
@@ -3320,8 +3228,9 @@
           const posterCv = makeCanvas(512, 384);
           const pg2 = posterCv.getContext('2d');
           pg2.fillStyle = '#0c0c0e'; pg2.fillRect(0, 0, 512, 384);
-          pg2.strokeStyle = '#ffd9a0'; pg2.lineWidth = 6; pg2.shadowColor = '#ffca7a'; pg2.shadowBlur = 16;
-          pg2.strokeRect(10, 10, 492, 364); pg2.shadowBlur = 0;
+          pg2.strokeStyle = '#ff5a26'; pg2.lineWidth = 3; pg2.shadowColor = '#ff3c14'; pg2.shadowBlur = 10; // патч48: тонкая рубиновая bevel-рамка вместо широкой выбеленной
+          pg2.strokeRect(7, 7, 498, 370); pg2.shadowBlur = 0;
+          pg2.strokeStyle = 'rgba(255,140,80,0.55)'; pg2.lineWidth = 1; pg2.strokeRect(12, 12, 488, 360); // патч48: внутренняя фаска 1px
           pg2.fillStyle = '#f5f5f2'; pg2.textAlign = 'center'; pg2.textBaseline = 'middle';
           let pfs = 84;
           pg2.font = '900 ' + pfs + 'px sans-serif';
@@ -3332,7 +3241,7 @@
             { geo: new THREE.BoxGeometry(0.64, 0.42, 0.015), y: 0.21 },
             { geo: new THREE.CylinderGeometry(0.012, 0.012, 0.34, 6), y: -0.16 },
           ]);
-          crowdPoster = new THREE.InstancedMesh(posterGeo, new THREE.MeshStandardMaterial({ map: posterTex, emissive: 0xffffff, emissiveMap: posterTex, emissiveIntensity: 0.38, roughness: 0.85, metalness: 0.0, side: THREE.DoubleSide }), posterCount);
+          crowdPoster = new THREE.InstancedMesh(posterGeo, new THREE.MeshStandardMaterial({ map: posterTex, emissive: 0xffffff, emissiveMap: posterTex, emissiveIntensity: 0.22, roughness: 0.35, metalness: 0.25, envMapIntensity: 0.7, side: THREE.DoubleSide }), posterCount); // патч48: глянцевый акрил/металл
           crowdPoster.castShadow = true;
           crowdPoster.frustumCulled = false;
           cityGroup.add(crowdPoster);
@@ -3459,7 +3368,6 @@ function updateCrowd() {
         soulMat.uniforms.uScale.value = dbhS / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)));
       }
     }
-    if (flameMat && flameMat.uniforms) { flameMat.uniforms.uTime.value = t; flameMat.uniforms.uKick.value = beatBass; flameMat.uniforms.uSnare.value = beatSnare; flameMat.uniforms.uBeatPhase.value = beatPhase; } // патч43
     if (crowdMistTexs && crowdMistTexs.length) { for (let i = 0; i < crowdMistTexs.length; i++) { const mt = crowdMistTexs[i]; if (mt && mt.offset) mt.offset.x = ((t * 0.008 * (i % 2 ? 1 : -1)) % 1 + 1) % 1; } } // патч35: медленный дрейф тумана
     if (shellMat && shellMat.uniforms) {
       shellMat.uniforms.uTime.value = t;
@@ -4516,8 +4424,8 @@ function updateBeatAudio(dt) {
       bloom *= 0.125;
       float lumB = dot(bloom, vec3(0.2126, 0.7152, 0.0722));
       float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      col += bloom * smoothstep(0.9, 2.4, lumB) * uBloom;
-      col += bloom * smoothstep(0.85, 1.7, lum) * uHalation * 0.5;
+      col += bloom * smoothstep(1.15, 2.6, lumB) * uBloom; // патч48: порог селективного блума поднят (anti-clipping)
+      col += bloom * smoothstep(1.1, 2.0, lum) * uHalation * 0.35; // патч48: гала-ореол приглушён
       col = aces(col * uExposure);
       // колоргрейд: город холоднее и приглушённее, тени — сине-серые, света — тёплые, мягкая S-кривая
       float lum2 = dot(col, vec3(0.2126, 0.7152, 0.0722));
