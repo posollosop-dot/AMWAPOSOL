@@ -424,7 +424,7 @@
   let _clubCol = null; // патч47: переливаемое клубное свечение (THREE на верхнем уровне ещё null — создаём лениво в updateClubLights)
   const accentSpots = [];
   const clubLights = { spots: [], points: [], mats: [], beams: [] }; // патч47: клубный свет (споты/точки/лучи)
-  let flamePtsMat = null, flameNozzleMat = null, flameGlowMat = null, runnerMatRef = null; // патч49: факелы-струи и ковёр
+  let flamePtsMat = null, smokePtsMat = null, flameNozzleMat = null, flameGlowMat = null, runnerMatRef = null; // патч49+86: факелы-струи, дым CO2 и ковёр
   const amwVeils = [];
   let threeElapsed = 0, introActive = true, introDone = false;
   let camAnim = null, _desPos = null, _desQuat = null;
@@ -3133,7 +3133,7 @@
               float sparkFade = (1.0 - sparkRise) * smoothstep(0.0, 0.12, sparkRise);
               vec4 mv = modelViewMatrix * vec4(p, 1.0);
               float dist = max(0.4, -mv.z);
-              float camd = length(p - uCamPos);
+              float camd = length((modelMatrix * vec4(p, 1.0)).xyz - uCamPos); // патч87: дистанция в мировых координатах (локальная p ломалась при сдвинутом родителе)
               float cut30 = smoothstep(24.0, 30.0, camd);
               float boost = smoothstep(16.0, 2.5, camd);
               float tw = 0.8 + 0.35 * sin(uTime * (1.2 + fract(aSeed * 0.19) * 1.6) + aSeed * 3.7);
@@ -3165,15 +3165,16 @@
         soulPoints.renderOrder = 6;
         cityGroup.add(soulPoints);
         // патч48: вертикальные билборд-плашки пламени удалены — над головами только редкие точечные искры soulPoints
-        try { // патч49: концертные факелы-струи вдоль дорожки — 7 сопел с каждой стороны за стойками, один Points-буфер
-          const jAxisX = sectionAt(160).cx || 0; // патч50: ось сцены
-          const jetPos = [ // патч50: ровно 4 сопла на авансцене по разметке (индекс 0-1 — внешние пары для chase внешняя->внутренняя)
-            [jAxisX - 5.85, 1.48, 163.10], [jAxisX + 5.85, 1.48, 163.10],
-            [jAxisX - 3.25, 1.48, 163.10], [jAxisX + 3.25, 1.48, 163.10],
-          ];
+        try { // патч86: пиротехника по ТЗ — ровно 4 сопла по фронту подиума (z=stageFrontZ+0.35), 15с цикл + резкие дымовые струи
+          const jAxisX = sectionAt(160).cx || 0; // ось сцены
+          const jW86 = 17; // ширина подиума W
+          const jetPos = [ // ТЗ: x=-0.45W/+0.45W и -0.25W/+0.25W от оси; центральные 50% (между ±0.25W) свободны под артиста и логотип экрана
+            [jAxisX - 0.45 * jW86, 1.48, 163.10], [jAxisX + 0.45 * jW86, 1.48, 163.10],
+            [jAxisX - 0.25 * jW86, 1.48, 163.10], [jAxisX + 0.25 * jW86, 1.48, 163.10],
+          ]; // z=162.75+0.35=163.10 — кромка подиума перед LED-экраном
           const nozParts = [];
           jetPos.forEach(jp => {
-            nozParts.push({ geo: new THREE.BoxGeometry(0.36, 0.20, 0.36), x: jp[0], y: 1.20, z: jp[2] }); // патч50: сопла стоят на полу подиума (y=1.1)
+            nozParts.push({ geo: new THREE.BoxGeometry(0.36, 0.20, 0.36), x: jp[0], y: 1.20, z: jp[2] }); // сопла на полу подиума (y=1.1)
             nozParts.push({ geo: new THREE.CylinderGeometry(0.075, 0.095, 0.20, 7), x: jp[0], y: 1.37, z: jp[2] });
             nozParts.push({ geo: new THREE.CylinderGeometry(0.045, 0.045, 0.06, 7), x: jp[0], y: 1.48, z: jp[2] });
           });
@@ -3181,7 +3182,7 @@
           const nozMesh = new THREE.Mesh(mergeParts(nozParts), flameNozzleMat);
           nozMesh.castShadow = true; nozMesh.frustumCulled = false;
           cityGroup.add(nozMesh);
-          const PER = 700, fP = [], fJet = [], fLife = [], fRnd = [], fIdx = []; // патч50: 4 струи по 700 = 2800 точек
+          const PER = 600, fP = [], fJet = [], fLife = [], fRnd = [], fIdx = []; // патч86: 4 струи по 600 = 2400 точек
           jetPos.forEach((jp, ji) => {
             for (let i = 0; i < PER; i++) {
               fP.push(jp[0], jp[1], jp[2]); fJet.push(jp[0], jp[1], jp[2]);
@@ -3196,82 +3197,189 @@
           fGeo.setAttribute('aRandom', mkFA(fRnd, 3));
           fGeo.setAttribute('aJetIndex', mkFA(fIdx, 1));
           flamePtsMat = new THREE.ShaderMaterial({
-            uniforms: { uTime: { value: 0 }, uKick: { value: 0 }, uRealBeat: { value: 0 }, uScale: { value: 800 }, uCamPos: { value: new THREE.Vector3() } },
+            uniforms: { uTime: { value: 0 }, uKick: { value: 0 }, uSnare: { value: 0 }, uRealBeat: { value: 0 }, uScale: { value: 800 }, uCamPos: { value: new THREE.Vector3() } },
             vertexShader: `
               attribute vec3 aJetPos; attribute vec3 aRandom; attribute float aLifeOffset; attribute float aJetIndex;
-              uniform float uTime, uKick, uRealBeat, uScale; uniform vec3 uCamPos;
+              uniform float uTime, uKick, uSnare, uRealBeat, uScale; uniform vec3 uCamPos;
               varying float vProgress; varying float vIntensity; varying vec3 vRand; varying float vFade;
               void main(){
-                float ct = mod(uTime, 15.0); // патч49: единый 15-секундный цикл
-                float ctC = mod(uTime - aJetIndex * 0.08, 15.0); // бегущая волна по форсункам на перебивках
-                float mainI = smoothstep(0.0, 0.15, ct) * (1.0 - smoothstep(1.3, 1.8, ct)); // длинный залп: взлёт и спад
+                float ct = mod(uTime, 15.0); // единый 15-секундный цикл
+                float ctC = mod(uTime - aJetIndex * 0.06, 15.0); // chase-пробег по соплам 0.06 с на индекс
+                float mainI = smoothstep(0.0, 0.15, ct) * (1.0 - smoothstep(1.3, 1.8, ct)); // главный залп 0-1.8 с
                 float burstI = smoothstep(7.0, 7.05, ctC) * (1.0 - smoothstep(7.20, 7.25, ctC));
                 burstI += smoothstep(7.6, 7.65, ctC) * (1.0 - smoothstep(7.80, 7.85, ctC));
-                burstI += smoothstep(8.2, 8.25, ctC) * (1.0 - smoothstep(8.40, 8.45, ctC));
-                float kickI = uRealBeat * smoothstep(0.85, 1.0, uKick) * (0.35 + 0.65 * fract(aJetIndex * 0.6180339)); // одиночные вспышки на пиках реального кика
-                float inten = clamp(max(mainI, max(burstI, kickI * 0.85)), 0.0, 1.0);
-                float jetH = clamp(mainI * 6.2 + burstI * 5.2 + kickI * 3.2, 0.0, 6.5); // патч50: почти до верхней фермы (5.5-6.5 м от пола подиума)
+                burstI += smoothstep(8.2, 8.25, ctC) * (1.0 - smoothstep(8.40, 8.45, ctC)); // триплеты 7.0/7.6/8.2, паузы 0.35 с
+                float beatP = uRealBeat * clamp(uKick * 1.35 + uSnare * 0.55, 0.0, 1.0); // патч86: пламя в бит — кик+снейр/хуки от реального звука
+                float hookI = smoothstep(0.55, 1.0, beatP) * (0.35 + 0.65 * fract(aJetIndex * 0.6180339));
+                float inten = clamp(max(max(mainI, burstI), hookI * 0.55), 0.0, 1.0);
+                float jetH = clamp((mainI * 7.5 + burstI * 5.8 + hookI * 4.2) * (0.85 + 0.30 * beatP), 0.0, 8.5); // патч88: огонь выше — главный 7.5 м / триплеты 5.8 м / хуки 4.2 м + бит-усиление
                 float progress = fract(uTime * 2.2 + aLifeOffset);
-                float y = pow(progress, 0.65) * jetH; // баллистика: быстрый старт, торможение к вершине
+                float y = pow(progress, 0.65) * jetH;
                 float swirlDir = aRandom.z > 0.5 ? 1.0 : -1.0;
                 float ang = aRandom.x * 6.28318 + uTime * (1.5 + aRandom.y * 3.0) * swirlDir;
-                float rad = 0.08 + pow(progress, 1.4) * 0.38 * (0.55 + 0.45 * sin(uTime * 15.0 + aRandom.x * 6.28 + progress * 9.0)); // патч50: строго вертикально, умеренное расширение
+                float rad = 0.20 + pow(progress, 1.35) * 1.05 * (0.55 + 0.45 * sin(uTime * 15.0 + aRandom.x * 6.28 + progress * 9.0)); // патч88: пламя шире
                 rad = max(rad, 0.01) * aRandom.y;
                 vec3 p = aJetPos + vec3(cos(ang) * rad, y, sin(ang) * rad);
-                p.x += progress * progress * 0.08 * sin(uTime * 0.7 + aJetIndex * 1.3); // патч50: минимальный снос
+                p.x += progress * progress * 0.08 * sin(uTime * 0.7 + aJetIndex * 1.3);
                 vec4 mv = modelViewMatrix * vec4(p, 1.0);
                 float dist = max(0.4, -mv.z);
-                float camd = length(p - uCamPos);
+                float camd = length((modelMatrix * vec4(p, 1.0)).xyz - uCamPos); // патч87: дистанция в мировых координатах (локальная p ломалась при сдвинутом родителе)
                 vFade = 1.0 - smoothstep(60.0, 95.0, camd);
-                float sz = mix(0.17, 0.035, progress) * (0.7 + 0.6 * aRandom.z); // крупный у основания, рассеивается к вершине
+                float sz = mix(0.30, 0.07, progress) * (0.7 + 0.6 * aRandom.z); // патч88: спрайты крупнее — струя шире и плотнее
                 float intenFade = smoothstep(0.0, 0.10, inten);
-                gl_PointSize = clamp(sz * uScale / dist * intenFade, 0.0, 110.0);
+                gl_PointSize = clamp(sz * uScale / dist * intenFade, 0.0, 150.0); // патч88: потолок размера спрайта поднят
                 vProgress = progress; vIntensity = inten * intenFade; vRand = aRandom;
                 gl_Position = projectionMatrix * mv;
               }`,
             fragmentShader: `
               uniform float uTime;
               varying float vProgress; varying float vIntensity; varying vec3 vRand; varying float vFade;
-              float hash21(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-              float vnoise(vec2 p){
-                vec2 i2 = floor(p); vec2 f2 = fract(p); f2 = f2 * f2 * (3.0 - 2.0 * f2);
-                float na = hash21(i2); float nb = hash21(i2 + vec2(1.0, 0.0)); float nc = hash21(i2 + vec2(0.0, 1.0)); float nd = hash21(i2 + vec2(1.0, 1.0));
-                return mix(mix(na, nb, f2.x), mix(nc, nd, f2.x), f2.y);
+              vec3 permute(vec3 x){ return mod(((x * 34.0) + 1.0) * x, 289.0); }
+              float snoise(vec2 v){
+                const vec4 C = vec4(0.211324865405187, 0.366025403784439, -0.577350269189626, 0.024390243902439);
+                vec2 i2 = floor(v + dot(v, C.yy));
+                vec2 x0 = v - i2 + dot(i2, C.xx);
+                vec2 i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+                vec4 x12 = x0.xyxy + C.xxzz;
+                x12.xy -= i1;
+                i2 = mod(i2, 289.0);
+                vec3 p3 = permute(permute(i2.y + vec3(0.0, i1.y, 1.0)) + i2.x + vec3(0.0, i1.x, 1.0));
+                vec3 m = max(0.5 - vec3(dot(x0, x0), dot(x12.xy, x12.xy), dot(x12.zw, x12.zw)), 0.0);
+                m = m * m; m = m * m;
+                vec3 x3 = 2.0 * fract(p3 * C.www) - 1.0;
+                vec3 h3 = abs(x3) - 0.5;
+                vec3 ox = floor(x3 + 0.5);
+                vec3 a0 = x3 - ox;
+                m *= 1.79284291400159 - 0.85373472095314 * (a0 * a0 + h3 * h3);
+                vec3 g3;
+                g3.x = a0.x * x0.x + h3.x * x0.y;
+                g3.yz = a0.yz * x12.xz + h3.yz * x12.yw;
+                return 130.0 * dot(m, g3);
               }
               void main(){
                 if (vIntensity <= 0.001 || vFade <= 0.001) discard;
                 vec2 pc = gl_PointCoord - 0.5;
                 float d = length(pc) * 2.0;
                 vec2 np = gl_PointCoord * 3.0 + vec2(vRand.x * 17.0, vRand.y * 17.0 - uTime * 2.6);
-                float nn = vnoise(np) * 0.62 + vnoise(np * 2.31) * 0.38; // процедурный шум режет круг на языки
+                float nn = 0.5 + 0.5 * snoise(np * 1.7); // патч86: 2D simplex-турбулентность
                 float body = 1.0 - smoothstep(0.30, 1.0, d + (nn - 0.5) * 0.55);
                 if (body <= 0.001) discard;
-                vec3 colCore = vec3(1.8, 1.4, 0.7); // бело-жёлтое ядро у сопла — выше порога блума
-                vec3 colMid = vec3(1.4, 0.45, 0.05); // насыщенный оранжевый
-                vec3 colTip = vec3(0.32, 0.03, 0.02); // тёмно-багровая вершина
+                vec3 colCore = vec3(1.9, 1.45, 0.72); // бело-золотое ядро — выше порога блума
+                vec3 colMid = vec3(1.5, 0.48, 0.06); // vivid orange
+                vec3 colTip = vec3(0.36, 0.04, 0.02); // багровая дымная вершина
                 vec3 col = mix(colMid, colTip, smoothstep(0.25, 0.95, vProgress));
                 col = mix(colCore, col, smoothstep(0.02, 0.22, vProgress));
                 float alpha = body * (1.0 - smoothstep(0.62, 1.0, vProgress)) * vIntensity * vFade;
-                gl_FragColor = vec4(col * 1.35, alpha);
+                gl_FragColor = vec4(col * 1.4, alpha);
                 #include <tonemapping_fragment>
                 #include <colorspace_fragment>
               }`,
-            transparent: true, depthWrite: false, depthTest: true, blending: THREE.AdditiveBlending, // патч50: толпа и плакаты перекрывают огонь по глубине
+            transparent: true, depthWrite: false, depthTest: true, blending: THREE.AdditiveBlending, // толпа и плакаты перекрывают основание пламени по глубине
           });
           const flamePts = new THREE.Points(fGeo, flamePtsMat);
           flamePts.frustumCulled = false; flamePts.renderOrder = 8;
           cityGroup.add(flamePts);
-          flamePoints = flamePts; // патч49: debug flames = число точек факелов
+          flamePoints = flamePts; // debug flames = число точек факелов
           const fgCv = makeCanvas(128, 128); const fg2 = fgCv.getContext('2d');
           const fgG = fg2.createRadialGradient(64, 64, 2, 64, 64, 62);
           fgG.addColorStop(0, 'rgba(255,150,60,0.85)'); fgG.addColorStop(0.5, 'rgba(255,90,25,0.35)'); fgG.addColorStop(1, 'rgba(200,50,10,0)');
           fg2.fillStyle = fgG; fg2.fillRect(0, 0, 128, 128);
           flameGlowMat = new THREE.MeshBasicMaterial({ map: canvasTex(fgCv, true, 4), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.12 });
-          const glowPartsF = jetPos.map(jp => ({ geo: new THREE.CircleGeometry(1.25, 18), x: jp[0], y: 1.115, z: jp[2], rx: -Math.PI / 2 })); // патч50: пятна на полу подиума
+          const glowPartsF = jetPos.map(jp => ({ geo: new THREE.CircleGeometry(1.45, 18), x: jp[0], y: 1.115, z: jp[2], rx: -Math.PI / 2 })); // пятна на полу подиума шире
           const glowMeshF = new THREE.Mesh(mergeParts(glowPartsF), flameGlowMat);
           glowMeshF.renderOrder = 3; glowMeshF.frustumCulled = false;
           cityGroup.add(glowMeshF);
-        } catch (e) { flamePtsMat = null; } // патч49: факелы не должны ронять сцену
+          try { // патч86: резкие дымовые струи CO2 с тех же сопел — отдельный Points, бело-серый биллоу
+            const PER_S = 240, sP = [], sJet = [], sLife = [], sRnd = [], sIdx = [];
+            jetPos.forEach((jp, ji) => {
+              for (let i = 0; i < PER_S; i++) {
+                sP.push(jp[0], jp[1], jp[2]); sJet.push(jp[0], jp[1], jp[2]);
+                sLife.push(srand()); sRnd.push(srand(), srand(), srand()); sIdx.push(ji);
+              }
+            });
+            const sGeo = new THREE.BufferGeometry();
+            sGeo.setAttribute('position', mkFA(sP, 3));
+            sGeo.setAttribute('aJetPos', mkFA(sJet, 3));
+            sGeo.setAttribute('aLifeOffset', mkFA(sLife, 1));
+            sGeo.setAttribute('aRandom', mkFA(sRnd, 3));
+            sGeo.setAttribute('aJetIndex', mkFA(sIdx, 1));
+            smokePtsMat = new THREE.ShaderMaterial({
+              uniforms: { uTime: { value: 0 }, uKick: { value: 0 }, uSnare: { value: 0 }, uRealBeat: { value: 0 }, uScale: { value: 800 }, uCamPos: { value: new THREE.Vector3() } },
+              vertexShader: `
+                attribute vec3 aJetPos; attribute vec3 aRandom; attribute float aLifeOffset; attribute float aJetIndex;
+                uniform float uTime, uKick, uSnare, uRealBeat, uScale; uniform vec3 uCamPos;
+                varying float vProgress; varying float vIntensity; varying vec3 vRand; varying float vFade;
+                void main(){
+                  float ct = mod(uTime - aJetIndex * 0.06, 15.0); // chase 0.06 с по соплам
+                  float sI = smoothstep(2.60, 2.65, ct) * (1.0 - smoothstep(3.05, 3.45, ct));
+                  sI = max(sI, smoothstep(5.20, 5.25, ct) * (1.0 - smoothstep(5.65, 6.05, ct)));
+                  sI = max(sI, smoothstep(10.40, 10.45, ct) * (1.0 - smoothstep(10.85, 11.25, ct)));
+                  sI = max(sI, smoothstep(12.80, 12.85, ct) * (1.0 - smoothstep(13.25, 13.65, ct))); // резкие залпы CO2 между огненными окнами
+                  float beatP = uRealBeat * clamp(uKick * 1.3 + uSnare * 0.6, 0.0, 1.0); // дым тоже в бит/хуки
+                  float inten = clamp(sI * (0.5 + 0.7 * beatP), 0.0, 1.0);
+                  float jetH = 3.6 * (0.8 + 0.35 * beatP);
+                  float progress = fract(uTime * 0.9 + aLifeOffset);
+                  float y = pow(progress, 0.55) * jetH;
+                  float ang = aRandom.x * 6.28318 + uTime * (0.6 + aRandom.y * 1.2) * (aRandom.z > 0.5 ? 1.0 : -1.0);
+                  float rad = (0.05 + pow(progress, 1.25) * 0.85) * (0.3 + 0.7 * aRandom.y); // старт узко и резко, дальше биллоу шире
+                  vec3 p = aJetPos + vec3(cos(ang) * rad, y, sin(ang) * rad);
+                  p.x += progress * progress * 0.25 * sin(uTime * 0.5 + aJetIndex * 1.3);
+                  vec4 mv = modelViewMatrix * vec4(p, 1.0);
+                  float dist = max(0.4, -mv.z);
+                  float camd = length((modelMatrix * vec4(p, 1.0)).xyz - uCamPos); // патч87: дистанция в мировых координатах (локальная p ломалась при сдвинутом родителе)
+                  vFade = 1.0 - smoothstep(55.0, 90.0, camd);
+                  float sz = mix(0.10, 0.60, pow(progress, 0.8)) * (0.7 + 0.6 * aRandom.z); // спрайты растут с высотой — облако
+                  float intenFade = smoothstep(0.0, 0.08, inten);
+                  gl_PointSize = clamp(sz * uScale / dist * intenFade, 0.0, 180.0);
+                  vProgress = progress; vIntensity = inten * intenFade; vRand = aRandom;
+                  gl_Position = projectionMatrix * mv;
+                }`,
+              fragmentShader: `
+                uniform float uTime;
+                varying float vProgress; varying float vIntensity; varying vec3 vRand; varying float vFade;
+                vec3 permute(vec3 x){ return mod(((x * 34.0) + 1.0) * x, 289.0); }
+                float snoise(vec2 v){
+                  const vec4 C = vec4(0.211324865405187, 0.366025403784439, -0.577350269189626, 0.024390243902439);
+                  vec2 i2 = floor(v + dot(v, C.yy));
+                  vec2 x0 = v - i2 + dot(i2, C.xx);
+                  vec2 i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+                  vec4 x12 = x0.xyxy + C.xxzz;
+                  x12.xy -= i1;
+                  i2 = mod(i2, 289.0);
+                  vec3 p3 = permute(permute(i2.y + vec3(0.0, i1.y, 1.0)) + i2.x + vec3(0.0, i1.x, 1.0));
+                  vec3 m = max(0.5 - vec3(dot(x0, x0), dot(x12.xy, x12.xy), dot(x12.zw, x12.zw)), 0.0);
+                  m = m * m; m = m * m;
+                  vec3 x3 = 2.0 * fract(p3 * C.www) - 1.0;
+                  vec3 h3 = abs(x3) - 0.5;
+                  vec3 ox = floor(x3 + 0.5);
+                  vec3 a0 = x3 - ox;
+                  m *= 1.79284291400159 - 0.85373472095314 * (a0 * a0 + h3 * h3);
+                  vec3 g3;
+                  g3.x = a0.x * x0.x + h3.x * x0.y;
+                  g3.yz = a0.yz * x12.xz + h3.yz * x12.yw;
+                  return 130.0 * dot(m, g3);
+                }
+                void main(){
+                  if (vIntensity <= 0.001 || vFade <= 0.001) discard;
+                  vec2 pc = gl_PointCoord - 0.5;
+                  float d = length(pc) * 2.0;
+                  vec2 np = gl_PointCoord * 2.2 + vec2(vRand.x * 23.0, vRand.y * 23.0 - uTime * 0.7);
+                  float nn = 0.5 + 0.5 * snoise(np * 1.5);
+                  float body = 1.0 - smoothstep(0.25, 1.0, d + (nn - 0.5) * 0.45);
+                  if (body <= 0.001) discard;
+                  vec3 col = mix(vec3(0.62, 0.68, 0.76), vec3(0.30, 0.33, 0.38), smoothstep(0.15, 0.95, vProgress)); // бело-сизое ядро -> серый хвост
+                  float alpha = body * (1.0 - smoothstep(0.55, 1.0, vProgress)) * vIntensity * vFade * 0.20;
+                  gl_FragColor = vec4(col, alpha);
+                  #include <tonemapping_fragment>
+                  #include <colorspace_fragment>
+                }`,
+              transparent: true, depthWrite: false, depthTest: true, blending: THREE.NormalBlending,
+            });
+            const smokePts = new THREE.Points(sGeo, smokePtsMat);
+            smokePts.frustumCulled = false; smokePts.renderOrder = 9; // поверх пламени
+            cityGroup.add(smokePts);
+          } catch (e) { smokePtsMat = null; } // дым не должен ронять сцену
+        } catch (e) { flamePtsMat = null; } // патч86: факелы не должны ронять сцену
       }
 // патч35: стелющийся красный туман на уровне колен вдоль левой и правой толпы (скрывает контакт ног с асфальтом)
       try {
@@ -3996,18 +4104,29 @@ function updateCrowd() {
         const fct = ((t % 15) + 15) % 15;
         const sstep49 = (a, b, x) => { const u = Math.min(1, Math.max(0, (x - a) / (b - a))); return u * u * (3 - 2 * u); };
         const fEnv = Math.max(sstep49(0, 0.15, fct) * (1 - sstep49(1.3, 1.8, fct)), sstep49(7.0, 7.05, fct) * (1 - sstep49(7.2, 7.25, fct)), sstep49(7.6, 7.65, fct) * (1 - sstep49(7.8, 7.85, fct)), sstep49(8.2, 8.25, fct) * (1 - sstep49(8.4, 8.45, fct)));
-        if (shellMat && shellMat.uniforms && shellMat.uniforms.uFlame) shellMat.uniforms.uFlame.value = fEnv;
-        flameEnvGlobal = fEnv; // патч50: конверт факелов для контровоя артиста
+        const fBeat86 = ((beatSrcName === 'stage' || beatSrcName === 'gal') ? Math.min(1, beatBass * 1.25 + beatSnare * 0.4) : 0); // патч86: пламя и подсвет тоже под бит/хуки
+        const fEnvB = Math.min(1, fEnv * (0.85 + 0.35 * fBeat86));
+        if (shellMat && shellMat.uniforms && shellMat.uniforms.uFlame) shellMat.uniforms.uFlame.value = fEnvB; // патч86: uFlameIntensity толпы в бит
+        flameEnvGlobal = fEnvB; // патч50+86: конверт факелов для контровоя артиста, в бит
         if (flamePtsMat) {
           flamePtsMat.uniforms.uTime.value = t;
           flamePtsMat.uniforms.uKick.value = beatBass;
+          flamePtsMat.uniforms.uSnare.value = beatSnare; // патч86: снейр/хуки для пламени
           flamePtsMat.uniforms.uRealBeat.value = (beatSrcName === 'stage' || beatSrcName === 'gal') ? 1 : 0; // кик-вспышки только от реального звука, не от fallback-бита
           if (camera && camera.position && flamePtsMat.uniforms.uCamPos.value && flamePtsMat.uniforms.uCamPos.value.copy) flamePtsMat.uniforms.uCamPos.value.copy(camera.position);
           if (camera && renderer && THREE.MathUtils && THREE.MathUtils.degToRad) { const dbhF = renderer.domElement.height || window.innerHeight; flamePtsMat.uniforms.uScale.value = dbhF / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5))); }
         }
-        if (flameNozzleMat) flameNozzleMat.emissiveIntensity = 0.30 + fEnv * 2.2 + Math.sin(t * 13.0) * 0.06; // тлеющий пилот в простое + вспышка сопла
-        if (flameGlowMat) flameGlowMat.opacity = 0.10 + fEnv * 0.42; // огненные блики на мокром асфальте у сопел
-        if (runnerMatRef) runnerMatRef.emissiveIntensity = fEnv * 0.09; // патч50: факелы на сцене — ковёр подсвечен у её кромки
+        if (smokePtsMat) { // патч86: юниформы дымовых струй CO2
+          smokePtsMat.uniforms.uTime.value = t;
+          smokePtsMat.uniforms.uKick.value = beatBass;
+          smokePtsMat.uniforms.uSnare.value = beatSnare;
+          smokePtsMat.uniforms.uRealBeat.value = (beatSrcName === 'stage' || beatSrcName === 'gal') ? 1 : 0;
+          if (camera && camera.position && smokePtsMat.uniforms.uCamPos.value && smokePtsMat.uniforms.uCamPos.value.copy) smokePtsMat.uniforms.uCamPos.value.copy(camera.position);
+          if (camera && renderer && THREE.MathUtils && THREE.MathUtils.degToRad) { const dbhS86 = renderer.domElement.height || window.innerHeight; smokePtsMat.uniforms.uScale.value = dbhS86 / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5))); }
+        }
+        if (flameNozzleMat) flameNozzleMat.emissiveIntensity = 0.30 + fEnvB * 2.2 + Math.sin(t * 13.0) * 0.06; // тлеющий пилот в простое + вспышка сопла
+        if (flameGlowMat) flameGlowMat.opacity = 0.10 + fEnvB * 0.42; // огненные блики на мокром асфальте у сопел
+        if (runnerMatRef) runnerMatRef.emissiveIntensity = fEnvB * 0.09; // патч50+86: факелы на сцене — ковёр подсвечен у её кромки, в бит
       } catch (e) { /* факелы не критичны */ }
     }
     if (crowdMistTexs && crowdMistTexs.length) { for (let i = 0; i < crowdMistTexs.length; i++) { const mt = crowdMistTexs[i]; if (mt && mt.offset) mt.offset.x = ((t * 0.008 * (i % 2 ? 1 : -1)) % 1 + 1) % 1; } } // патч35: медленный дрейф тумана
