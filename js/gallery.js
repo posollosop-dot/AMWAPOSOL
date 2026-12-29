@@ -1009,31 +1009,26 @@
     GLYPH_SEGS.forEach(sg => { glyphPathLen += Math.hypot(sg[2] - sg[0], sg[3] - sg[1]); });
     const P = [];
     const pushP = (x, y, z, size, zone, kind) => P.push({ x, y, z, size, zone, kind, seed: srand() * 100 });
-    // патч36: вертикальные искры-AMWA у стоек убраны — с ковра они смотрелись «кучей»; слово теперь наклонным половым ковром ниже
-    // патч37: AMWA равномерным сэмплингом по штрихам глифов на наклонной плоскости ~38° у основания каждой стойки
+    // патч53: AMWA ровно вертикально под картинами (без рампы 38°), равномерный масштаб букв, толстые штрихи
     CAVE_SLOTS.forEach(slot => {
       const secF = sectionAt(slot.z);
       const cxF = secF.cx + slot.side * Math.max(2.45, secF.hw - 2.55);
-      const Wm = 3.0 / glyphTotalW;              // ширина слова 3.0 м
-      const Hm = 1.45;                            // высота букв вдоль рампы, м
-      const tiltC = 0.788, tiltS = 0.616;         // cos/sin 38°
-      const bx = cxF - slot.side * (0.16 + Hm * tiltC), by = 0.07, bz = slot.z;
+      const S = 4.3 / glyphTotalW;                // равномерный масштаб: слово 4.3 м, буква ~1.17 м высотой (проп. 1:1)
+      const planeX = cxF - slot.side * 0.30, by = 0.15, bz = slot.z;
       GLYPH_SEGS.forEach(sg => {
         const dxU = sg[2] - sg[0], dyU = sg[3] - sg[1];
         const lenU = Math.hypot(dxU, dyU);
-        const n = Math.max(2, Math.round(460 * lenU / glyphPathLen));
-        const dxM = dxU * Wm, dyM = dyU * Hm, lenM = Math.hypot(dxM, dyM) || 1;
-        const perpX = -dyM / lenM, perpY = dxM / lenM;
+        const n = Math.max(2, Math.round(1320 * lenU / glyphPathLen));
+        const perpZ = (-dyU / lenU) * slot.side, perpY = dxU / lenU;
         for (let i = 0; i <= n; i++) {
           const t = i / n;
-          const gx = (sg[0] + dxU * t - glyphTotalW / 2) * Wm;
-          const gy = (sg[1] + dyU * t) * Hm;
-          const jt = (srand() - 0.5) * 0.03; // <=0.015 м перпендикулярно штриху
-          const lx2 = gx + perpX * jt, ly2 = gy + perpY * jt;
-          pushP(bx + slot.side * ly2 * tiltC,
-                by + ly2 * tiltS,
-                bz + slot.side * lx2 + (srand() - 0.5) * 0.006,
-                1.3 + srand() * 1.1, 0, 2);
+          const gz = (sg[0] + dxU * t - glyphTotalW / 2) * S;
+          const gy = (sg[1] + dyU * t) * S;
+          const jt = (srand() - 0.5) * 0.10; // толщина штриха: разброс ±0.05 м перпендикулярно штриху
+          pushP(planeX + (srand() - 0.5) * 0.01,
+                by + gy + perpY * jt,
+                bz + slot.side * gz + perpZ * jt,
+                2.1 + srand() * 1.5, 0, 2);
         }
       });
     });
@@ -1075,7 +1070,8 @@
           p.y += isFloorAmwa * uKick * max(0.0, sin(uBeatPhase * 2.0 - position.z * 0.35 - position.x * 0.15)) * 0.09; // патч40: буквы подпрыгивают на кик волной
           vec4 mv = modelViewMatrix * vec4(p, 1.0);
           float dist = max(0.5, -mv.z);
-          gl_PointSize = clamp(aSize * (0.03 + uAudio * 0.02) * uScale / dist, 1.0, 8.0);
+          float amwaBoost = 1.0 + step(1.5, aKind) * 0.55;
+          gl_PointSize = clamp(aSize * (0.03 + uAudio * 0.02) * uScale / dist * amwaBoost, 1.0, 12.0);
           vFade = smoothstep(70.0, 30.0, dist);
           gl_Position = projectionMatrix * mv;
         }`,
