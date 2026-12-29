@@ -1,0 +1,10 @@
+ПАТЧ 55 — сцена в Instagram/Telegram (WebView): прямой звук + gesture-unlock
+==============================================================================
+Проблема: во встроенных браузерах IG/Telegram WebAudio-контекст не просыпается, play() вне жеста запрещён, crossOrigin без CORS-заголовков может не грузить файл. Итог — сцены не было слышно.
+Что сделано:
+1) Детект WebView по UA (Instagram/Telegram/FB/wv/WebView) или нет AudioContext -> stageDirectOnly: сцена напрямую элементом, без захвата в граф; громкость element.volume.
+2) stageTryPlay55: первый жест (capture-фаза: pointer/touch/click/keydown/wheel) разблокирует элемент play()+pause(); дальше автоплей у выхода работает и в WebView.
+3) playsInline, скрытый элемент в DOM, crossOrigin только вне WebView,error-recovery пересозданием элемента.
+4) Дебаг: stageState=состояние/режим/unlock/prox%.
+Применение: поверх патча54, заменить js/gallery.js (styles.css приложен, не менялся).
+Тест: jsdom 31/31 PASS. Статус: NOT ACCEPTED до проверки владельцем в IG/Telegram.

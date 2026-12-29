@@ -3434,6 +3434,8 @@
   /* стадийный трек «Прогон»: при приближении к сцене нарастает, остальная музыка затухает */
   let stageAudio = null, stageProx = 0, stageDuckBase = null, stageGestured = false;
   let stageGainNode = null; // патч52: громкость сцены через WebAudio (iOS игнорирует element.volume)
+  let stageDirectOnly55 = false, stageUnlocked55 = false, stageErrRetried55 = false; // патч55: WebView (IG/Telegram) — прямой звук без захвата
+  try { const ua55 = navigator.userAgent || ''; if (/Instagram|FBAN|FBAV|FB_IAB|Telegram|MicroMessenger|; wv\)|WebView/i.test(ua55) || !(window.AudioContext || window.webkitAudioContext)) stageDirectOnly55 = true; } catch (e) {}
   const stagePlaylist = ["Посол-Прогон.mp3", "ПосоЛосоП - Авторитет.mp3", "AMWA - Гены.mp3", "AMWAPOSOL - FULL.mp3", "AMWAPOSOL - Можно.mp3", "AMWAREMIX Плавно.mp3", "AMWAREMIX ПЛАВНО2.mp3", "ПосоЛосоП - Amwa.mp3", "ПосоЛосоП - Intro.mp3", "ПосоЛосоП - Альянс.mp3", "ПосоЛосоП - Аминь.mp3", "ПосоЛосоП - Ауф.mp3", "ПосоЛосоП - Блаж.mp3", "Посолосоп - Валюм.m4a", "ПосоЛосоП - Вещай.mp3", "ПосоЛосоП - Вчерашний.mp3", "ПосоЛосоП - Доброе утро.mp3", "ПосоЛосоП - Итак.mp3", "ПосоЛосоП - Картина мира.mp3", "ПосоЛосоП - Колесо.mp3", "ПосоЛосоП - Магдалена.mp3", "Посолосоп - Момент.m4a", "ПосоЛосоП - На встречу.mp3", "Посолосоп - На Плаву.m4a", "ПосоЛосоП - Не будет.mp3", "Посолосоп - Не Знаю.mp3", "Посолосоп - Один.mp3", "ПосоЛосоП - Оущет.mp3", "ПосоЛосоП - Помни.mp3", "ПосоЛосоП - Понятие.mp3", "ПосоЛосоП - Посол.mp3", "Посолосоп - Правда.m4a", "ПосоЛосоП - Приветствие.mp3", "ПосоЛосоП - Проектор.mp3", "Посолосоп - Свой Мир.mp3", "ПосоЛосоП - Связь.mp3", "Посолосоп - Сильнейший.mp3", "Посолосоп - Солнц.mp3", "ПосоЛосоП - Я не злой.mp3", "ПосоЛосоП - Я.mp3", "Посолосоп - Ясность.m4a", "ПосоЛосоП-Сигма 2.mp3", "ПосоЛосоП-Сигма.mp3"];
   let stageIdx = 0;
   function stageSetTrack(i) {
@@ -3444,29 +3446,49 @@
     if (stageAudio) return;
     try {
       stageAudio = new Audio();
-      try { stageAudio.crossOrigin = 'anonymous'; } catch (e) { /* ignore */ } // патч38: для Web Audio анализа
+      if (!stageDirectOnly55) { try { stageAudio.crossOrigin = 'anonymous'; } catch (e) { /* ignore */ } } // патч38/55: CORS нужен только WebAudio-захвату; WebView — прямой путь без crossorigin
+      try { stageAudio.playsInline = true; } catch (e) { /* ignore */ } // патч55: WKWebView (Instagram/Telegram на iOS)
+      try { stageAudio.setAttribute('playsinline', ''); } catch (e) { /* ignore */ }
+      try { if (document.body && !stageAudio.parentNode) { stageAudio.style.display = 'none'; document.body.appendChild(stageAudio); } } catch (e) { /* ignore */ } // патч55: часть WebView играет только присоединённый к DOM элемент
       stageAudio.preload = 'auto'; stageAudio.volume = 0;
       stageSetTrack(0);
       stageAudio.addEventListener('ended', () => {
         stageSetTrack(stageIdx + 1);
-        if (stageProx > 0.03 && (stageGestured || cityAudioInit)) { const pr2 = stageAudio.play(); if (pr2 && pr2.catch) pr2.catch(() => {}); }
+        if (stageProx > 0.03 && (stageGestured || cityAudioInit)) stageTryPlay55(false); // патч55
+      });
+      stageAudio.addEventListener('error', () => { // патч55: файл не загрузился (CORS/сеть/WebView) — один раз пересоздаём элемент напрямую
+        if (stageDirectOnly55 || stageErrRetried55) return;
+        stageErrRetried55 = true; stageDirectOnly55 = true;
+        try { if (stageAudio.parentNode) stageAudio.parentNode.removeChild(stageAudio); } catch (e) {}
+        stageAudio = null; ensureStageAudio();
       });
     } catch (e) { stageAudio = null; }
+  }
+  function stageTryPlay55(inGesture) { // патч55: единый запуск сцены; в жесте — с unlock-трюком для WebView
+    if (!stageAudio || !stageAudio.paused) return;
+    const should55 = stageProx > 0.03 || (camera && camera.position && camera.position.z > 55);
+    if (!should55 && (!inGesture || stageUnlocked55)) return;
+    try {
+      const pr = stageAudio.play();
+      if (pr && typeof pr.then === 'function') pr.then(() => { stageUnlocked55 = true; if (!(stageProx > 0.03 || (camera && camera.position && camera.position.z > 55))) { try { stageAudio.pause(); } catch (e) {} } }, () => {});
+      else stageUnlocked55 = true;
+    } catch (e) { /* ignore */ }
   }
   try {
     const stageGestureUnlock54 = () => { // патч54: play() и resume() — строго внутри жеста, иначе iOS/Android режут звук
       stageGestured = true; ensureStageAudio();
       try {
-        if (stageAudio && (stageProx > 0.03 || (camera && camera.position && camera.position.z > 55)) && stageAudio.paused) { const pr = stageAudio.play(); if (pr && pr.catch) pr.catch(() => {}); }
+        stageTryPlay55(true); // патч55: unlock-трюк в жесте
         if (beatCtx && beatCtx.state === 'suspended' && beatCtx.resume) { const pr = beatCtx.resume(); if (pr && pr.catch) pr.catch(() => {}); if (pr && pr.then) { try { pr.then(() => ensureStageCapture()); } catch (e) {} } }
       } catch (e) { /* ignore */ }
     };
-    document.addEventListener('pointerdown', stageGestureUnlock54, { passive: true });
-    document.addEventListener('keydown', stageGestureUnlock54);
-    document.addEventListener('wheel', stageGestureUnlock54, { passive: true }); // патч42: скролл — тоже жест для сцены
-    document.addEventListener('touchstart', stageGestureUnlock54, { passive: true });
-    document.addEventListener('touchend', stageGestureUnlock54, { passive: true }); // патч54: iOS местами будит AudioContext только на touchend
-    ['pointerdown', 'keydown', 'touchstart', 'touchend', 'wheel'].forEach(ev => { try { document.addEventListener(ev, () => initBeatAnalysis(), { passive: true }); } catch (e) {} }); // патч42+54: beat-контекст рождается внутри жеста
+    document.addEventListener('pointerdown', stageGestureUnlock54, { capture: true, passive: true }); // патч55: capture — срабатывает раньше всех, stopPropagation кнопок не страшен
+    document.addEventListener('keydown', stageGestureUnlock54, { capture: true });
+    document.addEventListener('wheel', stageGestureUnlock54, { capture: true, passive: true }); // патч42: скролл — тоже жест для сцены
+    document.addEventListener('touchstart', stageGestureUnlock54, { capture: true, passive: true });
+    document.addEventListener('touchend', stageGestureUnlock54, { capture: true, passive: true }); // патч54: iOS местами будит AudioContext только на touchend
+    document.addEventListener('click', stageGestureUnlock54, { capture: true }); // патч55: WebView местами не шлёт pointer-событий
+    ['pointerdown', 'keydown', 'touchstart', 'touchend', 'wheel', 'click'].forEach(ev => { try { document.addEventListener(ev, () => initBeatAnalysis(), { capture: true, passive: true }); } catch (e) {} }); // патч42+54+55: beat-контекст рождается внутри жеста (capture)
   } catch (e) { /* ignore */ }
   function updateStageAudio() {
     try {
@@ -3480,10 +3502,10 @@
       stageProx += (target - stageProx) * Math.min(1, dtS * 2.2 + 0.001);
       if (stageProx < 0.002) stageProx = 0;
       const stageVol54 = Math.pow(stageProx, 0.9) * 0.95; // патч54: громче у выхода (была pow1.15*0.92)
-      const graphLive54 = beatStageHooked && stageGainNode && beatCtx && beatCtx.state === 'running'; // патч54: фейд через gain — только когда граф реально звучит
+      const graphLive54 = beatStageHooked && stageGainNode && beatCtx && beatCtx.state === 'running' && !stageDirectOnly55; // патч54+55: фейд через gain — только живой граф и не WebView
       if (graphLive54) { try { stageGainNode.gain.setTargetAtTime(stageVol54, beatCtx.currentTime, 0.09); stageAudio.volume = 1; } catch (e) {} }
       else stageAudio.volume = stageVol54; // патч54: граф не захвачен/контекст спит — элемент играет напрямую и слышен
-      if ((stageGestured || cityAudioInit) && (stageProx > 0.03 || (camera && camera.position && camera.position.z > 55)) && stageAudio.paused) { const pr = stageAudio.play(); if (pr && pr.catch) pr.catch(() => {}); } // патч42: автоплей у выхода
+      if ((stageGestured || cityAudioInit) && stageAudio.paused) stageTryPlay55(false); // патч42+55: автоплей у выхода после gesture-разблокировки
       if (stageProx <= 0.001 && !stageAudio.paused) stageAudio.pause();
       const duckTargets = [];
       if (window.GalPlayer && GalPlayer.audio) duckTargets.push(GalPlayer.audio);
@@ -4452,6 +4474,7 @@ function updateCrowd() {
   let beatBass = 0, beatMid = 0, beatPhase = 0;
 function ensureStageCapture() { // патч54: элемент сцены уходит в WebAudio только когда контекст реально running
     if (!beatCtx || !beatAnalyser || beatStageHooked || !stageAudio) return;
+    if (stageDirectOnly55) return; // патч55: WebView — только прямой звук
     if (beatCtx.state !== 'running') return; // suspended-контекст глушит захваченный элемент в ноль — прямой звук лучше тишины
     try {
       const src = beatCtx.createMediaElementAudioSource(stageAudio);
@@ -5473,7 +5496,7 @@ function updateClubLights(t) { // патч47: клубный свет в бит 
         grain: postMat ? postMat.uniforms.uGrain.value : -1, bloom: postMat && postMat.uniforms.uBloom ? postMat.uniforms.uBloom.value : -1,
         reveal: postMat ? postMat.uniforms.uReveal.value : -1,
         loadedTex: exhibits.filter(e => e.loaded).length,
-        dither: distTotal, distMax: +distMaxInfl.toFixed(3), distOn: !!distObj, cityOn: !!cityGroup, pile: pileTotal, crowd: crowdTotal, souls: (soulPoints && soulPoints.geometry && soulPoints.geometry.attributes && soulPoints.geometry.attributes.position) ? soulPoints.geometry.attributes.position.count : 0, flames: (flamePoints && flamePoints.geometry && flamePoints.geometry.attributes && flamePoints.geometry.attributes.position) ? flamePoints.geometry.attributes.position.count : 0, beatBass: +beatBass.toFixed(3), beatSnare: +beatSnare.toFixed(3), beatCount: beatCounter, beatMid: +beatMid.toFixed(3), beatSrc: beatSrcName, shells: crowdTotal, glowOn: !!glowMesh, shellErr: (typeof window !== 'undefined' && window.__shellErr32) || null, cathedralOn: !!cathedralGroup, performerOn: !!performerGrp, mistOn: !!mistMat, planarOn: !!(waterMat && waterMat.uniforms.uUseRefl && waterMat.uniforms.uUseRefl.value > 0.5), // патч39: debug + beat-поля выше
+        dither: distTotal, distMax: +distMaxInfl.toFixed(3), distOn: !!distObj, cityOn: !!cityGroup, pile: pileTotal, crowd: crowdTotal, souls: (soulPoints && soulPoints.geometry && soulPoints.geometry.attributes && soulPoints.geometry.attributes.position) ? soulPoints.geometry.attributes.position.count : 0, flames: (flamePoints && flamePoints.geometry && flamePoints.geometry.attributes && flamePoints.geometry.attributes.position) ? flamePoints.geometry.attributes.position.count : 0, beatBass: +beatBass.toFixed(3), beatSnare: +beatSnare.toFixed(3), beatCount: beatCounter, beatMid: +beatMid.toFixed(3), beatSrc: beatSrcName, stageState: (stageAudio ? (stageAudio.paused ? 'paused' : 'play') : 'none') + '/' + (stageDirectOnly55 ? 'direct' : 'graph') + '/' + (stageUnlocked55 ? 'unl' : 'lock') + '/' + Math.round(stageProx * 100), shells: crowdTotal, glowOn: !!glowMesh, shellErr: (typeof window !== 'undefined' && window.__shellErr32) || null, cathedralOn: !!cathedralGroup, performerOn: !!performerGrp, mistOn: !!mistMat, planarOn: !!(waterMat && waterMat.uniforms.uUseRefl && waterMat.uniforms.uUseRefl.value > 0.5), // патч39: debug + beat-поля выше
         camPos: camera ? [camera.position.x, camera.position.y, camera.position.z] : null,
         ex0: (exhibits[0] && exhibits[0].group) ? [exhibits[0].group.position.x, exhibits[0].group.position.y, exhibits[0].group.position.z] : null,
       };
