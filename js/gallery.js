@@ -436,9 +436,9 @@
   const DARK_FOG = null; // инициализируются в initThree (нужен THREE.Color)
   let fogDark = null, fogLight = null;
   const PRESETS = {
-    ultra: { dpr: 2, shadows: true, shadowSize: 2048, post: true, samples: 4, particles: 3600 },
-    high: { dpr: 1.75, shadows: true, shadowSize: 1024, post: true, samples: 2, particles: 2000 },
-    mobile: { dpr: 1.4, shadows: false, shadowSize: 0, post: false, samples: 0, particles: 1000 },
+    ultra: { dpr: 2, shadows: true, shadowSize: 2048, post: true, samples: 4, particles: 5400 },
+    high: { dpr: 1.75, shadows: true, shadowSize: 1024, post: true, samples: 2, particles: 3600 },
+    mobile: { dpr: 1.4, shadows: false, shadowSize: 0, post: false, samples: 0, particles: 2000 },
   };
 
   /* --- параметрическое сечение зала: центр, ширина, высота и глубина ниш меняются по маршруту --- */
@@ -687,7 +687,7 @@
     });
     // красная дорожка-ось маршрута: к свету переходит в золотую
     const rpos = [], rcol = [], ruv = [], ridx = [];
-    const cDark = new THREE.Color(0x7e1a22), cLight = new THREE.Color(0xb99c5e), cWetRed = new THREE.Color(0xc22433);
+    const cDark = new THREE.Color(0xa82633), cLight = new THREE.Color(0xb99c5e), cWetRed = new THREE.Color(0xc22433);
     secs.forEach((e, k) => {
       const c = _c1 ? _c1.copy(cDark).lerp(cLight, zoneFactor(e.z)) : new THREE.Color().copy(cDark).lerp(cLight, zoneFactor(e.z));
       const cfR = cityFactor(e.z); if (cfR > 0) c.lerp(cWetRed, cfR * 0.96); // в городе ковёр остаётся тёмно-красным и ведёт к сцене
@@ -707,7 +707,7 @@
     const carpetTex = canvasTex(carpetCv, true, 8);
     carpetTex.wrapS = carpetTex.wrapT = THREE.RepeatWrapping;
     if (carpetTex.repeat && carpetTex.repeat.set) carpetTex.repeat.set(2, 1); // UV уже идёт по длине (z*0.2): без ×8 тайлинг не даёт полос на крупном плане
-    const runnerMat = new THREE.MeshStandardMaterial({ vertexColors: true, map: carpetTex, bumpMap: carpetTex, bumpScale: 0.45, roughness: 0.88, metalness: 0.0, envMapIntensity: 0.5, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+    const runnerMat = new THREE.MeshStandardMaterial({ vertexColors: true, map: carpetTex, bumpMap: carpetTex, bumpScale: 0.45, roughness: 0.88, metalness: 0.0, envMapIntensity: 0.85, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
     const runner = new THREE.Mesh(rgeo, runnerMat);
     runner.receiveShadow = true;
     scene.add(runner);
@@ -917,7 +917,7 @@
       const mat = new THREE.ShaderMaterial({
         uniforms: {
           uTime: { value: 0 }, uIntensity: { value: 0.30 + zoneFactor(z) * 0.20 }, uAudio: { value: 0 },
-          uColor: { value: new THREE.Color(z < 84 ? 0xd98a5a : 0xf0dcb0) },
+          uColor: { value: new THREE.Color(z < 56 ? 0xaec6dd : z < 84 ? 0xd9b48a : 0xf0dcb0) },
         },
         vertexShader: `
           varying vec2 vUv; varying vec3 vN; varying vec3 vV;
@@ -964,18 +964,18 @@
     const pushP = (x, y, z, size, zone, kind) => P.push({ x, y, z, size, zone, kind, seed: srand() * 100 });
     CAVE_SLOTS.forEach(slot => {
       const sec = sectionAt(slot.z);
-      const cxL = sec.cx + slot.side * Math.max(2.55, sec.hw - 3.05);
-      for (let i = 0; i < 150; i++) {
+      const cxL = sec.cx + slot.side * Math.max(2.45, sec.hw - 2.55); // патч26: стоящие буквы у основания стойки со стороны дорожки
+      for (let i = 0; i < 280; i++) {
         const pt = letterPts[(srand() * letterPts.length) | 0];
-        const u = clamp(pt[0] + (srand() - 0.5) * 0.02, 0, 1);
-        const v = clamp(pt[1] + (srand() - 0.5) * 0.03, 0, 1);
-        pushP(cxL + slot.side * (0.5 - v) * 1.35 + (srand() - 0.5) * 0.05,
-              0.07 + srand() * 0.05,
-              slot.z + slot.side * (u - 0.5) * 2.7 + (srand() - 0.5) * 0.05,
-              0.85 + srand() * 0.9, 0, 1);
+        const u = clamp(pt[0] + (srand() - 0.5) * 0.015, 0, 1);
+        const v = clamp(pt[1] + (srand() - 0.5) * 0.02, 0, 1);
+        pushP(cxL + (srand() - 0.5) * 0.06,
+              0.10 + (1 - v) * 1.05 + (srand() - 0.5) * 0.04,
+              slot.z + slot.side * (u - 0.5) * 2.45 + (srand() - 0.5) * 0.05,
+              0.9 + srand() * 0.9, 0, 1);
       }
     });
-    for (let i = 0; i < 950; i++) {
+    for (let i = 0; i < 700; i++) {
       const z = 2 + srand() * 76, sec = sectionAt(z), side = srand() < 0.5 ? -1 : 1;
       pushP(sec.cx + side * (1.9 + srand() * Math.max(0.4, sec.hw - 2.4)), 0.25 + srand() * 3.4, z, 0.4 + srand() * 0.8, zoneFactor(z), 0);
     }
@@ -1109,9 +1109,9 @@
     // патч24: стойки пещеры — матовый чёрный металл, стальные тросы, красные LED, морозное стекло панели
     const standMat = new THREE.MeshStandardMaterial({ color: 0x111114, roughness: 0.42, metalness: 0.85, envMapIntensity: 1.0 });
     const steelCableMat = new THREE.MeshStandardMaterial({ color: 0x8a939e, roughness: 0.32, metalness: 0.95, envMapIntensity: 1.2 });
-    const ledMat = new THREE.MeshBasicMaterial({ color: 0xff2038 });
-    const topLampMat = new THREE.MeshBasicMaterial({ color: 0xffe3b0 });
-    const glassMat = new THREE.MeshPhysicalMaterial({ color: 0xcfe0ea, roughness: 0.16, metalness: 0.0, transparent: true, opacity: 0.38, envMapIntensity: 1.4 });
+    const ledMat = new THREE.MeshStandardMaterial({ color: 0x33060a, emissive: 0xff2038, emissiveIntensity: 1.3, roughness: 0.4, metalness: 0.1 });
+    const topLampMat = new THREE.MeshStandardMaterial({ color: 0x4a3d28, emissive: 0xffd9a0, emissiveIntensity: 1.5, roughness: 0.5, metalness: 0.1 });
+    const glassMat = new THREE.MeshPhysicalMaterial({ color: 0x6d828f, roughness: 0.12, metalness: 0.0, transparent: true, opacity: 0.34, envMapIntensity: 0.9 });
     const glassHitMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.0, depthWrite: false });
     const mediaIconTex = (() => {
       const ic = makeCanvas(512, 128), ig = ic.getContext('2d');
@@ -1145,7 +1145,7 @@
         ex.baseScale = bbScale;
         ex.approachDist = 3.0 * bbScale;
         ex.cityBillboard = emb ? 'free' : (idx % 3 === 1 ? 'free' : 'facade');
-        const px2 = emb ? 7.4 : 8.55;
+        const px2 = emb ? 8.75 : 8.95; // патч25: вплотную к фасадам, не парят над улицей
         group.position.set(sec.cx + ex.side * px2, ex.yc, ex.z);
         group.rotation.set(0, pathYaw + (ex.side < 0 ? Math.PI / 2 : -Math.PI / 2) + (srand() - 0.5) * 0.015, 0);
       } else { ex.baseScale = 1; ex.approachDist = 3.0; }
@@ -1259,7 +1259,7 @@
           pillar.castShadow = true; pillar.receiveShadow = true;
           pillar.position.set(s2 * pilX0, 0, -0.1);
           group.add(pillar); standPillars.push(pillar);
-          const led = new THREE.Mesh(new THREE.BoxGeometry(0.04, 1, 0.04), ledMat);
+          const led = new THREE.Mesh(new THREE.BoxGeometry(0.022, 1, 0.022), ledMat);
           led.position.set(s2 * pilX0 - s2 * 0.14, 0, 0.03);
           group.add(led); standLeds.push(led);
           const foot = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.09, 0.62), standMat);
@@ -1267,7 +1267,7 @@
           foot.receiveShadow = true;
           group.add(foot); standFeet.push(foot);
         });
-        topLamp = new THREE.Mesh(new THREE.BoxGeometry(ex.w + 0.2, 0.06, 0.06), topLampMat);
+        topLamp = new THREE.Mesh(new THREE.BoxGeometry(ex.w + 0.2, 0.035, 0.035), topLampMat);
         topLamp.position.set(0, ex.h / 2 + 0.3, 0.16);
         group.add(topLamp);
         mediaBar = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.36, 0.07), glassMat);
@@ -1285,6 +1285,13 @@
           hit.renderOrder = 6;
           group.add(hit); mediaHits.push(hit); mediaHitMeshes.push(hit);
         });
+        if (idx % 2 === 0) {
+          const secL = sectionAt(ex.z);
+          const plCave = new THREE.PointLight(0xffd9b0, 15, 13, 1.9);
+          plCave.position.set(secL.cx + ex.side * (secL.hw - 3.1), ex.yc + 0.2, ex.z);
+          plCave.userData.base = 15;
+          zoneLights.push(plCave); scene.add(plCave);
+        }
       }
       scene.add(group);
       group.updateMatrixWorld(true);
@@ -1314,9 +1321,9 @@
           const standTop = dh / 2 + 0.62, standBot = -ex.yc + 0.02, standLen = Math.max(0.5, standTop - standBot);
           const pilX = Math.min(newW / 2 + 0.28, 1.82);
           standPillars.forEach(p2 => { const sx = Math.sign(p2.position.x || 1); p2.position.x = sx * pilX; p2.position.y = (standTop + standBot) / 2; p2.scale.set(1, standLen, 1); });
-          standLeds.forEach(l2 => { const sx = Math.sign(l2.position.x || 1); l2.position.x = sx * (pilX - 0.14); l2.position.y = (standTop + standBot) / 2; l2.scale.set(1, standLen * 0.82, 1); });
+          standLeds.forEach(l2 => { const sx = Math.sign(l2.position.x || 1); l2.position.x = sx * (pilX - 0.14); l2.position.y = (standTop + standBot) / 2; l2.scale.set(1, standLen * 0.40, 1); });
           standFeet.forEach(f2 => { f2.position.x = Math.sign(f2.position.x || 1) * pilX; });
-          if (topLamp) { topLamp.position.y = dh / 2 + 0.34; topLamp.scale.set(newW / Math.max(0.1, ex.w + 0.2), 1, 1); }
+          if (topLamp) { topLamp.position.y = dh / 2 + 0.26; topLamp.scale.set(newW / Math.max(0.1, ex.w + 0.2), 1, 1); }
           if (mediaBar) {
             const barY = -(dh / 2 + 0.72);
             mediaBar.position.y = barY;
@@ -2007,27 +2014,32 @@
       cathedralGroup.position.set(axisX, 0, 202);
       cathedralGroup.scale.set(1.08, 1.08, 1.08);
       cityGroup.add(cathedralGroup);
-      const cathSpot = new THREE.SpotLight(0xffd9a8, 900, 170, 0.5, 0.45, 1.4);
+      const cathSpot = new THREE.SpotLight(0xffd9a8, 300, 170, 0.55, 0.5, 1.4);
       cathSpot.position.set(axisX - 18, 4, 168);
       cathSpot.target.position.set(axisX, 42, 202);
       cityGroup.add(cathSpot); cityGroup.add(cathSpot.target);
-      const cathSpot2 = new THREE.SpotLight(0xffe2b8, 700, 170, 0.5, 0.5, 1.4);
+      const cathSpot2 = new THREE.SpotLight(0xffe2b8, 230, 170, 0.55, 0.55, 1.4);
       cathSpot2.position.set(axisX + 18, 4, 168);
       cathSpot2.target.position.set(axisX, 42, 202);
       cityGroup.add(cathSpot2); cityGroup.add(cathSpot2.target);
       const G = cathedralGroup;
+      // патч25: светлый известняк без «кирпичной» текстуры, красный полированный гранит, тёмная бронза рельефа
+      const cathStoneMat = new THREE.MeshStandardMaterial({ color: 0xd9cfb8, roughness: 0.88, metalness: 0.0, envMapIntensity: 0.5, bumpMap: cityNoiseTexture(), bumpScale: 0.06, fog: false });
+      const cathGraniteMat = new THREE.MeshPhysicalMaterial({ color: 0x74353c, roughness: 0.32, metalness: 0.05, envMapIntensity: 1.15, clearcoat: 0.5, clearcoatRoughness: 0.35, fog: false });
+      const cathReliefMat = new THREE.MeshStandardMaterial({ color: 0x4d3b26, roughness: 0.52, metalness: 0.85, envMapIntensity: 0.9, fog: false });
+      const cathDarkGlassMat = new THREE.MeshStandardMaterial({ color: 0x1a2733, roughness: 0.18, metalness: 0.2, envMapIntensity: 1.5, fog: false });
       fbox(G, 54, 1.0, 46, 0, 0.5, 0, graniteMat);
       fbox(G, 50, 1.0, 42, 0, 1.5, 0, graniteMat);
       fbox(G, 46, 1.4, 38, 0, 2.7, 0, graniteMat);
-      fbox(G, 40, 25, 34, 0, 15.9, 0, wallMat);
+      fbox(G, 40, 25, 34, 0, 15.9, 0, cathStoneMat);
       fbox(G, 40.6, 3, 34.6, 0, 4.9, 0, graniteMat);
       fbox(G, 41.6, 1.8, 35.6, 0, 29.3, 0, marbleMat);
-      fbox(G, 35, 8, 29, 0, 34.2, 0, wallMat);
+      fbox(G, 35, 8, 29, 0, 34.2, 0, cathStoneMat);
       fbox(G, 36.4, 1.3, 30.4, 0, 38.85, 0, marbleMat);
-      const drumBase = new THREE.Mesh(new THREE.CylinderGeometry(9.6, 9.9, 3, 8), wallMat);
+      const drumBase = new THREE.Mesh(new THREE.CylinderGeometry(9.6, 9.9, 3, 8), cathStoneMat);
       drumBase.position.set(0, 41.0, 0); drumBase.rotation.y = Math.PI / 8;
       drumBase.castShadow = true; G.add(drumBase);
-      const drum = new THREE.Mesh(new THREE.CylinderGeometry(8.2, 8.6, 8.5, 28), wallMat);
+      const drum = new THREE.Mesh(new THREE.CylinderGeometry(8.2, 8.6, 8.5, 28), cathStoneMat);
       drum.position.set(0, 46.75, 0); drum.castShadow = true; G.add(drum);
       const domeProfile = [[8.6, 0], [8.75, 1.0], [8.55, 2.6], [8.0, 4.6], [7.0, 6.8], [5.7, 8.8], [4.3, 10.6], [3.0, 12.0], [2.35, 13.0]]
         .map(p => new THREE.Vector2(p[0], p[1]));
@@ -2040,9 +2052,9 @@
       fbox(G, 0.16, 3.6, 0.16, 0, 70.6, 0, goldMat);
       fbox(G, 1.7, 0.16, 0.16, 0, 71.0, 0, goldMat);
       [[-14.3, -11.3], [14.3, -11.3], [-14.3, 11.3], [14.3, 11.3]].forEach(cn => {
-        const d = new THREE.Mesh(new THREE.CylinderGeometry(3.3, 3.6, 3.6, 18), wallMat);
+        const d = new THREE.Mesh(new THREE.CylinderGeometry(3.3, 3.6, 3.6, 18), cathStoneMat);
         d.position.set(cn[0], 41.6, cn[1]); d.castShadow = true; G.add(d);
-        const sd = new THREE.Mesh(new THREE.LatheGeometry(domeProfile.map(p => new THREE.Vector2(p.x * 0.42, p.y * 0.42)), 24), bronzeMat);
+        const sd = new THREE.Mesh(new THREE.LatheGeometry(domeProfile.map(p => new THREE.Vector2(p.x * 0.42, p.y * 0.42)), 24), goldMat);
         sd.position.set(cn[0], 43.4, cn[1]); sd.castShadow = true; G.add(sd);
         fbox(G, 0.1, 1.8, 0.1, cn[0], 49.6, cn[1], goldMat);
         fbox(G, 0.9, 0.1, 0.1, cn[0], 49.9, cn[1], goldMat);
@@ -2095,8 +2107,8 @@
       }
       portico(-1, 'z'); portico(1, 'z'); portico(-1, 'x'); portico(1, 'x');
       const ncol = porticoCols.length;
-      const colsMesh = new THREE.InstancedMesh(colGeo, marbleMat, Math.max(1, ncol));
-      const capsMesh = new THREE.InstancedMesh(capGeo2, marbleMat, Math.max(1, ncol));
+      const colsMesh = new THREE.InstancedMesh(colGeo, cathGraniteMat, Math.max(1, ncol));
+      const capsMesh = new THREE.InstancedMesh(capGeo2, cathGraniteMat, Math.max(1, ncol));
       const dummy = new THREE.Object3D();
       porticoCols.forEach((c, i) => {
         dummy.position.set(c.x, c.y, c.z);
@@ -2122,6 +2134,47 @@
         dummy.updateMatrix(); smallMesh.setMatrixAt(i, dummy.matrix);
       });
       G.add(smallMesh);
+      /* патч25: колоннада барабана (красный гранит) между окнами, балюстрада со статуями, бронзовый рельеф фронтона */
+      {
+        const drumColGeo = new THREE.CylinderGeometry(0.40, 0.44, 6.4, 12);
+        const drumCols = new THREE.InstancedMesh(drumColGeo, cathGraniteMat, 16);
+        for (let i = 0; i < 16; i++) {
+          const a = (i / 16) * Math.PI * 2 + Math.PI / 16;
+          dummy.position.set(Math.sin(a) * 9.0, 47.6, Math.cos(a) * 9.0);
+          dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
+          drumCols.setMatrixAt(i, dummy.matrix);
+        }
+        drumCols.castShadow = true; G.add(drumCols);
+        const plat = new THREE.Mesh(new THREE.CylinderGeometry(10.0, 9.8, 0.6, 32), cathStoneMat);
+        plat.position.set(0, 50.9, 0); plat.castShadow = true; G.add(plat);
+        const balRing = new THREE.Mesh(new THREE.TorusGeometry(9.5, 0.20, 8, 40), cathStoneMat);
+        balRing.rotation.x = Math.PI / 2; balRing.position.set(0, 51.55, 0); G.add(balRing);
+        const balGeoS = new THREE.CylinderGeometry(0.07, 0.09, 0.95, 6);
+        const bals = new THREE.InstancedMesh(balGeoS, cathStoneMat, 36);
+        for (let i = 0; i < 36; i++) {
+          const a = (i / 36) * Math.PI * 2;
+          dummy.position.set(Math.sin(a) * 9.5, 51.05, Math.cos(a) * 9.5);
+          dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
+          bals.setMatrixAt(i, dummy.matrix);
+        }
+        G.add(bals);
+        for (let i = 0; i < 12; i++) {
+          const a = (i / 12) * Math.PI * 2 + Math.PI / 12;
+          const st = new THREE.Group();
+          st.position.set(Math.sin(a) * 9.5, 51.2, Math.cos(a) * 9.5);
+          st.rotation.y = a;
+          const robe = new THREE.Mesh(new THREE.CylinderGeometry(0.20, 0.46, 1.7, 10), cathReliefMat); robe.position.y = 0.85; st.add(robe);
+          const chest = new THREE.Mesh(new THREE.SphereGeometry(0.30, 10, 8), cathReliefMat); chest.position.y = 1.82; chest.scale.set(1, 1.15, 0.85); st.add(chest);
+          const headS = new THREE.Mesh(new THREE.SphereGeometry(0.20, 10, 8), cathReliefMat); headS.position.y = 2.30; st.add(headS);
+          const armS = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 1.05, 8), cathReliefMat); armS.position.set(0.36, 1.98, 0.06); armS.rotation.z = -0.85; st.add(armS);
+          G.add(st);
+        }
+        const relShape = new THREE.Shape();
+        relShape.moveTo(-11, 0); relShape.lineTo(11, 0); relShape.lineTo(0, 2.5); relShape.lineTo(-11, 0);
+        const rel = new THREE.Mesh(new THREE.ExtrudeGeometry(relShape, { depth: 0.22, bevelEnabled: false }), cathReliefMat);
+        rel.position.set(0, 16.78, -22.28); rel.rotation.y = Math.PI;
+        G.add(rel);
+      }
       /* окна собора (локальные инстансы) */
       const winL = [];
       for (let i = 0; i < 16; i++) {
@@ -2138,8 +2191,14 @@
         winL.push({ x: 20.06, y: 13, z: wz, ry: Math.PI / 2, sx: 1.6, sy: 5, lit: wz === 0 });
       }
       const cGlass = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color: 0xffffff }), Math.max(1, winL.length));
+      const cFrame = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshStandardMaterial({ color: 0xe8dfca, roughness: 0.85, metalness: 0.0, fog: false }), Math.max(1, winL.length));
       const cCol = new THREE.Color();
       winL.forEach((w, i) => {
+        const nwx = Math.sin(w.ry), nwz = Math.cos(w.ry);
+        dummy.position.set(w.x - nwx * 0.05, w.y, w.z - nwz * 0.05);
+        dummy.rotation.set(0, w.ry, 0);
+        dummy.scale.set(w.sx + 0.45, w.sy + 0.45, 1);
+        dummy.updateMatrix(); cFrame.setMatrixAt(i, dummy.matrix);
         dummy.position.set(w.x, w.y, w.z);
         dummy.rotation.set(0, w.ry, 0);
         dummy.scale.set(w.sx, w.sy, 1);
@@ -2148,7 +2207,7 @@
         cGlass.setColorAt(i, cCol);
       });
       if (cGlass.instanceColor) cGlass.instanceColor.needsUpdate = true;
-      G.add(cGlass);
+      G.add(cFrame); G.add(cGlass);
     })();
     /* --- сцена --- */
     const stageParts = [];
@@ -2506,10 +2565,10 @@
         const du = dirOf(axU, azU);
         const el = [sh[0] + du[0] * 0.30, sh[1] + du[1] * 0.30, sh[2] + du[2] * 0.30];
         return [
-          { geo: new THREE.SphereGeometry(0.075, 10, 8), x: sh[0], y: sh[1], z: sh[2] },
-          { geo: segG(0.055, 0.047, 0.30, axU, azU), x: sh[0], y: sh[1], z: sh[2] },
-          { geo: new THREE.SphereGeometry(0.046, 10, 8), x: el[0], y: el[1], z: el[2] },
-          { geo: segG(0.045, 0.036, foreLen, axF, azF), x: el[0], y: el[1], z: el[2] },
+          { geo: new THREE.SphereGeometry(0.082, 10, 8), x: sh[0], y: sh[1], z: sh[2] },
+          { geo: segG(0.063, 0.053, 0.30, axU, azU), x: sh[0], y: sh[1], z: sh[2] },
+          { geo: new THREE.SphereGeometry(0.051, 10, 8), x: el[0], y: el[1], z: el[2] },
+          { geo: segG(0.052, 0.042, foreLen, axF, azF), x: el[0], y: el[1], z: el[2] },
         ];
       };
       const handPartsFor = (side, axU, azU, axF, azF, foreLen) => {
@@ -2536,9 +2595,11 @@
         parts.push({ geo: tg, x: wr[0] + df[0] * 0.042 - w[0] * side * 0.018, y: wr[1] + df[1] * 0.042 - w[1] * side * 0.018, z: wr[2] + df[2] * 0.042 });
         return parts;
       };
-      const torsoProfile = [[0.02, 0.80], [0.150, 0.84], [0.182, 0.94], [0.172, 1.04], [0.166, 1.14], [0.176, 1.26], [0.186, 1.38], [0.178, 1.46], [0.135, 1.53], [0.055, 1.57]]
+      const torsoProfile = [[0.02, 0.80], [0.165, 0.84], [0.198, 0.94], [0.188, 1.04], [0.182, 1.14], [0.190, 1.26], [0.198, 1.38], [0.188, 1.46], [0.140, 1.53], [0.060, 1.57]]
         .map(p => new THREE.Vector2(p[0], p[1]));
       const torsoGeoC = new THREE.LatheGeometry(torsoProfile, 20);
+      const collarGeoC = new THREE.TorusGeometry(0.098, 0.042, 8, 16);
+      if (collarGeoC.rotateX) collarGeoC.rotateX(Math.PI / 2);
       const baseParts = (armParts) => ([
         { geo: new THREE.SphereGeometry(0.175, 12, 10), x: 0, y: 0.90, sy: 0.78, sz: 0.82, col: [0.32, 0.31, 0.34] },
         { geo: new THREE.CylinderGeometry(0.072, 0.054, 0.84, 8), x: -0.095, y: 0.43, rz: -0.05, col: [0.34, 0.33, 0.36] },
@@ -2546,6 +2607,8 @@
         { geo: new THREE.BoxGeometry(0.11, 0.07, 0.27), x: -0.105, y: 0.035, z: 0.045, col: [0.16, 0.16, 0.17] },
         { geo: new THREE.BoxGeometry(0.11, 0.07, 0.27), x: 0.105, y: 0.035, z: 0.045, col: [0.16, 0.16, 0.17] },
         { geo: torsoGeoC, sz: 0.78, col: [1, 1, 1] },
+        { geo: new THREE.CylinderGeometry(0.188, 0.232, 0.40, 16, 1, true), y: 0.94, sz: 0.80, col: [0.96, 0.96, 0.98] },
+        { geo: collarGeoC, y: 1.535, sz: 0.82, col: [0.82, 0.82, 0.85] },
       ].concat(armParts.map(p => ({ geo: p.geo, x: p.x, y: p.y, z: p.z, rx: p.rx, ry: p.ry, rz: p.rz, sx: p.sx, sy: p.sy, sz: p.sz, col: [0.88, 0.88, 0.90] }))));
       const armSets = [
         [[1, 0.10, 0.16, 0.32, 0.10, 0.28], [-1, 0.10, -0.16, 0.32, -0.10, 0.28]],
@@ -2597,12 +2660,12 @@
           const pa2 = hg2.attributes.position; const vv2 = new THREE.Vector3();
           for (let i = 0; i < pa2.count; i++) {
             vv2.fromBufferAttribute(pa2, i);
-            if (vv2.z > 0.015) { const f2 = Math.min(1, vv2.z / 0.112); vv2.y += 0.034 * f2 * f2; vv2.z -= 0.012 * f2; }
+            if (vv2.z > 0.015) { const f2 = Math.min(1, vv2.z / 0.112); vv2.y += 0.018 * f2 * f2; vv2.z -= 0.008 * f2; }
             pa2.setXYZ(i, vv2.x, vv2.y, vv2.z);
           }
           if (hg2.computeVertexNormals) hg2.computeVertexNormals();
         } catch (e) { /* ignore */ }
-        return mergeParts([{ geo: hg2, y: 0.062, z: -0.034, sx: 0.98, sy: 0.74, sz: 1.04 }]);
+        return mergeParts([{ geo: hg2, y: 0.040, z: -0.034, sx: 0.98, sy: 0.82, sz: 1.04 }]);
       })();
       const isMob = window.innerWidth < 760 || (navigator.userAgent && /Mobi|Android/i.test(navigator.userAgent));
       const persons = [];
@@ -2691,7 +2754,7 @@
           const t = canvasTex(cv, true, 4); t.repeat.set(2, 2); return t;
         } catch (e) { return null; }
       })();
-      const skinMatsC = [0, 1, 2].map(() => new THREE.MeshPhysicalMaterial({ color: 0xffffff, map: skinTexCrowd, bumpMap: skinTexCrowd, bumpScale: 0.08, roughness: 0.6, metalness: 0.0, sheen: 0.3, sheenRoughness: 0.6, sheenColor: new THREE.Color(0xff9a6a), envMapIntensity: 0.5 }));
+      const skinMatsC = [0, 1, 2].map(() => new THREE.MeshPhysicalMaterial({ color: 0xffffff, bumpMap: skinTexCrowd, bumpScale: 0.08, roughness: 0.6, metalness: 0.0, sheen: 0.3, sheenRoughness: 0.6, sheenColor: new THREE.Color(0xff9a6a), envMapIntensity: 0.5 }));
       const eyesGeo = mergeParts([
         { geo: new THREE.SphereGeometry(0.0115, 8, 6), x: -0.034, y: 0.018, z: 0.096, sy: 0.78, sz: 0.45 },
         { geo: new THREE.SphereGeometry(0.0115, 8, 6), x: 0.034, y: 0.018, z: 0.096, sy: 0.78, sz: 0.45 },
@@ -2701,6 +2764,13 @@
       const eyesMat = new THREE.MeshStandardMaterial({ color: 0x14100d, roughness: 0.25, metalness: 0.0 });
       const hairMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, metalness: 0.0 });
       const handMatC = new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.52, metalness: 0.0, sheen: 0.3, sheenRoughness: 0.6, sheenColor: new THREE.Color(0xff9a6a) });
+      const hatPalC = [0x3a3f4a, 0x5e2a30, 0x4a4238, 0x2e3a4a, 0x6e5a44, 0x3d3a44, 0x74463a];
+      const hatGeoC = mergeParts([
+        { geo: new THREE.CylinderGeometry(0.116, 0.120, 0.075, 14), y: 0.028 },
+        { geo: new THREE.SphereGeometry(0.114, 14, 10), y: 0.055, sy: 0.82 },
+        { geo: new THREE.SphereGeometry(0.034, 8, 6), y: 0.155 },
+      ]);
+      const hatMatC = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95, metalness: 0.0 });
       const perVariant = [[], [], [], []];
       const photoPersons = [];
       persons.forEach(p => {
@@ -2716,9 +2786,11 @@
         const rm = new THREE.InstancedMesh(hairGeo, hairMat, list.length);
         const em = new THREE.InstancedMesh(eyesGeo, eyesMat, list.length);
         const pm = new THREE.InstancedMesh(handGeos[v], handMatC, list.length);
+        const hatM = new THREE.InstancedMesh(hatGeoC, hatMatC, list.length);
+        hatM.castShadow = true;
         bm.castShadow = true; pm.castShadow = true;
         list.forEach((p, i) => {
-          p.idx = i;
+          p.idx = i; p.hat = srand() < 0.42;
           dummy.position.set(p.x, 0, p.z);
           dummy.rotation.set(0, p.ry, 0);
           dummy.scale.set(p.sXZ, p.sY, p.sXZ);
@@ -2728,6 +2800,8 @@
           dummy.rotation.set(0, p.ry, 0);
           dummy.updateMatrix();
           hm.setMatrixAt(i, dummy.matrix); rm.setMatrixAt(i, dummy.matrix); em.setMatrixAt(i, dummy.matrix);
+          if (p.hat) { hatM.setMatrixAt(i, dummy.matrix); col.setHex(hatPalC[Math.floor(srand() * hatPalC.length)]); hatM.setColorAt(i, col); }
+          else { dummy.scale.set(0, 0, 0); dummy.updateMatrix(); hatM.setMatrixAt(i, dummy.matrix); dummy.scale.set(p.sXZ, p.sY, p.sXZ); }
           col.setHex(clothPal[Math.floor(srand() * clothPal.length)]); bm.setColorAt(i, col);
           const stC = skinPal[Math.floor(srand() * skinPal.length)]; col.setHex(stC); hm.setColorAt(i, col); pm.setColorAt(i, col);
           col.setHex(hairPal[Math.floor(srand() * hairPal.length)]); rm.setColorAt(i, col);
@@ -2737,8 +2811,10 @@
         if (hm.instanceColor) hm.instanceColor.needsUpdate = true;
         if (rm.instanceColor) rm.instanceColor.needsUpdate = true;
         if (pm.instanceColor) pm.instanceColor.needsUpdate = true;
-        cityGroup.add(bm); cityGroup.add(hm); cityGroup.add(rm); cityGroup.add(em); cityGroup.add(pm);
-        crowdMeshes.push({ bm: bm, hm: hm, rm: rm, em: em, pm: pm, list: list });
+        hatM.instanceMatrix.needsUpdate = true;
+        if (hatM.instanceColor) hatM.instanceColor.needsUpdate = true;
+        cityGroup.add(bm); cityGroup.add(hm); cityGroup.add(rm); cityGroup.add(em); cityGroup.add(pm); cityGroup.add(hatM);
+        crowdMeshes.push({ bm: bm, hm: hm, rm: rm, em: em, pm: pm, hatM: hatM, list: list });
       });
       // фото-толпа ближних рядов (гибрид): живые люди билбордами, поворачиваются за камерой
       photoCrowdGroups = [];
@@ -2975,6 +3051,7 @@
         gr.hm.setMatrixAt(p.idx, dummyH.matrix);
         gr.rm.setMatrixAt(p.idx, dummyH.matrix);
         if (gr.em) gr.em.setMatrixAt(p.idx, dummyH.matrix);
+        if (gr.hatM && p.hat) gr.hatM.setMatrixAt(p.idx, dummyH.matrix);
         if (crowdPoster && p.posterIdx !== undefined) {
           const dP = updateCrowd._p || (updateCrowd._p = new THREE.Object3D());
           const lx = (p.posterSide || 1) * 0.50 * p.sXZ, lz = 0.12 * p.sXZ;
@@ -2998,6 +3075,7 @@
       gr.hm.instanceMatrix.needsUpdate = true;
       gr.rm.instanceMatrix.needsUpdate = true;
       if (gr.em) gr.em.instanceMatrix.needsUpdate = true;
+      if (gr.hatM) gr.hatM.instanceMatrix.needsUpdate = true;
       if (crowdAO) crowdAO.instanceMatrix.needsUpdate = true;
       if (crowdPoster) crowdPoster.instanceMatrix.needsUpdate = true;
       crowdMeshes.forEach(gr2 => { if (gr2.pm) gr2.pm.instanceMatrix.needsUpdate = true; });
@@ -3145,7 +3223,7 @@
     const stoneMapsC = pbrSet('stone');
     const asphaltMapsC = pbrSet('asphalt');
     const facadeMat = (brick, tint) => new THREE.MeshStandardMaterial(Object.assign({}, brick ? brickMapsC : plasterMapsC, {
-      color: tint, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.5,
+      color: tint, roughness: 0.92, metalness: 0.0, envMapIntensity: 0.65,
       aoMap: cityNoiseTexture(), aoMapIntensity: 0.45, bumpMap: cityNoiseTexture(), bumpScale: 0.25,
     }));
     const stoneDarkMat = new THREE.MeshStandardMaterial(Object.assign({}, stoneMapsC, {
@@ -3231,17 +3309,17 @@
       return mesh;
     }
     // левая сторона: выход из пещеры → доходные дома → арка во двор → промкорпус → площадь
-    addBuilding(-1, 80, 90, 13, true, 0x99897b);
+    addBuilding(-1, 80, 90, 13, false, 0xb9a98c);
     addBuilding(-1, 90, 102, 16, false, 0xb3a58c);
     addBuilding(-1, 102, 106.5, 15, false, 0xa99c86);
     addBuilding(-1, 110.5, 118, 17, false, 0xb8ab90);
     addBuilding(-1, 118, 124, 18, false, 0xa3947c);
     addBuilding(-1, 124, 130, 16, false, 0xada084);
-    addBuilding(-1, 130, 140, 11, true, 0x8d7d6e);
+    addBuilding(-1, 130, 140, 11, false, 0xb5a488);
     addBuilding(-1, 140, 150, 15, false, 0xaeb09a, 11.2);
-    addBuilding(-1, 150, 158, 18, true, 0x97826e);
+    addBuilding(-1, 150, 158, 18, false, 0xc0b096);
     // правая сторона
-    addBuilding(1, 80, 92, 14, true, 0x97826e);
+    addBuilding(1, 80, 92, 14, false, 0xbaa98d);
     addBuilding(1, 92, 104, 16, false, 0xb5a78d);
     addBuilding(1, 104, 116, 15, false, 0xac9c84);
     addBuilding(1, 116, 124, 12, true, 0x8d7a68);
@@ -4373,14 +4451,14 @@
     if (wantEnv && scene.environment !== wantEnv) scene.environment = wantEnv;
     scene.fog.color.copy(fogDark).lerp(fogLight, f);
     if (fogCityCol) scene.fog.color.lerp(fogCityCol, cf);
-    scene.fog.near = lerp(lerp(14, 20, f), 30, cf);
-    scene.fog.far = lerp(lerp(88, 118, f), 235, cf);
-    hemiLight.intensity = lerp(0.4, 1.05, f) * (0.35 + 0.65 * rv);
+    scene.fog.near = lerp(lerp(18, 22, f), 30, cf);
+    scene.fog.far = lerp(lerp(112, 128, f), 235, cf);
+    hemiLight.intensity = lerp(0.62, 1.05, f) * (0.35 + 0.65 * rv);
     hemiLight.color.copy(_c1.setHex(0x4a3038)).lerp(_c2.setHex(0xfff2dd), f);
     hemiLight.groundColor.copy(_c1.setHex(0x140509)).lerp(_c2.setHex(0x9a8a70), f);
     if (cf > 0) { hemiLight.color.lerp(_c1.setHex(0xa9bfd6), cf); hemiLight.groundColor.lerp(_c2.setHex(0x3c4148), cf); }
     if (cf > 0) hemiLight.intensity = lerp(hemiLight.intensity, 0.9, cf);
-    keyLight.intensity = lerp(0.35, 1.5, f) * (0.3 + 0.7 * rv);
+    keyLight.intensity = lerp(0.75, 1.5, f) * (0.3 + 0.7 * rv);
     if (!keyLight.userData.baseCol) keyLight.userData.baseCol = keyLight.color.clone();
     keyLight.color.copy(keyLight.userData.baseCol).lerp(_c1.setHex(0xbfcddd), cf);
     headLight.intensity = (lerp(55, 26, f) + audioLevelSm * 10) * (0.45 + 0.55 * rv) * (1 - cf * 0.78);
