@@ -2828,23 +2828,22 @@
       {
         const SN = 1; // патч34: одна искра над головой у ~75% фигур — всего ≈1,9 тыс. точек (< 2000), силуэты не перекрывают
         const sPos = [], sOrg = [], sFig = [], sPart = [], sEdge = [], sSize = [], sSeed = [], sWalk = [];
-        persons.forEach((p, pi) => {
-          if (pi % 4 === 3) return;
+        persons.forEach(p => {
           const ox = p.x, oy = p.baseY || 0, oz = p.z;
           const fx = Math.sin(p.ry), fz = Math.cos(p.ry), rx = Math.cos(p.ry), rz = -Math.sin(p.ry);
           const sideR = p.v === 2 ? 1 : (p.v === 3 ? -1 : 0);
           const wRange = p.walk ? ((p.zMax || p.z) - (p.zMin || p.z)) / 2 : 0;
-          const fromHead = srand() < 0.65;
-          const sSide = sideR !== 0 ? sideR : (srand() < 0.5 ? -1 : 1);
-          const lx = (fromHead ? (srand() - 0.5) * 0.10 : sSide * (0.13 + srand() * 0.08)) * p.sXZ;
-          const ly = (fromHead ? 1.80 : 1.56 + srand() * 0.05) * p.sY;
-          const lz = (srand() - 0.5) * 0.10 * p.sXZ;
-          sPos.push(ox + rx * lx + fx * lz, oy + ly, oz + rz * lx + fz * lz);
-          sOrg.push(ox, oy, oz);
-          sFig.push(p.sY || 1, p.sp || 1, p.ph || 0);
-          sPart.push(4); sEdge.push(0.55);
-          sSize.push(0.011 * (0.8 + srand() * 0.5)); sSeed.push(srand() * 100);
-          sWalk.push(p.walk ? 1 : 0, p.walk ? wRange * Math.sign(p.walk) : 0, p.walk ? Math.abs(p.walk) : 0, 0);
+          const pushSpark = (lx, ly, lz) => {
+            sPos.push(ox + rx * lx + fx * lz, oy + ly, oz + rz * lx + fz * lz);
+            sOrg.push(ox, oy, oz);
+            sFig.push(p.sY || 1, p.sp || 1, p.ph || 0);
+            sPart.push(4); sEdge.push(0.45 + srand() * 0.2);
+            sSize.push(0.021 * (0.8 + srand() * 0.6)); sSeed.push(srand() * 100);
+            sWalk.push(p.walk ? 1 : 0, p.walk ? wRange * Math.sign(p.walk) : 0, p.walk ? Math.abs(p.walk) : 0, 0);
+          };
+          pushSpark((srand() - 0.5) * 0.05 * p.sXZ, 1.80 * p.sY, (srand() - 0.5) * 0.05 * p.sXZ); // патч42: пламя над макушкой
+          const shSide = sideR !== 0 ? sideR : (srand() < 0.5 ? -1 : 1);
+          pushSpark(shSide * (0.15 + srand() * 0.06) * p.sXZ, (1.50 + srand() * 0.04) * p.sY, (srand() - 0.5) * 0.06 * p.sXZ); // патч42: пламя над плечом
         });
         const mkA = (arr, item) => new THREE.Float32BufferAttribute(new Float32Array(arr), item);
         const sGeo = new THREE.BufferGeometry();
@@ -2884,6 +2883,7 @@
               float sparkRise = fract(uTime * (0.045 + fract(aSeed * 0.53) * 0.05) + aSeed * 1.37);
               p.y += isSpark * sparkRise * 1.15;
               p.x += isSpark * sin(aSeed * 9.0 + sparkRise * 5.0) * 0.05 * sparkRise;
+              p.x += isSpark * sin(uTime * 7.0 + aSeed * 13.0 + sparkRise * 9.0) * 0.03 * sparkRise; // патч42: языки пламени лижут воздух
               float driftFade = sin(drift * 3.14159);
               float sparkFade = (1.0 - sparkRise) * smoothstep(0.0, 0.12, sparkRise);
               vec4 mv = modelViewMatrix * vec4(p, 1.0);
@@ -2892,7 +2892,7 @@
               float cut30 = smoothstep(24.0, 30.0, camd);
               float boost = smoothstep(16.0, 2.5, camd);
               float tw = 0.8 + 0.35 * sin(uTime * (1.2 + fract(aSeed * 0.19) * 1.6) + aSeed * 3.7);
-              gl_PointSize = clamp(aSize * uScale / dist * (1.0 + boost * 0.65) * (1.0 + uAudio * 0.15) * (1.0 - cut30), 0.0, 15.0);
+              gl_PointSize = clamp(aSize * uScale / dist * (1.0 + boost * 0.65) * (1.0 + uAudio * 0.15) * (1.0 + uKick * 0.6) * (1.0 - cut30), 0.0, 15.0);
               vEdge = aEdge; vSeed = aSeed;
               vAlpha = (0.36 + 0.32 * aEdge) * tw * (1.0 + boost * 0.85) * mix(0.35 + 0.65 * driftFade, sparkFade * 1.4, isSpark) * (1.0 - cut30);
               gl_Position = projectionMatrix * mv;
@@ -2905,10 +2905,10 @@
               float d = length(c);
               if (d >= 1.0) discard;
               float a = smoothstep(1.0, 0.05, d) * vAlpha;
-              vec3 gold = vec3(1.35, 0.82, 0.32);
+              vec3 gold = vec3(1.55, 1.02, 0.38); // патч42: пламя ярче
               vec3 ruby = vec3(1.25, 0.10, 0.20);
               vec3 col = mix(gold, ruby, clamp(vEdge, 0.0, 1.0));
-              col *= 0.85 + 0.30 * sin(uTime * 1.3 + vSeed * 2.9);
+              col *= (0.85 + 0.30 * sin(uTime * 1.3 + vSeed * 2.9)) * 1.35; // патч42: языки пламени
               gl_FragColor = vec4(col * a, a);
               #include <tonemapping_fragment>
               #include <colorspace_fragment>
@@ -3215,17 +3215,20 @@
       stageSetTrack(0);
       stageAudio.addEventListener('ended', () => {
         stageSetTrack(stageIdx + 1);
-        if (stageProx > 0.03 && stageGestured) { const pr2 = stageAudio.play(); if (pr2 && pr2.catch) pr2.catch(() => {}); }
+        if (stageProx > 0.03 && (stageGestured || cityAudioInit)) { const pr2 = stageAudio.play(); if (pr2 && pr2.catch) pr2.catch(() => {}); }
       });
     } catch (e) { stageAudio = null; }
   }
   try {
     document.addEventListener('pointerdown', () => { stageGestured = true; ensureStageAudio(); }, { passive: true });
     document.addEventListener('keydown', () => { stageGestured = true; ensureStageAudio(); });
+    document.addEventListener('wheel', () => { stageGestured = true; ensureStageAudio(); }, { passive: true }); // патч42: скролл — тоже жест для сцены
+    document.addEventListener('touchstart', () => { stageGestured = true; ensureStageAudio(); }, { passive: true });
+    ['pointerdown', 'keydown', 'touchstart', 'wheel'].forEach(ev => { try { document.addEventListener(ev, () => initBeatAnalysis(), { passive: true }); } catch (e) {} }); // патч42: beat-контекст рождается внутри жеста и стартует running
   } catch (e) { /* ignore */ }
   function updateStageAudio() {
     try {
-      if (!stageAudio) return;
+      if (!stageAudio) { if (stageGestured || cityAudioInit) ensureStageAudio(); if (!stageAudio) return; } // патч42: сцена сама стартует при подходе к выходу
       const t = elapsed;
       let d = 999;
       if (camera && camera.position && performerGrp) d = camera.position.distanceTo(performerGrp.position);
@@ -3235,7 +3238,7 @@
       stageProx += (target - stageProx) * Math.min(1, dtS * 2.2 + 0.001);
       if (stageProx < 0.002) stageProx = 0;
       stageAudio.volume = Math.pow(stageProx, 1.15) * 0.92;
-      if (stageGestured && stageProx > 0.03 && stageAudio.paused) { const pr = stageAudio.play(); if (pr && pr.catch) pr.catch(() => {}); }
+      if ((stageGestured || cityAudioInit) && (stageProx > 0.03 || (camera && camera.position && camera.position.z > 55)) && stageAudio.paused) { const pr = stageAudio.play(); if (pr && pr.catch) pr.catch(() => {}); } // патч42: автоплей у выхода
       if (stageProx <= 0.001 && !stageAudio.paused) stageAudio.pause();
       const duckTargets = [];
       if (window.GalPlayer && GalPlayer.audio) duckTargets.push(GalPlayer.audio);
