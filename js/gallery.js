@@ -406,6 +406,8 @@
   const amwVeils = [];
   let threeElapsed = 0, introActive = true, introDone = false;
   let camAnim = null, _desPos = null, _desQuat = null;
+  let distObj = null, distMat = null, distGeo = null, distCenters = [], distVecs = [], distTotal = 0, distMaxInfl = 0;
+  let distColDark = null, distColLight = null;
   let shellMesh = null, pointsObj = null, pointsMat = null;
   const membraneMats = [], shaftMats = [], displayMeshes = [];
   let rt = null, postScene = null, postCam = null, postMat = null, postPass = true, needsRt = true;
@@ -743,19 +745,6 @@
       });
     });
     group.add(fins);
-    // органические массы тёмной зоны (деформация вершин, не примитивы)
-    const rockGeo = makeRockGeometry(3.1);
-    const rockMat = new THREE.MeshPhysicalMaterial({ color: 0x1a090c, roughness: 0.38, metalness: 0.08, clearcoat: 0.55, clearcoatRoughness: 0.5, envMapIntensity: 0.7 });
-    for (let i = 0; i < 10; i++) {
-      const z = 6 + i * 5 + srand() * 3;
-      const sec = sectionAt(z), side = i % 2 === 0 ? -1 : 1;
-      const rock = new THREE.Mesh(i % 3 === 0 ? makeRockGeometry(1 + i) : rockGeo, rockMat);
-      rock.position.set(sec.cx + side * (sec.hw - 1.3 - srand()), 0.25 + srand() * 0.7, z);
-      rock.scale.set(0.7 + srand() * 1.1, 0.55 + srand() * 0.9, 0.8 + srand() * 1.3);
-      rock.rotation.set(srand() * 3, srand() * 3, srand() * 3);
-      rock.castShadow = true; rock.receiveShadow = true;
-      group.add(rock);
-    }
     // щупальца-жилы вдоль тёмных стен
     const tendrilMat = new THREE.MeshPhysicalMaterial({ color: 0x120406, roughness: 0.3, metalness: 0.05, clearcoat: 0.7, clearcoatRoughness: 0.4, envMapIntensity: 0.6 });
     for (let i = 0; i < 7; i++) {
@@ -802,20 +791,6 @@
     startRing.position.set(stSec.cx, 3.1, -4);
     group.add(startRing);
     return group;
-  }
-  function makeRockGeometry(sd) {
-    const geo = new THREE.IcosahedronGeometry(1, 2);
-    const posA = geo.attributes.position;
-    const v = new THREE.Vector3();
-    for (let i = 0; i < posA.count; i++) {
-      v.fromBufferAttribute(posA, i);
-      const n = v.clone().normalize();
-      const k = 1 + 0.3 * Math.sin(5 * n.x + sd) * Math.sin(4 * n.y + sd * 1.7) + 0.16 * Math.sin(9 * n.z + sd * 2.3);
-      v.multiplyScalar(k);
-      posA.setXYZ(i, v.x, v.y * 0.8, v.z);
-    }
-    geo.computeVertexNormals();
-    return geo;
   }
 
   /* --- мембраны: органические поверхности с доменным варпом (тёмная зона) и дымкой (светлая) --- */
@@ -1063,8 +1038,6 @@
     };
     const frameProfiles = { dark: { r: 0.05, d: 0.16 }, gold: { r: 0.035, d: 0.12 }, pale: { r: 0.12, d: 0.1 } };
     const stripColors = { posolosop: 0xd43a2e, amwaposol: 0xd8b25a, shared: 0xcfc4a8 };
-    const rockGeoSmall = makeRockGeometry(7.7);
-    const rockMatSmall = new THREE.MeshPhysicalMaterial({ color: 0x180a0d, roughness: 0.4, clearcoat: 0.5, envMapIntensity: 0.6 });
     exhibits.forEach((ex, idx) => {
       const sec = sectionAt(ex.z);
       const narrow = window.innerWidth < 760;
@@ -1131,15 +1104,6 @@
         overlayMesh.position.z = 0.06;
         overlayMesh.renderOrder = 3;
         group.add(overlayMesh);
-      }
-      if (ex.world === 'posolosop' && ex.z < 56 && idx % 3 === 0) {
-        [-1, 1].forEach(s2 => {
-          const rk = new THREE.Mesh(rockGeoSmall, rockMatSmall);
-          rk.position.set(s2 * (ex.w / 2 + 0.08), ex.h / 2 + 0.02, 0.05);
-          rk.scale.setScalar(0.16 + srand() * 0.08);
-          rk.rotation.set(srand() * 3, srand() * 3, 0);
-          group.add(rk);
-        });
       }
       if (ex.frame === 'gold') {
         [-1, 1].forEach(s2 => {
@@ -1380,6 +1344,192 @@
   }
 
   /* --- среда для отражений: маленькая HDR-сцена (красная панель / свет / золото) --- */
+  /* ============ ПРОЦЕДУРНОЕ ИСКАЖЕНИЕ ПРОСТРАНСТВА (замена изометрических фигур) ============
+     Локальные поля у каждого экспоната: точечная материя на GPU (curl-поток, domain warp),
+     распад диттером при приближении камеры/курсоре/прокрутке и обратная сборка.
+     Картины не затрагиваются: деформация живёт только в точечном объёме вокруг них. */
+  const DIST_VERT = `
+    uniform float uTime, uDissolve, uFlowAmp, uSpread, uAudio, uSize, uPixelRatio;
+    uniform vec4 uCenters[24];
+    attribute vec4 aSeed;
+    varying float vDissolve;
+    varying float vDepth;
+    varying float vFade;
+    vec3 curlish(vec3 p, float t){
+      vec3 warp = vec3(
+        sin(p.y*0.9 + p.z*0.7 + t*0.31),
+        sin(p.z*0.85 + p.x*0.75 - t*0.27),
+        sin(p.x*0.8 + p.y*0.65 + t*0.23));
+      vec3 q = p + warp*0.6;
+      return vec3(
+        sin(q.y*1.35 + t*0.62) + sin(q.z*1.12 - t*0.47),
+        sin(q.z*1.28 + t*0.55) + sin(q.x*1.18 - t*0.41),
+        sin(q.x*1.08 - t*0.51) + sin(q.y*1.42 + t*0.38)) * 0.5;
+    }
+    void main(){
+      float infl = 0.0;
+      vec3 nearest = vec3(0.0);
+      float nd = 1e9;
+      for (int i = 0; i < 24; i++){
+        vec4 c = uCenters[i];
+        float d = distance(position, c.xyz);
+        if (d < nd){ nd = d; nearest = c.xyz; }
+        float w = c.w * (1.0 - smoothstep(2.0, 7.5, d));
+        infl = max(infl, w);
+      }
+      float th = aSeed.x * 0.85;
+      float local = clamp(uDissolve*0.5 + infl*0.8 + uAudio*0.18, 0.0, 1.0);
+      float d = smoothstep(th - 0.10, th + 0.26, local);
+      vec3 flow = curlish(position, uTime*(0.7 + aSeed.y*0.6));
+      vec3 p = position + flow * (0.05 + d*1.9) * uFlowAmp * uSpread;
+      vec3 away = position - nearest;
+      p += (away / max(length(away), 0.001)) * d * 0.55 * uSpread;
+      p.y += sin(uTime*0.5 + aSeed.z*17.0) * (0.03 + d*0.35);
+      vec4 mv = modelViewMatrix * vec4(p, 1.0);
+      float dist = max(0.1, -mv.z);
+      float sizeMul = (0.55 + aSeed.w*1.1) * (1.0 + d*0.85);
+      gl_PointSize = clamp(uSize * uPixelRatio * sizeMul / dist, 1.0, 12.0*uPixelRatio);
+      vDissolve = d;
+      vDepth = dist;
+      vFade = smoothstep(0.9, 2.4, dist);
+      gl_Position = projectionMatrix * mv;
+    }`;
+  const DIST_FRAG = `
+    uniform vec3 uColor;
+    uniform vec3 uFogColor;
+    uniform float uFogNear, uFogFar, uAlpha, uTime;
+    varying float vDissolve;
+    varying float vDepth;
+    varying float vFade;
+    float ign(vec2 p){ return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+    void main(){
+      vec2 pc = gl_PointCoord - 0.5;
+      float a = smoothstep(0.5, 0.14, length(pc));
+      if (a < 0.01) discard;
+      float n = ign(gl_FragCoord.xy + fract(uTime)*7.0);
+      if (n > 1.0 - vDissolve*0.82) discard;
+      float fogF = smoothstep(uFogNear, uFogFar, vDepth);
+      vec3 col = mix(uColor, uFogColor, fogF*0.85);
+      float alpha = a * uAlpha * vFade * (1.0 - vDissolve*0.35) * (1.0 - fogF*0.55);
+      gl_FragColor = vec4(col, alpha);
+    }`;
+  const gauss = () => (srand() + srand() + srand() - 1.5) / 1.5; // ≈ [-1,1], колоколообразно
+  function buildDistortion(maxAniso) {
+    distCenters = [];
+    distVecs = [];
+    exhibits.slice(0, 24).forEach(ex => {
+      if (!ex.group) return;
+      const gp = ex.group.position, iv = ex.inward || { x: 0, y: 0, z: 1 };
+      const c = { x: gp.x + iv.x * 2.0, y: gp.y + 0.1, z: gp.z + iv.z * 2.0, w: 0 };
+      distCenters.push(c);
+      const v = new THREE.Vector4();
+      v.x = c.x; v.y = c.y; v.z = c.z; v.w = 0;
+      distVecs.push(v);
+    });
+    while (distVecs.length < 24) {
+      distCenters.push({ x: 0, y: -60, z: 0, w: 0 });
+      const v = new THREE.Vector4();
+      v.x = 0; v.y = -60; v.z = 0; v.w = 0;
+      distVecs.push(v);
+    }
+    const isMob = window.innerWidth < 760 || (navigator.userAgent && /Mobi|Android/i.test(navigator.userAgent));
+    distTotal = isMob ? 18000 : 52000;
+    const posArr = new Float32Array(distTotal * 3);
+    const seedArr = new Float32Array(distTotal * 4);
+    for (let i = 0; i < distTotal; i++) {
+      let x, y, z;
+      if (srand() < 0.62 && distCenters.length) {
+        const c = distCenters[Math.floor(srand() * Math.min(24, exhibits.length))];
+        x = c.x + gauss() * 1.8;
+        y = Math.max(0.25, c.y + gauss() * 2.0);
+        z = c.z + gauss() * 2.7;
+      } else {
+        z = -4 + srand() * 162;
+        const sec = sectionAt(z);
+        const side = srand() < 0.5 ? -1 : 1;
+        x = sec.cx + side * (sec.hw - 1.0 - srand() * 2.2);
+        y = Math.min(sec.h - 0.4, 0.4 + srand() * 4.6);
+      }
+      posArr[i * 3] = x; posArr[i * 3 + 1] = y; posArr[i * 3 + 2] = z;
+      seedArr[i * 4] = srand(); seedArr[i * 4 + 1] = srand(); seedArr[i * 4 + 2] = srand(); seedArr[i * 4 + 3] = srand();
+    }
+    distGeo = new THREE.BufferGeometry();
+    distGeo.setAttribute('position', new THREE.Float32BufferAttribute(posArr, 3));
+    distGeo.setAttribute('aSeed', new THREE.Float32BufferAttribute(seedArr, 4));
+    distColDark = new THREE.Color(0xff5030);
+    distColLight = new THREE.Color(0xffe0b3);
+    distMat = new THREE.ShaderMaterial({
+      vertexShader: DIST_VERT, fragmentShader: DIST_FRAG,
+      uniforms: {
+        uTime: { value: 0 }, uDissolve: { value: 0.16 }, uFlowAmp: { value: 1.0 }, uSpread: { value: 1.0 },
+        uAudio: { value: 0 }, uSize: { value: 30 }, uPixelRatio: { value: 1 },
+        uColor: { value: new THREE.Color(0xff5030) }, uFogColor: { value: new THREE.Color(0x0b0206) },
+        uFogNear: { value: 16 }, uFogFar: { value: 95 }, uAlpha: { value: 0.8 },
+        uCenters: { value: distVecs },
+      },
+      transparent: true, depthWrite: false, depthTest: true,
+    });
+    distObj = new THREE.Points(distGeo, distMat);
+    distObj.frustumCulled = false;
+    distObj.renderOrder = 4;
+    scene.add(distObj);
+  }
+  function updateDistortion(dt) {
+    if (!distMat || !camera) return;
+    const un = distMat.uniforms;
+    const f = zoneFactor(cam.z);
+    const rv = revealFactor();
+    if (distColDark && distColLight) un.uColor.value.copy(distColDark).lerp(distColLight, f);
+    un.uFlowAmp.value = lerp(1.0, 0.55, f);
+    un.uSpread.value = lerp(1.0, 0.7, f);
+    un.uAlpha.value = lerp(0.8, 0.42, f) * (0.35 + 0.65 * rv);
+    un.uSize.value = lerp(30, 36, f);
+    const spd = mode === 'scroll' ? Math.abs(speedS) : (freeVel ? freeVel.length() : 0);
+    un.uDissolve.value = clamp(0.16 + audioLevelSm * 0.25 + clamp(spd * 0.03, 0, 0.22), 0, 1) * (0.5 + 0.5 * rv);
+    un.uTime.value = elapsed;
+    un.uAudio.value = audioLevelSm;
+    try { un.uPixelRatio.value = renderer.getPixelRatio(); } catch (e) { /* ignore */ }
+    if (scene && scene.fog) {
+      un.uFogColor.value.copy(scene.fog.color);
+      un.uFogNear.value = scene.fog.near;
+      un.uFogFar.value = scene.fog.far;
+    }
+    const cp = camera.position;
+    let ptr = null;
+    if (pointer.inside) {
+      try {
+        _v2.set(pointer.nx, pointer.ny, 0.5).unproject(camera).sub(cp).normalize();
+        if (isFinite(_v2.x) && isFinite(_v2.y) && isFinite(_v2.z)) ptr = _v2;
+      } catch (e) { ptr = null; }
+    }
+    distMaxInfl = 0;
+    const nC = Math.min(24, distCenters.length);
+    for (let i = 0; i < nC; i++) {
+      const c = distCenters[i];
+      const dx = c.x - cp.x, dy = c.y - cp.y, dz = c.z - cp.z;
+      const dCam = Math.hypot(dx, dy, dz);
+      let target = clamp(1 - (dCam - 3.2) / 10.5, 0, 1);
+      target = target * target * 0.95;
+      if (ptr) {
+        const t = dx * ptr.x + dy * ptr.y + dz * ptr.z;
+        if (t > 0) {
+          const px = cp.x + ptr.x * t - c.x, py = cp.y + ptr.y * t - c.y, pz = cp.z + ptr.z * t - c.z;
+          const rd2 = px * px + py * py + pz * pz;
+          target = Math.max(target, Math.exp(-rd2 / 6));
+        }
+      }
+      if (focused && exhibits[i] === focused) target = Math.min(1, target + 0.35);
+      c.w += (target - c.w) * Math.min(1, dt * 2.2);
+      const v = distVecs[i];
+      v.x = c.x; v.y = c.y; v.z = c.z; v.w = c.w;
+      if (c.w > distMaxInfl) distMaxInfl = c.w;
+    }
+    if (distGeo) {
+      const frac = effectiveQuality === 'mobile' ? 0.38 : (effectiveQuality === 'ultra' ? 1.0 : 0.72);
+      distGeo.setDrawRange(0, Math.floor(distTotal * frac));
+    }
+  }
+
   function buildEnvironment() {
     const es = new THREE.Scene();
     const room = new THREE.Mesh(new THREE.BoxGeometry(20, 12, 20),
@@ -1541,6 +1691,14 @@
   function initThree() {
     renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, powerPreference: 'high-performance', stencil: false });
     if (!renderer) throw new Error('renderer failed');
+    canvas.addEventListener('webglcontextlost', e => {
+      e.preventDefault(); threeReady = false;
+      const n = document.getElementById('gal-nogl'); if (n) n.hidden = false;
+    });
+    canvas.addEventListener('webglcontextrestored', () => {
+      threeReady = true;
+      const n = document.getElementById('gal-nogl'); if (n) n.hidden = true;
+    });
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -1609,6 +1767,7 @@
     buildShafts();
     buildParticles();
     buildExhibits3D(maxAniso);
+    buildDistortion(maxAniso);
     buildPost();
     freePos = curve.getPointAt(clamp(scrollS / curveLen, 0, 1));
     freeVel = new THREE.Vector3();
@@ -1948,6 +2107,7 @@
       applyCamAnim(dt);
       updateHoverFocus(dt);
       updateAtmosphere();
+      updateDistortion(dt);
       renderFrame();
     }
   }
@@ -2170,7 +2330,8 @@
       initThree();
       threeReady = true;
     }).catch(err => {
-      console.error('Three.js не загрузился:', err);
+      threeReady = false;
+      console.error('WebGL/Three.js недоступен, показан fallback:', err);
       const n = document.getElementById('gal-nogl');
       if (n) n.hidden = false;
     });
@@ -2199,6 +2360,7 @@
         grain: postMat ? postMat.uniforms.uGrain.value : -1,
         reveal: postMat ? postMat.uniforms.uReveal.value : -1,
         loadedTex: exhibits.filter(e => e.loaded).length,
+        dither: distTotal, distMax: +distMaxInfl.toFixed(3), distOn: !!distObj,
         camPos: camera ? [camera.position.x, camera.position.y, camera.position.z] : null,
         ex0: (exhibits[0] && exhibits[0].group) ? [exhibits[0].group.position.x, exhibits[0].group.position.y, exhibits[0].group.position.z] : null,
       };
