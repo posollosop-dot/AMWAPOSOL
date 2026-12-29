@@ -955,34 +955,53 @@
 
   /* --- частицы: искры AMWA на полу у стоек пещеры + разрежённая объёмная взвесь (патч24) --- */
   function buildParticles() {
-    const letterPts = [];
-    try {
-      const lc = makeCanvas(512, 160), lg = lc.getContext('2d');
-      lg.clearRect(0, 0, 512, 160);
-      lg.fillStyle = '#ffffff'; lg.font = '900 118px sans-serif'; lg.textAlign = 'center'; lg.textBaseline = 'middle';
-      lg.fillText('AMWA', 256, 84);
-      const ld = lg.getImageData(0, 0, 512, 160).data;
-      for (let py = 0; py < 160; py += 3) for (let px = 0; px < 512; px += 3) {
-        if (ld[(py * 512 + px) * 4 + 3] > 90) letterPts.push([px / 512, py / 160]);
-      }
-    } catch (e) { /* ignore */ }
-    if (!letterPts.length) { for (let i = 0; i < 400; i++) letterPts.push([srand(), srand()]); }
+    // патч37: глифы A M W A векторными отрезками штрихов (локально: x — ширина слова, y — высота буквы 0..1)
+    const GLYPH_SEGS = [];
+    const glyphLetters = [
+      [[0.02, 0, 0.36, 1], [0.36, 1, 0.70, 0], [0.15, 0.38, 0.57, 0.38]],                 // A
+      [[0.02, 0, 0.02, 1], [0.02, 1, 0.43, 0.42], [0.43, 0.42, 0.84, 1], [0.84, 1, 0.84, 0]], // M
+      [[0.02, 1, 0.26, 0], [0.26, 0, 0.48, 0.62], [0.48, 0.62, 0.71, 0], [0.71, 0, 0.93, 1]], // W
+      [[0.02, 0, 0.36, 1], [0.36, 1, 0.70, 0], [0.15, 0.38, 0.57, 0.38]],                 // A
+    ];
+    const GLYPH_W = [0.72, 0.86, 0.95, 0.72], GLYPH_GAP = 0.14;
+    let glyphTotalW = 0;
+    glyphLetters.forEach((segsL, gi) => {
+      const xOff = glyphTotalW;
+      segsL.forEach(sg => GLYPH_SEGS.push([xOff + sg[0], sg[1], xOff + sg[2], sg[3]]));
+      glyphTotalW += GLYPH_W[gi] + GLYPH_GAP;
+    });
+    glyphTotalW -= GLYPH_GAP;
+    let glyphPathLen = 0;
+    GLYPH_SEGS.forEach(sg => { glyphPathLen += Math.hypot(sg[2] - sg[0], sg[3] - sg[1]); });
     const P = [];
     const pushP = (x, y, z, size, zone, kind) => P.push({ x, y, z, size, zone, kind, seed: srand() * 100 });
     // патч36: вертикальные искры-AMWA у стоек убраны — с ковра они смотрелись «кучей»; слово теперь наклонным половым ковром ниже
-    // патч36: AMWA наклонным «ковром» искр у основания каждой стойки (~38° к игроку): строго по маске Canvas, читается при ходьбе
+    // патч37: AMWA равномерным сэмплингом по штрихам глифов на наклонной плоскости ~38° у основания каждой стойки
     CAVE_SLOTS.forEach(slot => {
       const secF = sectionAt(slot.z);
       const cxF = secF.cx + slot.side * Math.max(2.45, secF.hw - 2.55);
-      for (let i = 0; i < 460; i++) {
-        const pt = letterPts[(srand() * letterPts.length) | 0];
-        const u = clamp(pt[0] + (srand() - 0.5) * 0.006, 0, 1);
-        const v = clamp(pt[1] + (srand() - 0.5) * 0.008, 0, 1);
-        pushP(cxF - slot.side * (0.16 + v * 1.05) + (srand() - 0.5) * 0.015,
-              0.07 + (1 - v) * 0.82 + (srand() - 0.5) * 0.012,
-              slot.z + slot.side * (u - 0.5) * 3.0 + (srand() - 0.5) * 0.015,
-              1.3 + srand() * 1.1, 0, 2);
-      }
+      const Wm = 3.0 / glyphTotalW;              // ширина слова 3.0 м
+      const Hm = 1.45;                            // высота букв вдоль рампы, м
+      const tiltC = 0.788, tiltS = 0.616;         // cos/sin 38°
+      const bx = cxF - slot.side * (0.16 + Hm * tiltC), by = 0.07, bz = slot.z;
+      GLYPH_SEGS.forEach(sg => {
+        const dxU = sg[2] - sg[0], dyU = sg[3] - sg[1];
+        const lenU = Math.hypot(dxU, dyU);
+        const n = Math.max(2, Math.round(460 * lenU / glyphPathLen));
+        const dxM = dxU * Wm, dyM = dyU * Hm, lenM = Math.hypot(dxM, dyM) || 1;
+        const perpX = -dyM / lenM, perpY = dxM / lenM;
+        for (let i = 0; i <= n; i++) {
+          const t = i / n;
+          const gx = (sg[0] + dxU * t - glyphTotalW / 2) * Wm;
+          const gy = (sg[1] + dyU * t) * Hm;
+          const jt = (srand() - 0.5) * 0.03; // <=0.015 м перпендикулярно штриху
+          const lx2 = gx + perpX * jt, ly2 = gy + perpY * jt;
+          pushP(bx + slot.side * ly2 * tiltC,
+                by + ly2 * tiltS,
+                bz + slot.side * lx2 + (srand() - 0.5) * 0.006,
+                1.3 + srand() * 1.1, 0, 2);
+        }
+      });
     });
     for (let i = 0; i < 450; i++) { // патч36: пыли у оснований стоек меньше
       const z = 2 + srand() * 76, sec = sectionAt(z), side = srand() < 0.5 ? -1 : 1;
@@ -3010,9 +3029,9 @@
               vec3 pos = position * sel;
               float hN = clamp(position.y / 2.1, 0.0, 1.0);
               float iPh = instanceMatrix[3][0] * 1.71 + instanceMatrix[3][2] * 2.33;
-              pos.x += sin(uTime * 2.2 + iPh - hN * 0.9) * 0.038 * hN * hN * sel; // патч36: концертное покачивание влево-вправо
-              pos.z += cos(uTime * 1.83 + iPh * 0.83 - hN * 0.9) * 0.026 * hN * hN * sel;
-              pos.y += abs(sin(uTime * 2.2 + iPh - hN * 0.9)) * 0.030 * hN * sel; // патч36: лёгкое подпрыгивание в ритм
+              pos.x += sin(uTime * 2.5 + iPh - hN * 1.8) * 0.045 * pow(hN, 1.5) * sel; // патч37: слоумо-покачивание с запаздыванием по высоте
+              pos.z += cos(uTime * 2.08 + iPh * 0.83 - hN * 1.8) * 0.030 * pow(hN, 1.5) * sel;
+              pos.y += abs(sin(uTime * 2.5 + iPh)) * 0.08 * hN * sel; // патч37: ритмичные подпрыгивания (выпрямленная синусоида)
               vec4 wp4 = modelMatrix * instanceMatrix * vec4(pos, 1.0);
               vWp = wp4.xyz;
               vN = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
@@ -3026,20 +3045,21 @@
             uniform float uTime; uniform vec3 uCamPos; uniform float uAudio;
             void main(){
               vec3 V = normalize(uCamPos - vWp);
-              float rim = 1.0 - max(dot(normalize(vN), V), 0.0);
-              float outline = smoothstep(0.25, 0.95, rim); // патч35: шире и мягче — свечение растворяет стыки рук/плеч/шеи // патч34: тонкая чёткая кромка по ТЗ
+              float rim = pow(1.0 - max(dot(normalize(vN), V), 0.0), 1.8); // патч37: расширенная кривая Френеля
+              float outline = smoothstep(0.06, 0.70, rim); // патч37: широкое мягкое свечение (bloom bleed) сглаживает стыки меша // патч34: тонкая чёткая кромка по ТЗ
               float pulse = 0.9 + 0.1 * sin(uTime * 1.7 + vPh);
               vec3 innerCol = vec3(0.008, 0.0012, 0.0028); // патч34: глубокий чёрно-рубиновый #120608, почти поглощает свет
-              vec3 edgeCol = vec3(1.65, 0.55, 0.16) * pulse; // патч34: тёплая рубиново-золотистая окантовка под блум
+              vec3 edgeCol = vec3(2.20, 0.75, 0.22) * pulse; // патч37: яркость выше порога Selective Bloom — оптический ореол
               float camd = length(uCamPos - vWp);
               edgeCol *= 1.0 - smoothstep(90.0, 180.0, camd) * 0.45;
               vec3 col = mix(innerCol, edgeCol, outline);
               vec3 fp = vLocal;
               float headM = smoothstep(1.82, 1.76, fp.y) * smoothstep(1.48, 1.58, fp.y) * smoothstep(0.0, 0.06, fp.z);
-              float eyeBand = smoothstep(0.010, 0.003, abs(length(vec2(abs(fp.x) - 0.045, (fp.y - 1.702) * 1.35)) - 0.019)) * step(1.702, fp.y);
-              float mouthD = length(vec2(fp.x * 1.15, (fp.y - 1.610) * 1.50));
-              float mouthBand = smoothstep(0.011, 0.003, abs(mouthD - 0.021));
-              float mouthFill = smoothstep(0.024, 0.010, mouthD) * 0.45;
+              float eyeD = abs(length(vec2(abs(fp.x) - 0.045, (fp.y - 1.702) * 1.35)) - 0.020);
+              float eyeBand = (1.0 - smoothstep(0.0, fwidth(eyeD) * 1.2 + 0.005, eyeD)) * step(1.702, fp.y); // патч37: SDF-дуги ^ ^ с AA
+              float mouthD = length(vec2(fp.x * 1.15, (fp.y - 1.608) * 1.50));
+              float mouthBand = 1.0 - smoothstep(0.0, fwidth(mouthD) * 1.2 + 0.005, abs(mouthD - 0.024)); // патч37: SDF открытого рта
+              float mouthFill = smoothstep(0.027, 0.010, mouthD) * 0.45;
               float faceGlow = clamp(eyeBand + mouthBand + mouthFill, 0.0, 1.0) * headM;
               vec3 faceCol = vec3(1.55, 0.90, 0.32) * (0.75 + 0.55 * uAudio) * (0.9 + 0.1 * sin(uTime * 2.2 + vPh));
               col += faceCol * faceGlow * 1.6;
