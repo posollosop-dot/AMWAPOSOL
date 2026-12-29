@@ -2330,10 +2330,10 @@
       const hairGeo = mergeParts([{ geo: new THREE.SphereGeometry(0.112, 16, 12), y: 0.062, z: -0.034, sx: 0.98, sy: 0.74, sz: 1.04 }]);
       const isMob = window.innerWidth < 760 || (navigator.userAgent && /Mobi|Android/i.test(navigator.userAgent));
       const persons = [];
-      for (let z = 156.8; z < 164.6; z += isMob ? 0.85 : 0.5) {
+      for (let z = 156.8; z < 164.6; z += isMob ? 0.62 : 0.5) {
         const s = sectionAt(z);
-        for (let xo = -11; xo <= 11; xo += isMob ? 0.8 : 0.5) {
-          if (srand() < (isMob ? 0.45 : 0.30)) continue;
+        for (let xo = -11; xo <= 11; xo += isMob ? 0.6 : 0.5) {
+          if (srand() < (isMob ? 0.36 : 0.30)) continue;
           if (Math.abs(xo) < 1.15) continue; // центральный проход камеры к сцене
           const px = s.cx + xo + (srand() - 0.5) * 0.4;
           const pz = z + (srand() - 0.5) * 0.45;
@@ -2346,7 +2346,7 @@
           });
         }
       }
-      for (let z = 86; z < 156; z += isMob ? 4.0 : 2.2) {
+      for (let z = 86; z < 156; z += isMob ? 2.8 : 2.2) {
         const s = sectionAt(z);
         [-1, 1].forEach(side => {
           if (srand() < 0.28) return;
@@ -2364,11 +2364,11 @@
         });
       }
       // --- фанаты вдоль красной дорожки: стоят вплотную, ликуют, головы следят за камерой на дорожке ---
-      for (let z = 70; z < 157; z += isMob ? 1.15 : 0.55) { // от самого выхода из пещеры до сцены, вся улица заполнена людьми
+      for (let z = 70; z < 157; z += isMob ? 0.7 : 0.55) { // от самого выхода из пещеры до сцены, вся улица заполнена людьми
         const s = sectionAt(z);
         [-1, 1].forEach(side => {
           if (srand() < 0.16) return;
-          const rows = isMob ? 3 : 10; // плотная толпа от канатов до самих фасадов
+          const rows = isMob ? 8 : 10; // на мобильной плотность почти десктопная // плотная толпа от канатов до самих фасадов
           for (let r2 = 0; r2 < rows; r2++) {
             if (srand() < 0.24) continue;
             const fxz = z + (srand() - 0.5) * 0.5 + r2 * 0.29;
