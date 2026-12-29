@@ -655,8 +655,10 @@
     new THREE.TextureLoader().load('media/posolosop/signature-carpet.jpg', t => {
       t.colorSpace = THREE.SRGBColorSpace;
       t.wrapS = THREE.MirroredRepeatWrapping;
-      t.wrapT = THREE.MirroredRepeatWrapping;
-      if (t.repeat && t.repeat.set) t.repeat.set(-1, 1.47); // u развёрнут (читаемость с камеры), квадратная плитка 3.4 м
+      t.wrapT = THREE.RepeatWrapping;
+      // период 7.4 м: подпись 3.4 м + 4 м пустого ковра (1 ставишь — 4 пропускаешь);
+      // u развёрнут для читаемости с камеры; подпись — в верхней части ячейки текстуры
+      if (t.repeat && t.repeat.set) t.repeat.set(-1, 0.676);
       t.anisotropy = 8;
       runnerMat.map = t;
       runnerMat.needsUpdate = true;
