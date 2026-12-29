@@ -1,0 +1,46 @@
+ПАТЧ122 v7 — HERO SKELETON RECONSTRUCTION (Phase 0 audit -> Phase 1-7)
+========================================================================================
+База: v6.3 (backup /tmp/gallery_backup122v6.js, /home/user/hero_builder_v6_backup.js,
+аудит /home/user/HERO_PHASE0_AUDIT.md). Билдер: /home/user/hero_builder_v7.js,
+в gallery.js между PATCH122 HERO BUILDER START/END (один def, node --check OK).
+
+PHASE 1: ANAT122/LM122 — единый конфиг ориентиров; корень scale (1,1,1), геометрия сразу
+на ANATOMICAL_HEIGHT 1.800 (top черепа 1.799 measured core band), поднятая кисть topY ~2.18.
+PHASE 2: череп параметрический (vault+face, орбиты 0.038x0.045 тёмные вставки, нос,
+zygomatic, mandible ~10deg, зубы разнокалиберные 12+12); позвоночник 24 тела (7+12+5,
+body+arch+spinous+transverse); рёбра 12 пар swept ellipse индивидуальные дуги
+(конверт W~0.355); грудина сегментная manubrium/body/xiphoid; ключицы span 0.390;
+лопатки + spine/acromion/coracoid; таз объёмный 0.305x0.205x0.145 extrude depth 0.115,
+овальные foramina, гребни, sacrum/coccyx, acetabulum-вставки.
+PHASE 3: femur swept profile (head/neck зона/greater+lesser trochanter/condyles 0.075x0.055,
+patella 0.035x0.045, tibial plateau); tibia swept + crest tube, fibula отдельно с head/malleolus;
+humerus swept (head/tubercles), elbow trochlea/capitulum/olecranon/radial head;
+radius/ulna swept отдельно (olecranon ulna); кисти: carpals кластер, metacarpals,
+3-сегментные пальцы, thumb 3 сегмента (grip знака пересчитан от signQ, как раньше).
+PHASE 4: стопы calcaneus/talus/navicular/cuboid/3 cuneiform/5 metatarsals/пальцы 3 сегмента,
+ось стопы сохранена, контакт y=0.
+PHASE 5: PBR pipeline сохранён (5 карт 1024); UV-острова: череп [0.03..0.47]x[0.02..0.48]
+(sutures в height только там), кости правая зона через frac; текстуры repeat 1;
+albedo палитра спеки #a29a90/#8c8884/#514b49/#171416, материал color белый мультипликатор.
+PHASE 6: merge-контракт валидируется в addGeo (position/normal обязательны, NaN-отбраковка,
+uv-предупреждение); атрибуты position/normal/uv/color/aSeed/aArmR полные, индексы валидны
+(idxBad 0), детерминизм билда проверен (2 сборки = идентифика); шейдер groove/rim/grain и
+uniforms uTime/uKick/uSnare/uFlameIntensity без изменений контракта; поза/знак baked как раньше.
+PHASE 7: node --check gallery OK; прототип: NaN pos/normal/uv = 0; скриншоты hero_v7_*.png
+(full/front/back/face/sign/feet/hand/ribs/pelvis/knee) тем же харнессом, что baseline v6.
+
+ИЗВЕСТНЫЕ ОТКЛОНЕНИЯ (честно): длины femur/tibia по позе (hip 0.965 -> knee 0.560 ->
+ankle 0.098) не сходятся одновременно с target 0.405/0.365 при сохранении ground contact —
+femur ~0.41 ок, tibia ~0.47 длиннее цели; сечение рёбер визуально усилено сверх FULL-спеки
+(компромисс читаемости, semi ~0.013x0.008); череп по-прежнему параметрическая оболочка
+(не отдельные кости свода), швы — в текстуре острова; тест нормалей рёбер по радиусу от оси
+даёт 0.42 (>0.25 dot) из-за эллиптичности/фронтальных сегментов — рендер пересвета не показывает;
+FPS в headless не измеряется. ТОЛПА (v7.0, по аппруву владельца): hero v7 на ВСЕ слоты толпы (persons.length, 2500):
+InstancedMesh heroCrowd122 (edge-collapse LOD ~2275 tris/инстанс, aSeed инстанса) +
+heroSignCrowd122 (знак на каждом), матрицы — ОБЩИЙ instanceMatrix с ghostMesh
+(тела-призраки скрыты visible=false; ходоки/тик матриц работают как раньше).
+Положение эталона-одиночки в фронт-ряду сохранено. Проверка: node --check OK,
+WebGL-проба headless (instanced aSeed + общий буфер + onBeforeCompile) PROBE_OK.
+
+ПОКАЗ: /home/user/hero_v7_show.html (копия hero122_show.html)
+  ?view=full|front|side|back|close|face|hand|sign|feet|ribs|pelvis|knee&kick=&snare=
