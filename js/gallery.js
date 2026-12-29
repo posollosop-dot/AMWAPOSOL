@@ -3454,11 +3454,19 @@
     } catch (e) { stageAudio = null; }
   }
   try {
-    document.addEventListener('pointerdown', () => { stageGestured = true; ensureStageAudio(); }, { passive: true });
-    document.addEventListener('keydown', () => { stageGestured = true; ensureStageAudio(); });
-    document.addEventListener('wheel', () => { stageGestured = true; ensureStageAudio(); }, { passive: true }); // патч42: скролл — тоже жест для сцены
-    document.addEventListener('touchstart', () => { stageGestured = true; ensureStageAudio(); }, { passive: true });
-    ['pointerdown', 'keydown', 'touchstart', 'wheel'].forEach(ev => { try { document.addEventListener(ev, () => initBeatAnalysis(), { passive: true }); } catch (e) {} }); // патч42: beat-контекст рождается внутри жеста и стартует running
+    const stageGestureUnlock54 = () => { // патч54: play() и resume() — строго внутри жеста, иначе iOS/Android режут звук
+      stageGestured = true; ensureStageAudio();
+      try {
+        if (stageAudio && (stageProx > 0.03 || (camera && camera.position && camera.position.z > 55)) && stageAudio.paused) { const pr = stageAudio.play(); if (pr && pr.catch) pr.catch(() => {}); }
+        if (beatCtx && beatCtx.state === 'suspended' && beatCtx.resume) { const pr = beatCtx.resume(); if (pr && pr.catch) pr.catch(() => {}); if (pr && pr.then) { try { pr.then(() => ensureStageCapture()); } catch (e) {} } }
+      } catch (e) { /* ignore */ }
+    };
+    document.addEventListener('pointerdown', stageGestureUnlock54, { passive: true });
+    document.addEventListener('keydown', stageGestureUnlock54);
+    document.addEventListener('wheel', stageGestureUnlock54, { passive: true }); // патч42: скролл — тоже жест для сцены
+    document.addEventListener('touchstart', stageGestureUnlock54, { passive: true });
+    document.addEventListener('touchend', stageGestureUnlock54, { passive: true }); // патч54: iOS местами будит AudioContext только на touchend
+    ['pointerdown', 'keydown', 'touchstart', 'touchend', 'wheel'].forEach(ev => { try { document.addEventListener(ev, () => initBeatAnalysis(), { passive: true }); } catch (e) {} }); // патч42+54: beat-контекст рождается внутри жеста
   } catch (e) { /* ignore */ }
   function updateStageAudio() {
     try {
@@ -3471,9 +3479,10 @@
       updateStageAudio._l = t;
       stageProx += (target - stageProx) * Math.min(1, dtS * 2.2 + 0.001);
       if (stageProx < 0.002) stageProx = 0;
-      const stageVol52 = Math.pow(stageProx, 1.15) * 0.92; // патч52: единая громкость сцены по дистанции
-      if (stageGainNode && beatCtx) { try { stageGainNode.gain.setTargetAtTime(stageVol52, beatCtx.currentTime, 0.09); stageAudio.volume = 1; } catch (e) {} } // iOS: фейд через GainNode, element.volume игнорируется
-      else stageAudio.volume = stageVol52; // нет WebAudio-графа — прежний путь
+      const stageVol54 = Math.pow(stageProx, 0.9) * 0.95; // патч54: громче у выхода (была pow1.15*0.92)
+      const graphLive54 = beatStageHooked && stageGainNode && beatCtx && beatCtx.state === 'running'; // патч54: фейд через gain — только когда граф реально звучит
+      if (graphLive54) { try { stageGainNode.gain.setTargetAtTime(stageVol54, beatCtx.currentTime, 0.09); stageAudio.volume = 1; } catch (e) {} }
+      else stageAudio.volume = stageVol54; // патч54: граф не захвачен/контекст спит — элемент играет напрямую и слышен
       if ((stageGestured || cityAudioInit) && (stageProx > 0.03 || (camera && camera.position && camera.position.z > 55)) && stageAudio.paused) { const pr = stageAudio.play(); if (pr && pr.catch) pr.catch(() => {}); } // патч42: автоплей у выхода
       if (stageProx <= 0.001 && !stageAudio.paused) stageAudio.pause();
       const duckTargets = [];
@@ -4441,6 +4450,22 @@ function updateCrowd() {
   let beatCtx = null, beatAnalyser = null, beatFreqData = null, beatGalTuned = false, beatStageHooked = false, beatSrcName = 'fallback'; // патч39
   let beatSnare = 0, beatCounter = 0, beatPrevGate = 0, beatLastCountT = -9; // патч40: каналы транзиентов
   let beatBass = 0, beatMid = 0, beatPhase = 0;
+function ensureStageCapture() { // патч54: элемент сцены уходит в WebAudio только когда контекст реально running
+    if (!beatCtx || !beatAnalyser || beatStageHooked || !stageAudio) return;
+    if (beatCtx.state !== 'running') return; // suspended-контекст глушит захваченный элемент в ноль — прямой звук лучше тишины
+    try {
+      const src = beatCtx.createMediaElementAudioSource(stageAudio);
+      src.connect(beatAnalyser);
+      beatStageHooked = true;
+      if (!stageGainNode) {
+        stageGainNode = beatCtx.createGain();
+        stageGainNode.gain.value = Math.pow(stageProx, 0.9) * 0.95;
+        beatAnalyser.connect(stageGainNode);
+        stageGainNode.connect(beatCtx.destination);
+      }
+      stageAudio.volume = 1;
+    } catch (e) { beatStageHooked = true; /* уже захвачен ранее */ }
+  }
 function initBeatAnalysis() {
     if (beatAnalyser) return;
     try {
@@ -4450,14 +4475,9 @@ function initBeatAnalysis() {
       beatAnalyser = beatCtx.createAnalyser();
       beatAnalyser.fftSize = 256;
       beatAnalyser.smoothingTimeConstant = 0.25; // патч40: минимум размазывания транзиентов
-      try { stageGainNode = beatCtx.createGain(); stageGainNode.gain.value = Math.pow(stageProx, 1.15) * 0.92; beatAnalyser.connect(stageGainNode); stageGainNode.connect(beatCtx.destination); if (stageAudio) stageAudio.volume = 1; } catch (e) { beatAnalyser.connect(beatCtx.destination); } // патч52: gain-узел для кросс-платформенного фейда
       beatFreqData = new Uint8Array(beatAnalyser.frequencyBinCount);
-      try {
-        const src = beatCtx.createMediaElementAudioSource(stageAudio);
-        src.connect(beatAnalyser);
-        beatStageHooked = true;
-      } catch (e) { beatStageHooked = true; /* уже подключено */ }
-      if (beatCtx.state === 'suspended' && beatCtx.resume) { const pr = beatCtx.resume(); if (pr && pr.catch) pr.catch(() => {}); }
+      if (beatCtx.state === 'suspended' && beatCtx.resume) { const pr = beatCtx.resume(); if (pr && pr.catch) pr.catch(() => {}); if (pr && pr.then) { try { pr.then(() => ensureStageCapture()); } catch (e) {} } } // патч54: ctx создан в жесте; захват — после перехода в running
+      ensureStageCapture(); // патч54: running сразу — захват тут же, suspended — отложенно из жестов/updateBeatAudio
     } catch (e) { /* фолбэк-пульс */ }
   }
   function beatAvg(data, sampleRate, f0, f1) {
@@ -4470,16 +4490,11 @@ function initBeatAnalysis() {
 function updateBeatAudio(dt) {
     try {
       if (!beatAnalyser && (cityAudioInit || stageGestured)) initBeatAnalysis();
-      if (beatAnalyser && !beatStageHooked && stageAudio) {
-        try { const src = beatCtx.createMediaElementAudioSource(stageAudio); src.connect(beatAnalyser); } catch (e) {}
-        if (beatCtx && !stageGainNode) { try { stageGainNode = beatCtx.createGain(); stageGainNode.gain.value = Math.pow(stageProx, 1.15) * 0.92; beatAnalyser.disconnect(); beatAnalyser.connect(stageGainNode); stageGainNode.connect(beatCtx.destination); if (stageAudio) stageAudio.volume = 1; } catch (e) {} } // патч52
-        beatStageHooked = true;
-        if (beatCtx.state === 'suspended' && beatCtx.resume) { const pr = beatCtx.resume(); if (pr && pr.catch) pr.catch(() => {}); }
-      }
+      if (beatAnalyser && !beatStageHooked && stageAudio) ensureStageCapture(); // патч54: захват только на running-контексте
       if (beatCtx && beatCtx.state === 'suspended' && (updateBeatAudio._nR = (updateBeatAudio._nR || 0) + 1) % 30 === 0 && beatCtx.resume) { const pr = beatCtx.resume(); if (pr && pr.catch) pr.catch(() => {}); } // патч41: суспенднутый контекст не должен глушить анализатор навсегда
       if (window.GalPlayer && GalPlayer._analyser && !beatGalTuned) { beatGalTuned = true; try { GalPlayer._analyser.smoothingTimeConstant = 0.25; } catch (e) {} }
       if (window.GalPlayer && GalPlayer._actx && GalPlayer._actx.state === 'suspended' && GalPlayer.resumeAudio) GalPlayer.resumeAudio();
-      const stageOn = stageAudio && !stageAudio.paused && ((stageGainNode ? stageGainNode.gain.value : stageAudio.volume) > 0.01); // патч52: эффективный уровень сцены
+      const stageOn = stageAudio && !stageAudio.paused && beatStageHooked && beatCtx && beatCtx.state === 'running' && stageGainNode && stageGainNode.gain.value > 0.01; // патч54: аудит бита — только живой граф
       const galOn = window.GalPlayer && GalPlayer.status === 'playing' && GalPlayer._analyser && GalPlayer._freq;
       let data = null, sr = 44100;
       if (stageOn && beatAnalyser && beatFreqData) { beatAnalyser.getByteFrequencyData(beatFreqData); data = beatFreqData; sr = beatCtx.sampleRate; beatSrcName = 'stage'; }
