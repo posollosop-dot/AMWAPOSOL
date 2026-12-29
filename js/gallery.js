@@ -3027,9 +3027,17 @@
           }
         });
       }
-      // патч89: сцена — жёсткая граница для толпы: подиум (axisX±8.5, z 162.75..171.25) запрещён с запасом 0.7 м
-      persons.forEach(p89 => {
-        if (Math.abs(p89.x - axisX) < 9.2 && p89.z > 162.05 && p89.z < 171.95) p89.z = 162.05 - srand() * 0.5; // нарушитель границы — к передней кромке подиума
+      // патч90: stageExclusionBox по ТЗ — вся сцена (подиум+боковые крылья/динамики+фермы+экранный блок), expand 1.2 м; толпа внутри — за барьер
+      const stageBox90 = { minX: axisX - 13.1, maxX: axisX + 13.1, minZ: 160.6, maxZ: 172.9 }; // union деки(±8.5, 162.75..171.25) + экранного блока + боковых ящиков (z от 161.8) + динамиков (±11.9) + ферм, expandByScalar(1.2) вручную — без union(): в jsdom-стабе THREE его нет
+      let stageExclusionBox = null;
+      try { stageExclusionBox = new THREE.Box3(new THREE.Vector3(stageBox90.minX, -1.2, stageBox90.minZ), new THREE.Vector3(stageBox90.maxX, 10.15, stageBox90.maxZ)); } catch (e90) { stageExclusionBox = null; } // Box3 по ТЗ для справки; тесты ниже — по числам stageBox90
+      const barrierZ90 = stageBox90.minZ - 0.35; // линия барьера перед сценой со стороны зала (наши оси: зал при z меньше фронта)
+      persons.forEach(p90 => {
+        const inBox90 = p90.x > stageBox90.minX && p90.x < stageBox90.maxX && p90.z > stageBox90.minZ && p90.z < stageBox90.maxZ;
+        if (inBox90) p90.z = stageBox90.minZ - 0.05 - srand() * 0.4; // отсев за фронт-барьер: stageFrontZ-1.2 в наших координатах
+        if (p90.walk && p90.zMax !== undefined && p90.zMin !== undefined && p90.x > stageBox90.minX && p90.x < stageBox90.maxX) { // ходоки: колебание pz не должно заводить в бокс
+          if (p90.z + (p90.zMax - p90.zMin) / 2 > barrierZ90) p90.zMax = p90.zMin + Math.max(0, 2 * (barrierZ90 - p90.z));
+        }
       });
       // плакаты AMWAPOSOL: поднятая рука (v=2 правая / v=3 левая), у фанатов — почти у всех ликующих
       let posterCount = 0;
