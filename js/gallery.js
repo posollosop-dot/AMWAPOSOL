@@ -431,7 +431,7 @@
   let distObj = null, distMat = null, distGeo = null, distCenters = [], distVecs = [], distTotal = 0, distMaxInfl = 0;
   let distColDark = null, distColLight = null;
   let skyMat = null, skyDome = null, rainMat = null, fogCityCol = null, cityGroup = null, pileMesh = null, pileTotal = 0;
-  let cityEnvTex = null, caveEnvTex = null, cathedralGroup = null, performerGrp = null, perfGlbHolder57 = null, perfGlbOn57 = false, crowdTotal = 0, performerArms = null, performerLegs = null, performerBaseX = 0, performerTorsoM = null, perfRimLight = null, flameEnvGlobal = 0, photoCrowdGroups = [];
+  let cityEnvTex = null, caveEnvTex = null, cathedralGroup = null, performerGrp = null, perfGlbHolder57 = null, perfGlbOn57 = false, perfMic57 = null, perfModel57 = null, perfPoseU58 = { uArmL1: { value: 0.82 }, uArmL2: { value: 1.30 }, uArmL3: { value: -0.38 }, uArmR1: { value: 0.58 }, uArmR2: { value: 1.02 }, uArmR3: { value: 0 }, uLegPh: { value: 0 }, uLegAmp: { value: 0 } }, crowdTotal = 0, performerArms = null, performerLegs = null, performerBaseX = 0, performerTorsoM = null, perfRimLight = null, flameEnvGlobal = 0, photoCrowdGroups = [];
   let mistMat = null, waterMat = null, waterMesh = null, reflRT = null, reflCam = null, reflTexMat = null;
   let shellMesh = null, pointsObj = null, pointsMat = null;
   const membraneMats = [], shaftMats = [], displayMeshes = [], mediaHitMeshes = [];
@@ -2103,7 +2103,7 @@
         cityGroup.add(up); clubLights.points.push(up); up.userData.base = 55; // патч47
       }); // патч30: мягкая тёплая подсветка колоннады снизу // патч29: холодный контур купола и колоннады на фоне неба
       // патч27: лучи прожекторов в небо над собором
-      const beamMat = new THREE.MeshBasicMaterial({ color: 0xdceaff, transparent: true, opacity: 0.065, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false });
+      const beamMat = makeVolumetricMat58(0xdceaff, 0.065); // патч58: Fresnel + fade вместо плоского basic
       clubLights.mats.push({ mat: beamMat, base: 0.065, mix: 0.5 }); // патч47
       [[-16, 0.30], [-7, 0.16], [7, -0.16], [16, -0.30]].forEach((bm, bi) => { // патч47: качание лучей
         const cone = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 3.2, 105, 12, 1, true), beamMat);
@@ -2384,10 +2384,7 @@
       [[5.2], [6.6]].forEach(ap => {
         fbox(S, 1.3, 0.85, 0.65, ap[0], 1.52, 3.4, deckMat);
       });
-      const coneMat = new THREE.MeshBasicMaterial({
-        color: 0xffd9a0, transparent: true, opacity: 0.045, blending: THREE.AdditiveBlending,
-        depthWrite: false, side: THREE.DoubleSide,
-      });
+      const coneMat = makeVolumetricMat58(0xffd9a0, 0.045); // патч58: Fresnel + fade вместо плоского basic
       clubLights.mats.push({ mat: coneMat, base: 0.045, mix: 0.6 }); // патч47
       [[-6.2, 8.3, -3.8], [6.2, 8.3, -3.8]].forEach(src => {
         const from = new THREE.Vector3(src[0], src[1], src[2]);
@@ -3409,7 +3406,15 @@
     performerGrp.position.z = ud.zSm;
     performerGrp.position.y = 1.1 - kick * 0.055 + Math.abs(Math.sin(t * 6.3)) * 0.012; // swagger bounce: пружинный присед таза в кик
     const faceTurn = Math.sin(t * 0.17) * 0.38 + (ud.stepDir || 1) * stepK * 0.5;
-    performerGrp.rotation.y = Math.PI + faceTurn * 0.7 + (ud.dropF || 0) * Math.sin(t * 0.9) * 0.12;
+    const vel58x = (ud.xSm - (ud.pxSm === undefined ? ud.xSm : ud.pxSm)) / dt, vel58z = (ud.zSm - (ud.pzSm === undefined ? ud.zSm : ud.pzSm)) / dt; // патч58: скорость роуминга
+    ud.pxSm = ud.xSm; ud.pzSm = ud.zSm;
+    ud.spdSm = damp50(ud.spdSm || 0, Math.hypot(vel58x, vel58z), 6);
+    if (perfGlbOn57) { // патч58: на шаге — лицом по вектору движения, в покое — грудью строго в зал
+      ud.moveW58 = damp50(ud.moveW58 || 0, (ud.spdSm > 0.22 ? 1 : 0), 3.5);
+      const yawCrowd58 = Math.PI / 2 + Math.sin(t * 0.17) * 0.10 + (ud.dropF || 0) * Math.sin(t * 0.9) * 0.10;
+      const yawMove58 = ud.spdSm > 0.03 ? Math.atan2(-vel58z, vel58x) : yawCrowd58;
+      performerGrp.rotation.y = yawCrowd58 + Math.atan2(Math.sin(yawMove58 - yawCrowd58), Math.cos(yawMove58 - yawCrowd58)) * (ud.moveW58 || 0);
+    } else performerGrp.rotation.y = Math.PI + faceTurn * 0.7 + (ud.dropF || 0) * Math.sin(t * 0.9) * 0.12;
     performerGrp.rotation.z = Math.sin(t * 6.3) * 0.035 + kick * 0.02;
     performerGrp.rotation.x = 0.05 + kick * 0.10; // резкий кивок корпусом в удар
     if (performerTorsoM) { const brH = 1 + Math.sin(t * 1.15) * 0.013 + kick * 0.01; performerTorsoM.scale.set(1.12 * brH, 1, 0.8 * brH); }
@@ -3436,6 +3441,83 @@
       perfGlbHolder57.rotation.x = kick * 0.07 + Math.sin(t * 1.7 + 1.0) * 0.02;
       perfGlbHolder57.position.y = Math.abs(Math.sin(t * 4.6)) * 0.012;
     }
+    if (perfGlbOn57 && perfModel57) { // патч58: вершинный позинг рук/ног + микрофон в кисти (костей в GLB нет — шейдер по маскам тела)
+      const wave58 = Math.max(0, snr - 0.55) / 0.45;
+      ud.walkPh58 = (ud.walkPh58 || 0) + dt * (ud.spdSm || 0) * 6.0;
+      ud.legAmp58 = damp50(ud.legAmp58 || 0, Math.min(0.42, (ud.spdSm || 0) * 0.55), 5);
+      perfPoseU58.uArmL1.value = 0.82 + mid * 0.05 * Math.sin(t * 9.0); // левое плечо: вперёд ~47°
+      perfPoseU58.uArmL2.value = 1.30 + mid * 0.07 * Math.sin(t * 7.3 + 1.0); // локоть согнут ~75°, кисть у лица
+      perfPoseU58.uArmR1.value = 0.58 - kick * 0.30 + Math.sin(t * 6.3) * 0.04; // правое плечо поднято вперёд, кик — вниз
+      perfPoseU58.uArmR2.value = 1.02 - kick * 0.48 + wave58 * 0.35; // локоть ~60°, резкий чоп в кик, взмах на снейр
+      perfPoseU58.uArmR3.value = -wave58 * 0.55; // снейр: широкий взмах правой вбок
+      perfPoseU58.uLegPh.value = ud.walkPh58;
+      perfPoseU58.uLegAmp.value = ud.legAmp58;
+      if (perfMic57) { // микрофон в левой кисти: та же кинематика, что шейдер, + прицел в рот
+        const hp58 = perfHandL58(perfPoseU58.uArmL1.value, perfPoseU58.uArmL2.value, perfPoseU58.uArmL3.value);
+        perfMic57.position.set(hp58[0], hp58[1], hp58[2]);
+        const dv58 = new THREE.Vector3(-0.03 - hp58[0], 0.325 - hp58[1], -0.01 - hp58[2]).normalize().multiplyScalar(0.65);
+        dv58.y += 0.45; dv58.normalize();
+        perfMic57.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dv58);
+      }
+    }
+  }
+  function perfHandL58(a1, a2, a3) { // патч58: левая кисть в локальных коорд. модели — зеркало шейдерного позинга
+    const pS = [-0.125, 0.27, -0.12], pE = [-0.103, 0.12, -0.167], pH = [-0.104, -0.095, -0.186];
+    const rz = (v, p, a) => { const c = Math.cos(a), s = Math.sin(a), dx = v[0] - p[0], dy = v[1] - p[1]; return [p[0] + dx * c - dy * s, p[1] + dx * s + dy * c, v[2]]; };
+    const ry = (v, p, a) => { const c = Math.cos(a), s = Math.sin(a), dx = v[0] - p[0], dz = v[2] - p[2]; return [p[0] + dx * c + dz * s, v[1], p[2] - dx * s + dz * c]; };
+    const e1 = rz(pE, pS, a1);
+    return ry(rz(rz(pH, pS, a1), e1, a2), pS, a3);
+  }
+  function applyPerfPoseShader58(mat58) { // патч58: позинг вершин по маскам (локально модели: X фронт, Y вверх, Z лев(-)/прав(+))
+    mat58.onBeforeCompile = sh58 => {
+      sh58.uniforms.uPoseArmL1 = perfPoseU58.uArmL1;
+      sh58.uniforms.uPoseArmL2 = perfPoseU58.uArmL2;
+      sh58.uniforms.uPoseArmL3 = perfPoseU58.uArmL3;
+      sh58.uniforms.uPoseArmR1 = perfPoseU58.uArmR1;
+      sh58.uniforms.uPoseArmR2 = perfPoseU58.uArmR2;
+      sh58.uniforms.uPoseArmR3 = perfPoseU58.uArmR3;
+      sh58.uniforms.uPoseLegPh = perfPoseU58.uLegPh;
+      sh58.uniforms.uPoseLegAmp = perfPoseU58.uLegAmp;
+      sh58.vertexShader = sh58.vertexShader
+        .replace('#include <common>', `#include <common>
+uniform float uPoseArmL1, uPoseArmL2, uPoseArmL3, uPoseArmR1, uPoseArmR2, uPoseArmR3, uPoseLegPh, uPoseLegAmp;
+vec3 rotZ58(vec3 v, vec3 piv, float a){ float c = cos(a); float s = sin(a); vec3 r = v - piv; return piv + vec3(r.x*c - r.y*s, r.x*s + r.y*c, r.z); }
+vec3 rotX58(vec3 v, vec3 piv, float a){ float c = cos(a); float s = sin(a); vec3 r = v - piv; return piv + vec3(r.x, r.y*c - r.z*s, r.y*s + r.z*c); }
+vec3 rotY58(vec3 v, vec3 piv, float a){ float c = cos(a); float s = sin(a); vec3 r = v - piv; return piv + vec3(r.x*c + r.z*s, r.y, -r.x*s + r.z*c); }`)
+        .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
+float poseSide58 = position.z < 0.0 ? -1.0 : 1.0;
+float poseArmW58 = smoothstep(0.055, 0.125, abs(position.z)) * (1.0 - smoothstep(0.255, 0.315, position.y)) * smoothstep(-0.185, -0.085, position.y);
+float poseArm1_58 = (poseSide58 < 0.0 ? uPoseArmL1 : uPoseArmR1) * poseArmW58;
+float poseArm2_58 = (poseSide58 < 0.0 ? uPoseArmL2 : uPoseArmR2) * poseArmW58 * (1.0 - smoothstep(0.11, 0.17, position.y));
+float poseArm3_58 = (poseSide58 < 0.0 ? uPoseArmL3 : uPoseArmR3) * poseArmW58;
+float poseLegW58 = (1.0 - smoothstep(-0.06, -0.005, position.y)) * (1.0 - smoothstep(0.10, 0.16, position.y));
+float poseLegSide58 = smoothstep(-0.045, 0.045, position.z);
+float poseLegA58 = mix(sin(uPoseLegPh), -sin(uPoseLegPh), poseLegSide58) * uPoseLegAmp * poseLegW58;
+objectNormal = rotZ58(objectNormal, vec3(0.0), poseArm1_58 + poseArm2_58 + poseLegA58);
+objectNormal = rotX58(objectNormal, vec3(0.0), poseSide58 > 0.0 ? poseArm3_58 : 0.0);
+objectNormal = rotY58(objectNormal, vec3(0.0), poseSide58 < 0.0 ? poseArm3_58 : 0.0);
+objectNormal = normalize(objectNormal);`)
+        .replace('#include <begin_vertex>', `#include <begin_vertex>
+{
+  float pivSx58 = poseSide58 < 0.0 ? -0.125 : -0.085;
+  vec3 pivS58 = vec3(pivSx58, 0.27, poseSide58 * 0.125);
+  transformed = rotZ58(transformed, pivS58, poseArm1_58);
+  vec3 pivE58 = rotZ58(vec3(poseSide58 < 0.0 ? -0.103 : 0.003, 0.118, poseSide58 * 0.175), pivS58, poseArm1_58);
+  transformed = rotZ58(transformed, pivE58, poseArm2_58);
+  transformed = rotX58(transformed, pivS58, poseSide58 > 0.0 ? poseArm3_58 : 0.0);
+  transformed = rotY58(transformed, pivS58, poseSide58 < 0.0 ? poseArm3_58 : 0.0);
+  transformed = rotZ58(transformed, vec3(0.005, -0.03, poseSide58 * 0.06), poseLegA58);
+}`);
+    };
+    mat58.customProgramCacheKey = () => 'perfpose58';
+  }
+  function makeVolumetricMat58(color58, opacity58) { // патч58: Fresnel + осевой + near-camera fade (конусы больше не заливают экран)
+    return new THREE.ShaderMaterial({
+      uniforms: { uColor: { value: new THREE.Color(color58) }, uOpacity: { value: opacity58 } },
+      vertexShader: 'varying vec3 vN58; varying vec3 vW58; varying vec2 vUv58; void main(){ vUv58 = uv; vec4 wp58 = modelMatrix * vec4(position, 1.0); vW58 = wp58.xyz; vN58 = normalize(mat3(modelMatrix) * normal); gl_Position = projectionMatrix * viewMatrix * wp58; }',
+      fragmentShader: 'uniform vec3 uColor; uniform float uOpacity; varying vec3 vN58; varying vec3 vW58; varying vec2 vUv58; void main(){ vec3 V58 = normalize(cameraPosition - vW58); float fres58 = pow(abs(dot(normalize(vN58), V58)), 2.5); float axial58 = smoothstep(0.0, 0.25, vUv58.y) * (1.0 - smoothstep(0.75, 1.0, vUv58.y) * 0.7); float near58 = smoothstep(0.8, 4.0, length(cameraPosition - vW58)); gl_FragColor = vec4(uColor, uOpacity * fres58 * axial58 * near58); #include <tonemapping_fragment> #include <colorspace_fragment> }',
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false,
+    });
   }
   function loadPerformerGLB57() { // патч57: модель владельца (Tripo, статик-меш без костей) — поверх процедурной фигуры
     try {
@@ -3451,17 +3533,18 @@
               const model57 = gltf57.scene;
               model57.scale.set(1.8, 1.8, 1.8); // Tripo нормализует модель в высоту ровно 1.0 (Y -0.5..0.5)
               model57.position.y = 0.9;
-              model57.traverse(o57 => { if (o57.isMesh) { o57.castShadow = true; if (o57.material) o57.material.envMapIntensity = 0.7; } });
+              model57.rotation.y = -Math.PI / 2; // патч58: фронт модели локален +X — докручиваем -90° в зал (было: профиль/крабом)
+              perfModel57 = model57;
+              model57.traverse(o57 => { if (o57.isMesh) { o57.castShadow = true; const m57 = o57.material; if (m57) { m57.envMapIntensity = 0.7; m57.flatShading = false; [m57.map, m57.metalnessMap, m57.roughnessMap, m57.normalMap].forEach(t57 => { if (t57) { t57.wrapS = THREE.ClampToEdgeWrapping; t57.wrapT = THREE.ClampToEdgeWrapping; t57.needsUpdate = true; } }); applyPerfPoseShader58(m57); } } });
               perfGlbHolder57.add(model57);
-              const mic57 = new THREE.Group(); // микрофон у рта: A-поза статики руку не поднимает — держим у лица
-              const mb57 = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.017, 0.17, 10), new THREE.MeshStandardMaterial({ color: 0x17181c, roughness: 0.35, metalness: 0.65 }));
-              mb57.position.y = -0.07;
-              const mh57 = new THREE.Mesh(new THREE.SphereGeometry(0.034, 12, 10), new THREE.MeshStandardMaterial({ color: 0x242428, roughness: 0.9 }));
-              mh57.position.y = 0.045;
+              const mic57 = new THREE.Group(); // патч58: микрофон — дочерний модели, следует за позингованной левой кистью
+              const mb57 = new THREE.Mesh(new THREE.CylinderGeometry(0.0072, 0.0095, 0.095, 10), new THREE.MeshStandardMaterial({ color: 0x17181c, roughness: 0.35, metalness: 0.65 }));
+              mb57.position.y = -0.04;
+              const mh57 = new THREE.Mesh(new THREE.SphereGeometry(0.019, 12, 10), new THREE.MeshStandardMaterial({ color: 0x242428, roughness: 0.9 }));
+              mh57.position.y = 0.025;
               mic57.add(mb57); mic57.add(mh57);
-              mic57.position.set(-0.10, 1.60, 0.17);
-              mic57.rotation.x = 0.55;
-              perfGlbHolder57.add(mic57);
+              model57.add(mic57);
+              perfMic57 = mic57;
               performerGrp.children.forEach(c57 => { if (c57 !== perfGlbHolder57) c57.visible = false; }); // процедурный — только фолбэк при ошибке загрузки
               perfGlbOn57 = true;
             } catch (e) { /* остаётся процедурный исполнитель */ }
@@ -5134,7 +5217,9 @@ function updateClubLights(t) { // патч47: клубный свет в бит 
       });
       clubLights.points.forEach(pl => { pl.intensity = (pl.userData.base || 55) * (1 + k * 0.9 + sn * 0.4 + strobe * 0.8); });
       clubLights.mats.forEach(en => {
-        en.mat.opacity = Math.min(en.base * (1 + k * 2.0 + sn * 0.7 + strobe * 1.6), en.base * 4.2);
+        const op58 = Math.min(en.base * (1 + k * 2.0 + sn * 0.7 + strobe * 1.6), en.base * 4.2, 0.12); // патч58: жёсткий кап 0.12
+        en.mat.opacity = op58;
+        if (en.mat.uniforms && en.mat.uniforms.uOpacity) en.mat.uniforms.uOpacity.value = op58; // патч58: шейдерные конусы/лучи
         if (hasCol && en.mat.color) {
           if (!en.mat.userData) en.mat.userData = {};
           if (!en.mat.userData.baseCol) en.mat.userData.baseCol = en.mat.color.clone();
