@@ -38,7 +38,7 @@
   try { quality = localStorage.getItem('gal_quality3') || 'auto'; } catch (e) { /* ignore */ }
   if (['full', 'lite'].indexOf(quality) >= 0) quality = quality === 'lite' ? 'mobile' : 'auto';
   if (['ultra', 'high', 'mobile', 'auto'].indexOf(quality) < 0) quality = 'auto';
-  let effectiveQuality = quality === 'auto' ? detectQuality() : quality;
+  let effectiveQuality = 'ultra'; // патч28: максимум графики по выбору владельца; адаптивная защита в adaptiveStep сохранена
   let running = false, raf = null, lastT = 0, elapsed = 0;
   let exhibits = [], hovered = null, focused = null;
   let THREE = null, threeReady = false;
@@ -436,9 +436,9 @@
   const DARK_FOG = null; // инициализируются в initThree (нужен THREE.Color)
   let fogDark = null, fogLight = null;
   const PRESETS = {
-    ultra: { dpr: 2, shadows: true, shadowSize: 2048, post: true, samples: 4, particles: 5400 },
-    high: { dpr: 1.75, shadows: true, shadowSize: 1024, post: true, samples: 2, particles: 3600 },
-    mobile: { dpr: 1.4, shadows: false, shadowSize: 0, post: false, samples: 0, particles: 2000 },
+    ultra: { dpr: 2, shadows: true, shadowSize: 2048, post: true, samples: 4, particles: 7600 },
+    high: { dpr: 1.75, shadows: true, shadowSize: 1024, post: true, samples: 2, particles: 5200 },
+    mobile: { dpr: 1.4, shadows: false, shadowSize: 0, post: false, samples: 0, particles: 2600 },
   };
 
   /* --- параметрическое сечение зала: центр, ширина, высота и глубина ниш меняются по маршруту --- */
@@ -547,7 +547,7 @@
     const t = new THREE.CanvasTexture(cv);
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
     if (srgb) t.colorSpace = THREE.SRGBColorSpace;
-    t.anisotropy = Math.min(8, maxAniso || 4);
+    t.anisotropy = Math.min(16, maxAniso || 4); // патч28: 16x на способных GPU
     return t;
   }
   let surfDark = null, surfLight = null, surfHeight = null, surfNormal = null, surfRough = null, memoryTex = null;
@@ -573,7 +573,7 @@
     surfDark = canvasTex(darkCv, true, maxAniso);
     surfLight = canvasTex(lightCv, true, maxAniso);
     surfHeight = canvasTex(heightCv, false, maxAniso);
-    surfNormal = canvasTex(normalFromHeight(heightCv, 2.4), false, maxAniso);
+    surfNormal = canvasTex(normalFromHeight(heightCv, 3.2), false, maxAniso);
     surfRough = canvasTex(roughCv, false, maxAniso);
     const light2Cv = paintSurface('#ded0b2', ['rgba(255,250,238,A)', 'rgba(176,155,118,A)', 'rgba(120,96,68,A)', 'rgba(205,190,158,A)'], 0.2, 131);
     const height2Cv = paintSurface('#808080', ['rgba(0,0,0,A)', 'rgba(255,255,255,A)', 'rgba(80,80,80,A)', 'rgba(190,190,190,A)'], 0.5, 149);
@@ -595,7 +595,7 @@
   }
   function surfaceMaterial(roughness, metalness, envInt) {
     const m = new THREE.MeshStandardMaterial({
-      map: surfDark, normalMap: surfNormal, normalScale: new THREE.Vector2(0.85, 0.85),
+      map: surfDark, normalMap: surfNormal, normalScale: new THREE.Vector2(1.25, 1.25),
       bumpMap: surfHeight, bumpScale: 0.6, roughnessMap: surfRough,
       roughness: roughness, metalness: metalness, envMapIntensity: envInt, side: THREE.DoubleSide,
     });
@@ -624,13 +624,13 @@
   /* --- геометрия оболочки: параметрические стены/пол/потолок одним непрерывным телом --- */
   function buildShell() {
     const secs = [];
-    for (let z = -6; z <= 158; z += 2) secs.push({ z, s: sectionAt(z) });
+    for (let z = -6; z <= 158; z += 1.25) secs.push({ z, s: sectionAt(z) }); // патч28: плотная скала по всей длине
     // Сглаженное сечение: Catmull-Rom сплайн через контрольные точки профиля —
     // стена плавно перетекает в потолок без фасеток и острых углов.
     const colsOf = sec => {
       const ctrl = sec.s.pts.slice(0, 9).map(p => new THREE.Vector2(p[0], p[1]));
       const spline = new THREE.SplineCurve(ctrl);
-      const wall = spline.getPoints(26);
+      const wall = spline.getPoints(40);
       const cols = wall.slice();
       const last = wall[wall.length - 1], first = wall[0];
       for (let k = 1; k <= 3; k++) {
@@ -657,8 +657,8 @@
         for (let c = 0; c < NC - 1; c++) {
           const a = (r - 1) * NC + c, b = a + 1, d = r * NC + c, e2 = d + 1;
           const cfHere = cityFactor(e.z);
-          const thrC = 0.30 + Math.abs(c - 13) * 0.085;
-          if (cfHere > thrC && c >= 9 && c <= 17) continue; // свод над городом раскрывается в небо
+          const thrC = 0.30 + Math.abs(c - 20) * 0.055; // патч28: центр свода при 40 точках профиля
+          if (cfHere > thrC && c >= 16 && c <= 24) continue; // свод над городом раскрывается в небо
           idx.push(a, d, b, b, d, e2);
         }
       }
@@ -670,7 +670,7 @@
     geo.setAttribute('aCity', new THREE.Float32BufferAttribute(cityA, 1));
     geo.setIndex(idx);
     geo.computeVertexNormals();
-    const mat = surfaceMaterial(0.92, 0.05, 0.35);
+    const mat = surfaceMaterial(0.85, 0.08, 0.6);
     shellMesh = new THREE.Mesh(geo, mat);
     shellMesh.receiveShadow = true;
     scene.add(shellMesh);
@@ -916,7 +916,7 @@
       const sec = sectionAt(z);
       const mat = new THREE.ShaderMaterial({
         uniforms: {
-          uTime: { value: 0 }, uIntensity: { value: 0.30 + zoneFactor(z) * 0.20 }, uAudio: { value: 0 },
+          uTime: { value: 0 }, uIntensity: { value: 0.42 + zoneFactor(z) * 0.22 }, uAudio: { value: 0 },
           uColor: { value: new THREE.Color(z < 56 ? 0xaec6dd : z < 84 ? 0xd9b48a : 0xf0dcb0) },
         },
         vertexShader: `
@@ -935,7 +935,7 @@
           }`,
         transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
       });
-      mat.userData.base = 0.30 + zoneFactor(z) * 0.20;
+      mat.userData.base = 0.42 + zoneFactor(z) * 0.22;
       shaftMats.push(mat);
       const mesh = new THREE.Mesh(geo, mat);
       const side = i % 2 === 0 ? -1 : 1;
@@ -965,14 +965,14 @@
     CAVE_SLOTS.forEach(slot => {
       const sec = sectionAt(slot.z);
       const cxL = sec.cx + slot.side * Math.max(2.45, sec.hw - 2.55); // патч26: стоящие буквы у основания стойки со стороны дорожки
-      for (let i = 0; i < 280; i++) {
+      for (let i = 0; i < 420; i++) {
         const pt = letterPts[(srand() * letterPts.length) | 0];
         const u = clamp(pt[0] + (srand() - 0.5) * 0.015, 0, 1);
         const v = clamp(pt[1] + (srand() - 0.5) * 0.02, 0, 1);
         pushP(cxL + (srand() - 0.5) * 0.06,
-              0.10 + (1 - v) * 1.05 + (srand() - 0.5) * 0.04,
-              slot.z + slot.side * (u - 0.5) * 2.45 + (srand() - 0.5) * 0.05,
-              0.9 + srand() * 0.9, 0, 1);
+              0.08 + (1 - v) * 1.25 + (srand() - 0.5) * 0.04,
+              slot.z + slot.side * (u - 0.5) * 2.55 + (srand() - 0.5) * 0.05,
+              1.1 + srand() * 1.0, 0, 1);
       }
     });
     for (let i = 0; i < 700; i++) {
@@ -1116,12 +1116,14 @@
     const mediaIconTex = (() => {
       const ic = makeCanvas(512, 128), ig = ic.getContext('2d');
       ig.clearRect(0, 0, 512, 128);
-      ig.fillStyle = 'rgba(255,255,255,0.96)';
-      ig.shadowColor = 'rgba(255,255,255,0.9)'; ig.shadowBlur = 14;
-      ig.beginPath(); ig.moveTo(196, 34); ig.lineTo(196, 94); ig.lineTo(252, 64); ig.closePath(); ig.fill();
-      ig.fillRect(284, 38, 44, 52);
-      ig.shadowBlur = 0; ig.fillStyle = 'rgba(255,255,255,0.55)';
-      ig.beginPath(); ig.arc(256, 64, 4, 0, 6.283); ig.fill();
+      ig.shadowColor = 'rgba(255,255,255,0.85)'; ig.shadowBlur = 12;
+      ig.fillStyle = 'rgba(232,240,245,0.94)';
+      ig.fillRect(16, 20, 234, 88); ig.fillRect(262, 20, 234, 88);
+      ig.shadowBlur = 0; ig.fillStyle = '#141a20';
+      ig.font = '800 36px sans-serif'; ig.textAlign = 'center'; ig.textBaseline = 'middle';
+      ig.fillText('PLAY', 118, 66); ig.fillText('STOP', 364, 66);
+      ig.beginPath(); ig.moveTo(188, 44); ig.lineTo(188, 88); ig.lineTo(226, 66); ig.closePath(); ig.fill();
+      ig.fillRect(434, 46, 40, 40);
       const t = new THREE.CanvasTexture(ic); t.colorSpace = THREE.SRGBColorSpace; return t;
     })();
     exhibits.forEach((ex, idx) => {
@@ -1285,7 +1287,7 @@
           hit.renderOrder = 6;
           group.add(hit); mediaHits.push(hit); mediaHitMeshes.push(hit);
         });
-        if (idx % 2 === 0) {
+        { // патч28: свет у каждого постера пещеры
           const secL = sectionAt(ex.z);
           const plCave = new THREE.PointLight(0xffd9b0, 15, 13, 1.9);
           plCave.position.set(secL.cx + ex.side * (secL.hw - 3.1), ex.yc + 0.2, ex.z);
@@ -2022,6 +2024,15 @@
       cathSpot2.position.set(axisX + 18, 4, 168);
       cathSpot2.target.position.set(axisX, 42, 202);
       cityGroup.add(cathSpot2); cityGroup.add(cathSpot2.target);
+      // патч27: лучи прожекторов в небо над собором
+      const beamMat = new THREE.MeshBasicMaterial({ color: 0xdceaff, transparent: true, opacity: 0.065, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false });
+      [[-16, 0.30], [-7, 0.16], [7, -0.16], [16, -0.30]].forEach(bm => {
+        const cone = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 3.2, 105, 12, 1, true), beamMat);
+        cone.position.set(axisX + bm[0], 58, 196);
+        cone.rotation.z = bm[1];
+        cone.renderOrder = 8;
+        cityGroup.add(cone);
+      });
       const G = cathedralGroup;
       // патч25: светлый известняк без «кирпичной» текстуры, красный полированный гранит, тёмная бронза рельефа
       const cathStoneMat = new THREE.MeshStandardMaterial({ color: 0xd9cfb8, roughness: 0.88, metalness: 0.0, envMapIntensity: 0.5, bumpMap: cityNoiseTexture(), bumpScale: 0.06, fog: false });
@@ -2862,21 +2873,16 @@
         try {
           const posterCv = makeCanvas(512, 384);
           const pg2 = posterCv.getContext('2d');
-          pg2.fillStyle = '#17120e'; pg2.fillRect(0, 0, 512, 384);
-          pg2.strokeStyle = '#c22433'; pg2.lineWidth = 10; pg2.strokeRect(14, 14, 484, 356);
-          pg2.fillStyle = '#f3e8cf'; pg2.textAlign = 'center';
-          let pfs = 78;
+          pg2.fillStyle = '#0c0c0e'; pg2.fillRect(0, 0, 512, 384);
+          pg2.fillStyle = '#f5f5f2'; pg2.textAlign = 'center'; pg2.textBaseline = 'middle';
+          let pfs = 84;
           pg2.font = '900 ' + pfs + 'px sans-serif';
-          while (pg2.measureText && pg2.measureText('AMWAPOSOL').width > 448 && pfs > 28) { pfs -= 4; pg2.font = '900 ' + pfs + 'px sans-serif'; }
-          pg2.fillText('AMWAPOSOL', 256, 178);
-          pg2.fillStyle = '#ff4a3d'; pg2.font = '900 52px sans-serif';
-          pg2.fillText('* * *', 256, 256);
-          pg2.fillStyle = '#cbbd9d'; pg2.font = '700 34px sans-serif';
-          pg2.fillText('POSOLOSOP', 256, 324);
+          while (pg2.measureText && pg2.measureText('AMWAPOSOL').width > 460 && pfs > 28) { pfs -= 4; pg2.font = '900 ' + pfs + 'px sans-serif'; }
+          pg2.fillText('AMWAPOSOL', 256, 192);
           const posterTex = canvasTex(posterCv, true, 4);
           const posterGeo = mergeParts([
-            { geo: new THREE.BoxGeometry(0.46, 0.34, 0.015), y: 0.08 },
-            { geo: new THREE.CylinderGeometry(0.012, 0.012, 0.42, 6), y: -0.22 },
+            { geo: new THREE.BoxGeometry(0.64, 0.42, 0.015), y: 0.10 },
+            { geo: new THREE.CylinderGeometry(0.012, 0.012, 0.52, 6), y: -0.28 },
           ]);
           crowdPoster = new THREE.InstancedMesh(posterGeo, new THREE.MeshStandardMaterial({ map: posterTex, roughness: 0.85, metalness: 0.0, side: THREE.DoubleSide }), posterCount);
           crowdPoster.castShadow = true;
@@ -3251,7 +3257,7 @@
       rgeo2.computeVertexNormals();
       const roadMesh = new THREE.Mesh(rgeo2, new THREE.MeshStandardMaterial(Object.assign({}, asphaltMapsC, {
         map: cityTex('asphalt_color_clean.jpg', true, maxAniso),
-        color: 0xffffff, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.9, side: THREE.DoubleSide,
+        color: 0xd8dde2, roughness: 0.5, metalness: 0.0, envMapIntensity: 1.2, side: THREE.DoubleSide,
         normalScale: new THREE.Vector2(1.5, 1.5),
         polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
       })));
@@ -4734,7 +4740,7 @@
     $$('[data-q]', win.bodyEl).forEach(b => b.addEventListener('click', () => {
       quality = b.getAttribute('data-q');
       try { localStorage.setItem('gal_quality3', quality); } catch (e) { /* ignore */ }
-      effectiveQuality = quality === 'auto' ? detectQuality() : quality;
+      effectiveQuality = quality === 'auto' ? 'ultra' : quality; // патч28
       if (threeReady) applyQuality(effectiveQuality);
       mark();
     }));
