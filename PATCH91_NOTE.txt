@@ -1,0 +1,24 @@
+ПАТЧ91 — ходьба от пути + PBR сцены + LED-стена + moving-heads (Раунд 82 QA)
+Бэкап патча90: /tmp/gallery_backup86.js. Эталон патч85 не тронут.
+
+1) Walk cycle: gaitPhase91 += speed*11.0*dt (фаза от пройденного пути, ~0.28 м/шаг);
+   speed<=0.05 -> stanceBlend91=0 (стойка); ноги pi-антифаза; стрейф-отвод бедра ∝ vx (кламп 0.04);
+   колено в swing-фазе max(0,∓cos)*0.36*stanceBlend (0.36 вместо 0.65 из ТЗ — containment аудита81:
+   0.65 выводил голень из-под полы куртки); ankle=-(hip+knee*0.5); bob таза abs(cos)*0.04*stanceBlend.
+2) Подиум PBR 1024 (deckMaps91): albedo #121417 ромбы64/швы/gaffer/scuff, normal hexa-grip (Sobel),
+   roughness база 0.68 пятна 0.25; repeat 8.5x4.25 normalScale 0.9. Фронт: steel бортик metal0.85/rough0.35,
+   LED-трим emissiveIntensity 1.4, 8 вентов.
+3) Фермы steel metal0.85/rough0.3; динамики spkMat91 bump rough0.4; 4 wedge-монитора между соплами;
+   8 moving-heads YXZ y8.35, конус ConeGeometry(1.15,15) translate -7.5, coneMat clubLights
+   (Additive/depthWrite false/Fresnel), пан/тилт в бит uKick/uSnare; статичные конусы убраны.
+4) Собор: cathGraniteMat PBR 512 #242022 roughMap база rgb166 (~0.65) normal+roughness;
+   goldMat #d4a238 metal0.92 rough0.24 envMapIntensity1.8. Окна: dark rough0.1/metal0.1;
+   lit winGlowTex91 3x5 субпанели вариация свечения.
+5) LED-экран ledScreenMat91 ShaderMaterial: субпиксели sin*800/sin*450 x0.90+0.10; швы кабинетов 13x4.6;
+   плазма+shockwave по uKick/uSnare только на тёмных пикселях (luma smoothstep 0.45-0.8, эмблема читаема);
+   общий x0.72; tonemapping/colorspace; юниформы в beat-цикле.
++ stageExclusionBox/stageBox90 патча90 на месте (grep подтверждён).
+
+Проверка: node --check OK; jsdom 31/31 (/tmp/jsdom91.log); показ 1 509 428 б
+(gait + deck PBR + LED-шейдер в харнессе; heads/собор/окна — только галерея), script2 check OK.
+СТАТУС: NOT ACCEPTED до визуальной проверки владельцем в галерее.

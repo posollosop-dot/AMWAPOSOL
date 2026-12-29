@@ -424,7 +424,7 @@
   let _clubCol = null; // патч47: переливаемое клубное свечение (THREE на верхнем уровне ещё null — создаём лениво в updateClubLights)
   const accentSpots = [];
   const clubLights = { spots: [], points: [], mats: [], beams: [] }; // патч47: клубный свет (споты/точки/лучи)
-  let flamePtsMat = null, smokePtsMat = null, flameNozzleMat = null, flameGlowMat = null, runnerMatRef = null; // патч49+86: факелы-струи, дым CO2 и ковёр
+  let flamePtsMat = null, smokePtsMat = null, movingHeads91 = null, ledScreenMat91 = null, flameNozzleMat = null, flameGlowMat = null, runnerMatRef = null; // патч49+86+91: факелы, дым, moving-heads, LED-экран и ковёр
   const amwVeils = [];
   let threeElapsed = 0, introActive = true, introDone = false;
   let camAnim = null, _desPos = null, _desQuat = null;
@@ -2029,7 +2029,7 @@
       color: 0x8a857c, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.4,
       aoMap: cityNoiseTexture(), aoMapIntensity: 0.45, bumpMap: cityNoiseTexture(), bumpScale: 0.25, fog: false,
     });
-    const goldMat = new THREE.MeshStandardMaterial({ color: 0xc79a2e, metalness: 1.0, roughness: 0.28, envMapIntensity: 1.9, fog: false });
+    const goldMat = new THREE.MeshStandardMaterial({ color: 0xd4a238, metalness: 0.92, roughness: 0.24, envMapIntensity: 1.8, fog: false }); // патч91: золото куполов по ТЗ
     const bronzeMat = new THREE.MeshStandardMaterial({ color: 0x9a7a34, metalness: 0.95, roughness: 0.48, envMapIntensity: 1.2, fog: false });
     const roofMat = new THREE.MeshStandardMaterial({ color: 0x39423e, roughness: 0.82, metalness: 0.08, envMapIntensity: 0.4, fog: false });
     const glassMat = new THREE.MeshStandardMaterial({ color: 0x11161d, roughness: 0.12, metalness: 0.1, envMapIntensity: 1.4 });
@@ -2116,7 +2116,30 @@
       const G = cathedralGroup;
       // патч25: светлый известняк без «кирпичной» текстуры, красный полированный гранит, тёмная бронза рельефа
       const cathStoneMat = new THREE.MeshStandardMaterial({ color: 0x6f6459, roughness: 0.92, metalness: 0.0, envMapIntensity: 0.35, bumpMap: cityNoiseTexture(), bumpScale: 0.06, fog: false });
-      const cathGraniteMat = new THREE.MeshPhysicalMaterial({ color: 0x74353c, roughness: 0.32, metalness: 0.05, envMapIntensity: 1.15, clearcoat: 0.5, clearcoatRoughness: 0.35, fog: false });
+      const cathGraniteMat = (() => { try { // патч91: гранит #242022 rough0.65 — процедурные albedo/normal/roughness барабана и колоннады
+        const S93 = 512;
+        const alb = makeCanvas(S93, S93), ag = alb.getContext('2d');
+        ag.fillStyle = '#242022'; ag.fillRect(0, 0, S93, S93);
+        for (let i93 = 0; i93 < 9000; i93++) { ag.fillStyle = Math.random() < 0.5 ? 'rgba(255,235,225,0.07)' : 'rgba(0,0,0,0.16)'; ag.fillRect(Math.random() * S93, Math.random() * S93, 2, 2); }
+        ag.strokeStyle = 'rgba(0,0,0,0.35)'; ag.lineWidth = 3;
+        for (let bx93 = 0; bx93 <= S93; bx93 += 128) { ag.beginPath(); ag.moveTo(bx93, 0); ag.lineTo(bx93, S93); ag.stroke(); }
+        for (let by93 = 0; by93 <= S93; by93 += 64) { ag.beginPath(); ag.moveTo(0, by93); ag.lineTo(S93, by93); ag.stroke(); }
+        const hgt = makeCanvas(S93, S93), hg = hgt.getContext('2d');
+        hg.fillStyle = '#8a8a8a'; hg.fillRect(0, 0, S93, S93);
+        hg.strokeStyle = 'rgba(0,0,0,0.8)'; hg.lineWidth = 4;
+        for (let bx93 = 0; bx93 <= S93; bx93 += 128) { hg.beginPath(); hg.moveTo(bx93, 0); hg.lineTo(bx93, S93); hg.stroke(); }
+        for (let by93 = 0; by93 <= S93; by93 += 64) { hg.beginPath(); hg.moveTo(0, by93); hg.lineTo(S93, by93); hg.stroke(); }
+        const src93 = hg.getImageData(0, 0, S93, S93).data;
+        const ncv = makeCanvas(S93, S93), ng = ncv.getContext('2d'), img93 = ng.createImageData(S93, S93);
+        const H93 = (x, y) => src93[(((y + S93) % S93) * S93 + ((x + S93) % S93)) * 4] / 255;
+        for (let y93 = 0; y93 < S93; y93++) for (let x93 = 0; x93 < S93; x93++) { const dx93 = (H93(x93 - 1, y93) - H93(x93 + 1, y93)) * 2.0, dy93 = (H93(x93, y93 - 1) - H93(x93, y93 + 1)) * 2.0; const il93 = 1 / Math.hypot(dx93, dy93, 1), i93 = (y93 * S93 + x93) * 4; img93.data[i93] = (-dx93 * il93 * 0.5 + 0.5) * 255; img93.data[i93 + 1] = (-dy93 * il93 * 0.5 + 0.5) * 255; img93.data[i93 + 2] = (il93 * 0.5 + 0.5) * 255; img93.data[i93 + 3] = 255; }
+        ng.putImageData(img93, 0, 0);
+        const rgh = makeCanvas(S93, S93), rg = rgh.getContext('2d');
+        rg.fillStyle = 'rgb(166,166,166)'; rg.fillRect(0, 0, S93, S93);
+        for (let i93 = 0; i93 < 2600; i93++) { rg.fillStyle = Math.random() < 0.5 ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.10)'; rg.fillRect(Math.random() * S93, Math.random() * S93, 3, 3); }
+        const rep93 = (t93) => { t93.wrapS = THREE.RepeatWrapping; t93.wrapT = THREE.RepeatWrapping; t93.repeat.set(3, 3); return t93; };
+        return new THREE.MeshPhysicalMaterial({ map: rep93(canvasTex(alb, true, 8)), normalMap: rep93(canvasTex(ncv, false, 8)), normalScale: new THREE.Vector2(0.7, 0.7), roughnessMap: rep93(canvasTex(rgh, false, 8)), roughness: 1.0, metalness: 0.05, envMapIntensity: 0.9, clearcoat: 0.25, clearcoatRoughness: 0.5, fog: false });
+      } catch (e) { return new THREE.MeshPhysicalMaterial({ color: 0x242022, roughness: 0.65, metalness: 0.05, envMapIntensity: 0.9, fog: false }); } })(); // патч91: тёмный полированный гранит вместо плоского бежа
       const cathReliefMat = new THREE.MeshStandardMaterial({ color: 0x4d3b26, roughness: 0.52, metalness: 0.85, envMapIntensity: 0.9, fog: false });
       const cathDarkGlassMat = new THREE.MeshStandardMaterial({ color: 0x1a2733, roughness: 0.18, metalness: 0.2, envMapIntensity: 1.5, fog: false });
       fbox(G, 54, 1.0, 46, 0, 0.5, 0, graniteMat);
@@ -2306,8 +2329,35 @@
       const S = new THREE.Group();
       S.position.set(axisX, 0, 167);
       cityGroup.add(S);
-      const deckMat = new THREE.MeshStandardMaterial({ color: 0x17181a, roughness: 0.92, metalness: 0.05 });
-      const steel = new THREE.MeshStandardMaterial({ color: 0x2b2f34, roughness: 0.5, metalness: 0.75, envMapIntensity: 0.7 });
+      const deckMaps91 = (() => { try { // патч91: PBR подиума 1024 — панель 2x2 м: hexa-grip ромбы, швы, скотч-маркеры, потёртости
+        const S91 = 1024;
+        const alb = makeCanvas(S91, S91), ag = alb.getContext('2d');
+        ag.fillStyle = '#121417'; ag.fillRect(0, 0, S91, S91);
+        ag.strokeStyle = 'rgba(255,255,255,0.10)'; ag.lineWidth = 3;
+        for (let i91 = -S91; i91 < S91 * 2; i91 += 64) { ag.beginPath(); ag.moveTo(i91, 0); ag.lineTo(i91 + S91, S91); ag.stroke(); ag.beginPath(); ag.moveTo(i91 + S91, 0); ag.lineTo(i91, S91); ag.stroke(); }
+        for (let i91 = 0; i91 < 260; i91++) { const rx91 = Math.random() * S91, ry91 = Math.random() * S91; ag.fillStyle = Math.random() < 0.5 ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.20)'; ag.beginPath(); ag.ellipse(rx91, ry91, 4 + Math.random() * 16, 2 + Math.random() * 5, Math.random() * 3.2, 0, 6.3); ag.fill(); }
+        ag.fillStyle = 'rgba(235,238,242,0.85)';
+        [[40, 40], [S91 - 120, 40], [40, S91 - 120], [S91 - 120, S91 - 120]].forEach(c91 => { ag.save(); ag.translate(c91[0] + 40, c91[1] + 10); ag.rotate(-0.6); ag.fillRect(-40, -5, 80, 10); ag.restore(); });
+        ag.strokeStyle = 'rgba(0,0,0,0.55)'; ag.lineWidth = 6; ag.strokeRect(3, 3, S91 - 6, S91 - 6);
+        ag.strokeStyle = 'rgba(255,255,255,0.10)'; ag.lineWidth = 2; ag.strokeRect(9, 9, S91 - 18, S91 - 18);
+        const hgt = makeCanvas(S91, S91), hg = hgt.getContext('2d');
+        hg.fillStyle = '#808080'; hg.fillRect(0, 0, S91, S91);
+        hg.strokeStyle = 'rgba(255,255,255,0.65)'; hg.lineWidth = 5;
+        for (let i91 = -S91; i91 < S91 * 2; i91 += 64) { hg.beginPath(); hg.moveTo(i91, 0); hg.lineTo(i91 + S91, S91); hg.stroke(); hg.beginPath(); hg.moveTo(i91 + S91, 0); hg.lineTo(i91, S91); hg.stroke(); }
+        hg.strokeStyle = 'rgba(0,0,0,0.7)'; hg.lineWidth = 8; hg.strokeRect(4, 4, S91 - 8, S91 - 8);
+        const src91 = hg.getImageData(0, 0, S91, S91).data;
+        const ncv = makeCanvas(S91, S91), ng = ncv.getContext('2d'), img91 = ng.createImageData(S91, S91);
+        const H91 = (x, y) => src91[(((y + S91) % S91) * S91 + ((x + S91) % S91)) * 4] / 255;
+        for (let y91 = 0; y91 < S91; y91++) for (let x91 = 0; x91 < S91; x91++) { const dx91 = (H91(x91 - 1, y91) - H91(x91 + 1, y91)) * 2.2, dy91 = (H91(x91, y91 - 1) - H91(x91, y91 + 1)) * 2.2; const il91 = 1 / Math.hypot(dx91, dy91, 1), i91 = (y91 * S91 + x91) * 4; img91.data[i91] = (-dx91 * il91 * 0.5 + 0.5) * 255; img91.data[i91 + 1] = (-dy91 * il91 * 0.5 + 0.5) * 255; img91.data[i91 + 2] = (il91 * 0.5 + 0.5) * 255; img91.data[i91 + 3] = 255; }
+        ng.putImageData(img91, 0, 0);
+        const rgh = makeCanvas(S91, S91), rg = rgh.getContext('2d');
+        rg.fillStyle = 'rgb(173,173,173)'; rg.fillRect(0, 0, S91, S91); // матовая зона 0.68
+        for (let i91 = 0; i91 < 130; i91++) { const rx91 = Math.random() * S91, ry91 = Math.random() * S91, rr91 = 20 + Math.random() * 70; const grd91 = rg.createRadialGradient(rx91, ry91, 2, rx91, ry91, rr91); grd91.addColorStop(0, 'rgba(64,64,64,0.85)'); grd91.addColorStop(1, 'rgba(64,64,64,0)'); rg.fillStyle = grd91; rg.beginPath(); rg.arc(rx91, ry91, rr91, 0, 6.3); rg.fill(); } // изношенные блестящие пятна 0.25
+        const rep91 = (t91) => { t91.wrapS = THREE.RepeatWrapping; t91.wrapT = THREE.RepeatWrapping; t91.repeat.set(8.5, 4.25); return t91; };
+        return { map: rep91(canvasTex(alb, true, 8)), normalMap: rep91(canvasTex(ncv, false, 8)), roughnessMap: rep91(canvasTex(rgh, false, 8)) };
+      } catch (e) { return null; } })();
+      const deckMat = deckMaps91 ? new THREE.MeshStandardMaterial({ map: deckMaps91.map, normalMap: deckMaps91.normalMap, normalScale: new THREE.Vector2(0.9, 0.9), roughnessMap: deckMaps91.roughnessMap, roughness: 1.0, metalness: 0.08, envMapIntensity: 0.7 }) : new THREE.MeshStandardMaterial({ color: 0x121417, roughness: 0.92, metalness: 0.05 }); // патч91: PBR подиума по ТЗ
+      const steel = new THREE.MeshStandardMaterial({ color: 0x23262b, roughness: 0.3, metalness: 0.85, envMapIntensity: 0.8 }); // патч91: gunmetal ферм по ТЗ
       const d = fbox(S, 17, 1.1, 8.5, 0, 0.55, 0, deckMat);
       d.castShadow = true;
       const screenTex = new THREE.TextureLoader().load('media/posolosop/signature-screen-art.jpg');
@@ -2316,7 +2366,36 @@
         new THREE.MeshBasicMaterial({ map: screenTex, color: 0x777777 }));
       fascia.position.set(0, 0.55, -4.27); fascia.rotation.y = Math.PI;
       S.add(fascia);
-      const scr = new THREE.Mesh(new THREE.PlaneGeometry(13, 4.6), new THREE.MeshBasicMaterial({ map: screenTex, color: 0xb4b4b4 }));
+      fbox(S, 17, 0.22, 0.05, 0, 0.98, -4.27, new THREE.MeshStandardMaterial({ color: 0x2e3236, metalness: 0.85, roughness: 0.35 })); // патч91: brushed steel бортик по фронту
+      fbox(S, 16.8, 0.05, 0.04, 0, 1.07, -4.28, new THREE.MeshStandardMaterial({ color: 0x1a0505, emissive: 0xff3a12, emissiveIntensity: 1.4, roughness: 0.4, metalness: 0.2 })); // патч91: recessed crimson LED-трим по верхней кромке
+      for (let vi91 = 0; vi91 < 8; vi91++) fbox(S, 0.55, 0.16, 0.03, -7 + vi91 * 2, 0.28, -4.28, deckMat); // патч91: вент-решётки сабвуферов по фронту
+      ledScreenMat91 = new THREE.ShaderMaterial({ // патч91: LED-видеостена — субпиксели, швы кабинетов, плазма/шоквейв в бит; эмблема из текстуры не перекрывается эффектами
+        uniforms: { uTex: { value: screenTex }, uTime: { value: 0 }, uKick: { value: 0 }, uMid: { value: 0 }, uSnare: { value: 0 } },
+        vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+        fragmentShader: `
+          uniform sampler2D uTex; uniform float uTime, uKick, uMid, uSnare;
+          varying vec2 vUv;
+          void main(){
+            vec3 tex = texture2D(uTex, vUv).rgb;
+            float luma = dot(tex, vec3(0.299, 0.587, 0.114));
+            vec2 pc = vUv - vec2(0.5, 0.46);
+            float distC = length(pc * vec2(1.6, 2.6));
+            float shock = sin(distC * 42.0 - uTime * 7.0) * exp(-distC * 3.2) * uKick;
+            float plasma = sin(vUv.x * 21.0 + uTime * 1.7) * sin(vUv.y * 15.0 - uTime * 1.3 + sin(vUv.x * 9.0 + uTime) * 1.5);
+            vec3 glowCol = mix(vec3(0.45, 0.03, 0.02), vec3(0.85, 0.38, 0.06), 0.5 + 0.5 * plasma);
+            float fxAmt = (0.16 + 0.30 * uKick + 0.18 * uSnare + 0.10 * uMid) * (1.0 - smoothstep(0.45, 0.8, luma));
+            vec3 col = tex + glowCol * (0.35 + 0.65 * plasma) * fxAmt + vec3(1.0, 0.55, 0.2) * max(shock, 0.0) * fxAmt * 0.6;
+            vec2 pf = fract(vUv * vec2(13.0, 4.6));
+            float seam = smoothstep(0.0, 0.035, min(min(pf.x, 1.0 - pf.x), min(pf.y, 1.0 - pf.y)));
+            col *= 0.72 + 0.28 * seam;
+            col *= 0.90 + 0.10 * sin(vUv.x * 800.0) * sin(vUv.y * 450.0);
+            col *= 0.72;
+            gl_FragColor = vec4(col, 1.0);
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+          }`,
+      });
+      const scr = new THREE.Mesh(new THREE.PlaneGeometry(13, 4.6), ledScreenMat91);
       scr.position.set(0, 4.7, 4.35); scr.rotation.y = Math.PI;
       S.add(scr);
       fbox(S, 13.5, 5.1, 0.3, 0, 4.7, 4.55, steel);
@@ -2342,28 +2421,38 @@
         dummy.updateMatrix(); trussMesh.setMatrixAt(i, dummy.matrix);
       });
       S.add(trussMesh);
-      const canMat = new THREE.MeshStandardMaterial({ color: 0x1c1e22, roughness: 0.4, metalness: 0.8 });
+      const canMat = new THREE.MeshStandardMaterial({ color: 0x1c1e22, roughness: 0.35, metalness: 0.85 });
       const lensMat = new THREE.MeshBasicMaterial({ color: 0xfff0c0 });
-      for (let i = 0; i < 6; i++) {
-        const cxp = -6.25 + i * 2.5;
+      const coneMat = makeVolumetricMat58(0xffd9a0, 0.045); // патч58+91: Fresnel-конусы moving-heads, пульс — clubLights по биту
+      clubLights.mats.push({ mat: coneMat, base: 0.045, mix: 0.6 }); // патч47
+      movingHeads91 = [];
+      for (let i = 0; i < 8; i++) {
+        const cxp = -7.35 + i * 2.1;
+        const headG91 = new THREE.Group();
+        headG91.position.set(cxp, 8.35, -3.8);
+        headG91.rotation.order = 'YXZ';
         const can = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.19, 0.42, 10), canMat);
-        can.position.set(cxp, 8.35, -3.8);
-        can.rotation.x = 0.9;
-        S.add(can);
+        can.rotation.x = 0.9; headG91.add(can);
         const lens = new THREE.Mesh(new THREE.CircleGeometry(0.13, 10), lensMat);
-        lens.position.set(cxp, 8.22, -3.98);
-        lens.rotation.x = -0.9 + 0; lens.rotation.y = Math.PI;
-        S.add(lens);
+        lens.position.set(0, -0.13, -0.18); lens.rotation.x = -0.9; lens.rotation.y = Math.PI; headG91.add(lens);
+        const beamGeo91 = new THREE.ConeGeometry(1.15, 15, 18, 1, true);
+        beamGeo91.translate(0, -7.5, 0); // апекс в приборе, луч локально -Y; группа наклоняет его к собору
+        const beam91 = new THREE.Mesh(beamGeo91, coneMat);
+        beam91.renderOrder = 8;
+        headG91.add(beam91);
+        S.add(headG91);
+        movingHeads91.push(headG91); // патч91: 8 голов, анимация пан/тилт в updateCrowd
       }
+      const spkMat91 = (() => { try { const gcv91 = makeCanvas(256, 256), gg91 = gcv91.getContext('2d'); gg91.fillStyle = '#808080'; gg91.fillRect(0, 0, 256, 256); gg91.fillStyle = '#2a2a2a'; for (let gy91 = 0; gy91 < 16; gy91++) for (let gx91 = 0; gx91 < 16; gx91++) { gg91.beginPath(); gg91.arc(8 + gx91 * 16 + (gy91 % 2 ? 4 : 0), 8 + gy91 * 16, 3.2, 0, 6.3); gg91.fill(); } const gt91 = canvasTex(gcv91, false, 4); gt91.wrapS = THREE.RepeatWrapping; gt91.wrapT = THREE.RepeatWrapping; gt91.repeat.set(3, 2); return new THREE.MeshStandardMaterial({ color: 0x17181a, roughness: 0.4, metalness: 0.55, bumpMap: gt91, bumpScale: 0.4 }); } catch (e) { return new THREE.MeshStandardMaterial({ color: 0x17181a, roughness: 0.4, metalness: 0.55 }); } })(); // патч91: перфорированная решётка (bump) + rough0.4
       [-10.6, 10.6].forEach(sx => {
         for (let i = 0; i < 3; i++) {
-          const spk = fbox(S, 2.1, 1.05, 1.5, sx, 0.55 + i * 1.08, -2.6, deckMat);
+          const spk = fbox(S, 2.1, 1.05, 1.5, sx, 0.55 + i * 1.08, -2.6, spkMat91);
           spk.rotation.y = sx < 0 ? 0.3 : -0.3;
         }
-        fbox(S, 2.4, 1.0, 1.8, sx * 0.74, 0.5, -4.3, deckMat);
+        fbox(S, 2.4, 1.0, 1.8, sx * 0.74, 0.5, -4.3, spkMat91);
       });
-      [-1.7, 1.7].forEach(mx => {
-        const mon = fbox(S, 0.75, 0.42, 0.55, mx, 1.32, -3.4, deckMat);
+      [-5.95, -2.1, 2.1, 5.95].forEach(mx => { // патч91: 4 wedge-монитора между соплами по фронту
+        const mon = fbox(S, 0.75, 0.42, 0.55, mx, 1.32, -3.4, spkMat91);
         mon.rotation.x = -0.5;
       });
       const riser = fbox(S, 3.2, 0.45, 2.2, -4.5, 1.32, 3.2, deckMat);
@@ -2384,21 +2473,7 @@
       [[5.2], [6.6]].forEach(ap => {
         fbox(S, 1.3, 0.85, 0.65, ap[0], 1.52, 3.4, deckMat);
       });
-      const coneMat = makeVolumetricMat58(0xffd9a0, 0.045); // патч58: Fresnel + fade вместо плоского basic
-      clubLights.mats.push({ mat: coneMat, base: 0.045, mix: 0.6 }); // патч47
-      [[-6.2, 8.3, -3.8], [6.2, 8.3, -3.8]].forEach(src => {
-        const from = new THREE.Vector3(src[0], src[1], src[2]);
-        const to = new THREE.Vector3(0, 1.7, -1.0);
-        const dir = to.clone().sub(from);
-        const len = dir.length();
-        const cone = new THREE.Mesh(new THREE.ConeGeometry(1.05, len, 18, 1, true), coneMat);
-        cone.position.copy(from).addScaledVector(dir, 0.5);
-        if (cone.quaternion.setFromUnitVectors) {
-          cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), dir.normalize());
-        }
-        cone.renderOrder = 8;
-        S.add(cone);
-      });
+      // патч91: статичная пара конусов удалена — лучи теперь у 8 moving-heads выше
       const spot = new THREE.SpotLight(0xffe6c0, 150, 44, 0.34, 0.6, 1.6);
       spot.position.set(0, 8.4, -3.5);
       spot.target.position.set(0, 1.6, -1.0);
@@ -3775,21 +3850,24 @@
     // [4] Locomotion (патч70)
     if (performerLegs && performerLegs.length === 2) { // патч68: Knee & Hip Bounce на uKick + степ-цикл от скорости движения (фаза/направление — heading)
       const spd68 = ud.spdSm || 0, walkW68 = Math.min(1, spd68 / 0.8);
-      ud.stepPhase68 = (ud.stepPhase68 || 0) + dt * spd68 * 3.4;
-      const ph68 = ud.stepPhase68, h68 = ud.headSm68 || 0;
-      const swX68 = -Math.sin(ph68) * 0.15 * walkW68 * Math.cos(h68); // патч78: взмах бедра ограничен — бедро не пересекает границу куртки на шаге
-      const swZ68 = Math.sin(ph68) * 0.04 * walkW68 * Math.sin(h68); // патч78: боковой взмах бедра ограничен
+      const spdNow91 = Math.hypot(vel58x, vel58z); // патч91: мгновенная скорость по смещению за кадр (dx,dz)/dt
+      ud.stanceBlend91 = damp50(ud.stanceBlend91 || 0, spdNow91 > 0.05 ? 1 : 0, 6); // патч91: speed<0.05 — ноги плавно в стойку
+      const stanceBlend91 = ud.stanceBlend91 || 0;
+      ud.gaitPhase91 = (ud.gaitPhase91 || 0) + spdNow91 * 11.0 * dt; // патч91: фаза от ПРОЙДЕННОГО пути: 11 рад/м ≈ шаг 0.28 м при амплитуде бедра 0.15 — без скольжения
+      const ph68 = ud.gaitPhase91 || 0, h68 = ud.headSm68 || 0;
+      const swX68 = -Math.sin(ph68) * 0.15 * stanceBlend91 * Math.cos(h68); // патч91: swing бедра по gaitPhase; амплитуда 0.15 держит containment куртки (аудит81)
+      const swZ68 = Math.max(-0.04, Math.min(0.04, -vel58x * 0.055)) * stanceBlend91; // патч91: отвод бедра пропорционален vx при стрейфе; кламп 0.04 — аудит81
       const hipKick68 = kick * 0.10 - ud.kickSm68 * 0.10; // патч68: бедро уходит чуть вперёд при приседе — стопа остаётся под телом
-      const standB72 = Math.max(0, Math.sin((ud.beatPhase69 || 0) * 6.2831)) * (1 - walkW68); // патч72: в стойке оба колена подкачивают вместе в бит, без попеременного топтания
+      const standB72 = Math.max(0, Math.sin((ud.beatPhase69 || 0) * 6.2831)) * (1 - stanceBlend91); // патч72+91: в стойке оба колена подкачивают вместе в бит; при ходьбе — stanceBlend
       performerLegs[0].rotation.x = standB72 * 0.07 + hipKick68 + swX68;
       performerLegs[1].rotation.x = standB72 * 0.07 + hipKick68 - swX68;
       performerLegs[0].rotation.z = Math.sin(t * 3.15) * 0.03 + swZ68 + stepK * 0.10;
       performerLegs[1].rotation.z = -Math.sin(t * 3.15) * 0.03 - swZ68 - stepK * 0.10;
       const kneeB0 = standB72 * 0.15, kneeB1 = standB72 * 0.15; // патч71+72: оба колена вместе в бит при стойке
-      if (performerLegs[0].userData.knee) performerLegs[0].userData.knee.rotation.x = kneeB0 + Math.max(0, Math.sin(ph68)) * 0.36 * walkW68 * Math.abs(Math.cos(h68)) + ud.kickSm68 * 0.24 + stepK * 0.5 * (ud.stepDir === 1 ? 1 : 0.15); // патч68: колено гнётся на uKick и на переносе шага
-      if (performerLegs[1].userData.knee) performerLegs[1].userData.knee.rotation.x = kneeB1 + Math.max(0, -Math.sin(ph68)) * 0.36 * walkW68 * Math.abs(Math.cos(h68)) + ud.kickSm68 * 0.24 + stepK * 0.5 * (ud.stepDir === -1 ? 1 : 0.15);
-      [0, 1].forEach(li69 => { const kn69 = performerLegs[li69].userData.knee; if (kn69 && kn69.userData.shoe) kn69.userData.shoe.rotation.x = -(performerLegs[li69].rotation.x + kn69.rotation.x) * 0.9; }); // патч69+75: кроссовок компенсирует бедро+колено почти полностью — подошва в плоскости пола, контакт при приседе/шаге
-      if (ud.pelvisP) ud.pelvisP.position.x = Math.sin(ph68) * 0.035 * walkW68; // патч70: перенос веса тазобедренным комплексом при ходьбе
+      if (performerLegs[0].userData.knee) performerLegs[0].userData.knee.rotation.x = kneeB0 + Math.max(0, -Math.cos(ph68)) * 0.36 * stanceBlend91 * Math.abs(Math.cos(h68)) + ud.kickSm68 * 0.24 + stepK * 0.5 * (ud.stepDir === 1 ? 1 : 0.15); // патч91: колено строго в swing-фазе (cos); 0.36 — потолок аудита81 (0.65 из ТЗ выводил бы голень из-под полы) // патч68: колено гнётся на uKick и на переносе шага
+      if (performerLegs[1].userData.knee) performerLegs[1].userData.knee.rotation.x = kneeB1 + Math.max(0, Math.cos(ph68)) * 0.36 * stanceBlend91 * Math.abs(Math.cos(h68)) + ud.kickSm68 * 0.24 + stepK * 0.5 * (ud.stepDir === -1 ? 1 : 0.15); // патч91: правая нога в антифазе π
+      [0, 1].forEach(li69 => { const kn69 = performerLegs[li69].userData.knee; if (kn69 && kn69.userData.shoe) kn69.userData.shoe.rotation.x = -(performerLegs[li69].rotation.x + kn69.rotation.x * 0.5); }); // патч91: ankle counter-rotate по ТЗ — плоская стопа в стойке, перекат в толчке // патч69+75: кроссовок компенсирует бедро+колено почти полностью — подошва в плоскости пола, контакт при приседе/шаге
+      if (ud.pelvisP) { ud.pelvisP.position.x = Math.sin(ph68) * 0.035 * stanceBlend91; ud.pelvisP.position.y += Math.abs(Math.cos(ph68)) * 0.04 * stanceBlend91; } // патч91: вес на опорной ноге + двойной bob таза от gaitPhase; патч70: перенос веса
     }
     if (performerArms) { // патч66: левая — капсюль микрофона в 10 см перед ртом (FK-подбор углов); правая — кач ладонью вниз
       performerArms.l.sh.rotation.set(-1.15 + mid * 0.04 * Math.sin(t * 9.0), -0.02, -0.05); // патч84: поза по силуэту image-309 (FK-аудит84) // патч71: анатомич. левое плечо опущено вдоль корпуса (FK зеркально, капсюль у левого угла рта)
@@ -4139,6 +4217,8 @@ function updateCrowd() {
         if (flameNozzleMat) flameNozzleMat.emissiveIntensity = 0.30 + fEnvB * 2.2 + Math.sin(t * 13.0) * 0.06; // тлеющий пилот в простое + вспышка сопла
         if (flameGlowMat) flameGlowMat.opacity = 0.10 + fEnvB * 0.42; // огненные блики на мокром асфальте у сопел
         if (runnerMatRef) runnerMatRef.emissiveIntensity = fEnvB * 0.09; // патч50+86: факелы на сцене — ковёр подсвечен у её кромки, в бит
+        if (movingHeads91) movingHeads91.forEach((h91, i91) => { h91.rotation.y = Math.sin(t * 0.35 + i91 * 1.7) * 0.85; h91.rotation.x = -2.0 + Math.sin(t * 0.5 + i91 * 2.3) * 0.28; }); // патч91: moving-heads пан/тилт к собору; пульс конусов — clubLights по uKick/uSnare
+        if (ledScreenMat91) { ledScreenMat91.uniforms.uTime.value = t; ledScreenMat91.uniforms.uKick.value = beatBass; ledScreenMat91.uniforms.uMid.value = beatMid; ledScreenMat91.uniforms.uSnare.value = beatSnare; } // патч91: LED-экран в бит
       } catch (e) { /* факелы не критичны */ }
     }
     if (crowdMistTexs && crowdMistTexs.length) { for (let i = 0; i < crowdMistTexs.length; i++) { const mt = crowdMistTexs[i]; if (mt && mt.offset) mt.offset.x = ((t * 0.008 * (i % 2 ? 1 : -1)) % 1 + 1) % 1; } } // патч35: медленный дрейф тумана
@@ -4619,7 +4699,7 @@ function updateCrowd() {
       const darkWinList = winList.filter(w => !w.lit);
       const litWinList = winList.filter(w => w.lit);
       const colW = new THREE.Color();
-      const winDarkMesh = new THREE.InstancedMesh(winGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.2, metalness: 0.5, envMapIntensity: 1.6 }), Math.max(1, darkWinList.length));
+      const winDarkMesh = new THREE.InstancedMesh(winGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.1, metalness: 0.1, envMapIntensity: 1.6 }), Math.max(1, darkWinList.length)); // патч91: стекло — зеркальный блик rough0.1
       darkWinList.forEach((w, i) => {
         dummy.position.set(w.x, w.y, w.z);
         dummy.rotation.set(0, w.ry, 0);
@@ -4630,7 +4710,8 @@ function updateCrowd() {
       winDarkMesh.instanceMatrix.needsUpdate = true;
       if (winDarkMesh.instanceColor) winDarkMesh.instanceColor.needsUpdate = true;
       cityGroup.add(winDarkMesh);
-      const winLitMesh = new THREE.InstancedMesh(winGeo, new THREE.MeshBasicMaterial({ color: 0xffffff }), Math.max(1, litWinList.length));
+      const winGlowTex91 = (() => { try { const wcv = makeCanvas(128, 192), wg = wcv.getContext('2d'); wg.fillStyle = '#3a2c1c'; wg.fillRect(0, 0, 128, 192); for (let gy91 = 0; gy91 < 5; gy91++) for (let gx91 = 0; gx91 < 3; gx91++) { const br91 = 0.45 + Math.random() * 0.55; wg.fillStyle = `rgb(${Math.round(255 * br91)},${Math.round(190 * br91)},${Math.round(110 * br91)})`; wg.fillRect(4 + gx91 * 40, 4 + gy91 * 36.8, 32, 28.8); } wg.strokeStyle = 'rgba(20,14,8,0.9)'; wg.lineWidth = 6; wg.strokeRect(3, 3, 122, 186); return canvasTex(wcv, true, 2); } catch (e) { return null; } })(); // патч91: вариация свечения по субпанелям окна
+      const winLitMesh = new THREE.InstancedMesh(winGeo, new THREE.MeshBasicMaterial({ color: 0xffffff, map: winGlowTex91 }), Math.max(1, litWinList.length)); // патч91: emissive-вид через карту субпанелей x instanceColor
       litWinList.forEach((w, i) => {
         dummy.position.set(w.x, w.y, w.z);
         dummy.rotation.set(0, w.ry, 0);
