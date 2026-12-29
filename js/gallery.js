@@ -2456,8 +2456,46 @@
         set.forEach(a => { parts = parts.concat(handPartsFor(a[0], a[1], a[2], a[3], a[4], a[5])); });
         return mergeParts(parts);
       });
-      const headGeo = mergeParts([{ geo: new THREE.SphereGeometry(0.105, 18, 14), sx: 0.92, sy: 1.12, sz: 0.98 }, { geo: new THREE.CylinderGeometry(0.042, 0.052, 0.14, 10), y: -0.115 }]);
-      const hairGeo = mergeParts([{ geo: new THREE.SphereGeometry(0.112, 16, 12), y: 0.062, z: -0.034, sx: 0.98, sy: 0.74, sz: 1.04 }]);
+      const headGeo = (() => {
+        const hg = new THREE.SphereGeometry(0.105, 26, 20);
+        try {
+          const pa = hg.attributes.position; const vv = new THREE.Vector3();
+          for (let i = 0; i < pa.count; i++) {
+            vv.fromBufferAttribute(pa, i);
+            const ny2 = vv.y / 0.105;
+            vv.y *= 1.10;
+            const jawH = Math.min(1, Math.max(0, (-ny2 - 0.05) / 0.85));
+            if (vv.z > -0.02) vv.x *= (1 - 0.24 * jawH * jawH);
+            if (vv.y < -0.055 && vv.z > 0.02) vv.z += 0.008 * Math.min(1, (-vv.y - 0.055) / 0.05);
+            const gH = (cx, cy, cz, r) => { const dx = vv.x - cx, dy = vv.y - cy, dz = vv.z - cz; return Math.exp(-(dx * dx + dy * dy + dz * dz) / (r * r)); };
+            const chH = gH(0.062, -0.012, 0.055, 0.045) + gH(-0.062, -0.012, 0.055, 0.045);
+            vv.x += Math.sign(vv.x) * 0.005 * chH; vv.z += 0.003 * chH;
+            vv.z -= 0.004 * (gH(0.037, 0.016, 0.082, 0.030) + gH(-0.037, 0.016, 0.082, 0.030));
+            if (vv.z > 0.05 && Math.abs(vv.x) < 0.020 && vv.y > -0.045 && vv.y < 0.045) vv.x *= 0.85;
+            vv.x *= 0.92; vv.y *= 1.02; vv.z *= 0.98;
+            pa.setXYZ(i, vv.x, vv.y, vv.z);
+          }
+          if (hg.computeVertexNormals) hg.computeVertexNormals();
+        } catch (e) { /* без деформации лучше, чем сломанные головы */ }
+        return mergeParts([
+          { geo: hg },
+          { geo: new THREE.SphereGeometry(0.016, 10, 8), x: 0, y: -0.020, z: 0.094, sx: 0.62, sy: 1.25, sz: 0.8 },
+          { geo: new THREE.CylinderGeometry(0.042, 0.052, 0.14, 10), y: -0.115 },
+        ]);
+      })();
+      const hairGeo = (() => {
+        const hg2 = new THREE.SphereGeometry(0.112, 18, 14);
+        try {
+          const pa2 = hg2.attributes.position; const vv2 = new THREE.Vector3();
+          for (let i = 0; i < pa2.count; i++) {
+            vv2.fromBufferAttribute(pa2, i);
+            if (vv2.z > 0.015) { const f2 = Math.min(1, vv2.z / 0.112); vv2.y += 0.034 * f2 * f2; vv2.z -= 0.012 * f2; }
+            pa2.setXYZ(i, vv2.x, vv2.y, vv2.z);
+          }
+          if (hg2.computeVertexNormals) hg2.computeVertexNormals();
+        } catch (e) { /* ignore */ }
+        return mergeParts([{ geo: hg2, y: 0.062, z: -0.034, sx: 0.98, sy: 0.74, sz: 1.04 }]);
+      })();
       const isMob = window.innerWidth < 760 || (navigator.userAgent && /Mobi|Android/i.test(navigator.userAgent));
       const persons = [];
       for (let z = 156.8; z < 164.6; z += isMob ? 0.62 : 0.5) {
@@ -2510,7 +2548,7 @@
               ry: (side < 0 ? Math.PI / 2 : -Math.PI / 2) + (srand() - 0.5) * 0.55,
               sY: 0.87 + srand() * 0.19, sXZ: 0.86 + srand() * 0.26,
               ph: srand() * 6.28, sp: 0.95 + srand() * 0.8,
-              city: true, walk: 0, zMin: fxz, zMax: fxz, headYaw: 0, baseY: z < 84 ? 0.02 : 0.045, cheer: true, fan: true, row: r2, photo: r2 <= 1, // первые два ряда у дорожки — фото-люди (гибрид)
+              city: true, walk: 0, zMin: fxz, zMax: fxz, headYaw: 0, baseY: z < 84 ? 0.02 : 0.045, cheer: true, fan: true, row: r2, // вся толпа объёмная 3D (фото-вырезы убраны по требованию)
             });
           }
         });
@@ -2529,10 +2567,28 @@
       const hairPal = [0x1d150f, 0x2e2015, 0x3a2a1a, 0x4a3520, 0x59524a, 0x2a2320];
       const clothMat = new THREE.MeshStandardMaterial({ color: 0xffffff, map: cityFabricTexture(), bumpMap: cityFabricTexture(), bumpScale: 0.12, roughness: 0.94, metalness: 0.0, vertexColors: true });
       const faceTexSet = cityFaceTextureSet();
-      const skinMatsC = faceTexSet.map(ft => new THREE.MeshPhysicalMaterial({ color: 0xffffff, map: ft, roughness: 0.55, metalness: 0.0, sheen: 0.35, sheenRoughness: 0.6, sheenColor: new THREE.Color(0xff9a6a) }));
+      const skinTexCrowd = (() => {
+        try {
+          const cv = makeCanvas(256, 256); const g2 = cv.getContext('2d');
+          g2.fillStyle = '#d9b08c'; g2.fillRect(0, 0, 256, 256);
+          let sd2 = 987654; const rr2 = () => { sd2 = (sd2 * 16807) % 2147483647; return sd2 / 2147483647; };
+          for (let i = 0; i < 160; i++) {
+            const x = rr2() * 256, y = rr2() * 256, r = 8 + rr2() * 30;
+            const gr = g2.createRadialGradient(x, y, 0, x, y, r);
+            gr.addColorStop(0, rr2() < 0.5 ? 'rgba(178,104,72,0.12)' : 'rgba(238,205,170,0.12)');
+            gr.addColorStop(1, 'rgba(0,0,0,0)');
+            g2.fillStyle = gr; g2.beginPath(); g2.arc(x, y, r, 0, 6.3); g2.fill();
+          }
+          for (let i = 0; i < 2600; i++) { g2.fillStyle = rr2() < 0.5 ? 'rgba(120,70,44,0.15)' : 'rgba(240,210,175,0.13)'; g2.fillRect(rr2() * 256, rr2() * 256, 1.3, 1.3); }
+          const t = canvasTex(cv, true, 4); t.repeat.set(2, 2); return t;
+        } catch (e) { return null; }
+      })();
+      const skinMatsC = [0, 1, 2].map(() => new THREE.MeshPhysicalMaterial({ color: 0xffffff, map: skinTexCrowd, bumpMap: skinTexCrowd, bumpScale: 0.08, roughness: 0.6, metalness: 0.0, sheen: 0.3, sheenRoughness: 0.6, sheenColor: new THREE.Color(0xff9a6a), envMapIntensity: 0.5 }));
       const eyesGeo = mergeParts([
-        { geo: new THREE.SphereGeometry(0.0115, 8, 6), x: -0.035, y: 0.012, z: 0.100, sy: 0.78, sz: 0.45 },
-        { geo: new THREE.SphereGeometry(0.0115, 8, 6), x: 0.035, y: 0.012, z: 0.100, sy: 0.78, sz: 0.45 },
+        { geo: new THREE.SphereGeometry(0.0115, 8, 6), x: -0.034, y: 0.018, z: 0.096, sy: 0.78, sz: 0.45 },
+        { geo: new THREE.SphereGeometry(0.0115, 8, 6), x: 0.034, y: 0.018, z: 0.096, sy: 0.78, sz: 0.45 },
+        { geo: new THREE.CylinderGeometry(0.0048, 0.0038, 0.040, 6), x: -0.035, y: 0.041, z: 0.093, rz: 1.72, sz: 0.55 },
+        { geo: new THREE.CylinderGeometry(0.0048, 0.0038, 0.040, 6), x: 0.035, y: 0.041, z: 0.093, rz: 1.42, sz: 0.55 },
       ]);
       const eyesMat = new THREE.MeshStandardMaterial({ color: 0x14100d, roughness: 0.25, metalness: 0.0 });
       const hairMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, metalness: 0.0 });
@@ -2597,6 +2653,26 @@
           }
         } catch (e) { /* фото-толпа не должна ломать сцену */ }
       }
+      // мягкие контактные тени под людьми: каждый статичный человек стоит на земле
+      try {
+        const blobCv = makeCanvas(128, 128); const bg2 = blobCv.getContext('2d');
+        const bgr = bg2.createRadialGradient(64, 64, 4, 64, 64, 62);
+        bgr.addColorStop(0, 'rgba(0,0,0,0.55)'); bgr.addColorStop(0.65, 'rgba(0,0,0,0.28)'); bgr.addColorStop(1, 'rgba(0,0,0,0)');
+        bg2.fillStyle = bgr; bg2.fillRect(0, 0, 128, 128);
+        const blobGeo = new THREE.CircleGeometry(0.34, 20); blobGeo.rotateX(-Math.PI / 2);
+        const blobList = persons.filter(p => !p.walk);
+        const blobs = new THREE.InstancedMesh(blobGeo, new THREE.MeshBasicMaterial({ map: canvasTex(blobCv, true, 4), transparent: true, depthWrite: false }), blobList.length);
+        blobs.renderOrder = 1;
+        blobList.forEach((p, i) => {
+          dummy.position.set(p.x, (p.baseY || 0) + 0.012, p.z);
+          dummy.rotation.set(0, p.ry, 0);
+          dummy.scale.set(p.sXZ * 1.25, 1, p.sXZ);
+          dummy.updateMatrix();
+          blobs.setMatrixAt(i, dummy.matrix);
+        });
+        if (blobs.instanceMatrix) blobs.instanceMatrix.needsUpdate = true;
+        cityGroup.add(blobs);
+      } catch (e) { /* контактные тени не критичны */ }
       // плакат AMWAPOSOL на палке (инстансинг, едет за поднятой рукой в updateCrowd)
       if (posterCount > 0) {
         try {
