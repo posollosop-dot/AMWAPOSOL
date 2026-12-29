@@ -2972,7 +2972,7 @@
       })();
       const isMob = window.innerWidth < 760 || (navigator.userAgent && /Mobi|Android/i.test(navigator.userAgent));
       const persons = [];
-      for (let z = 156.8; z < 164.6; z += isMob ? 0.62 : 0.5) {
+      for (let z = 156.8; z < 161.9; z += isMob ? 0.62 : 0.5) { // патч89: толпа не заходит на подиум (фронт z=162.75) — раньше цикл лез до 164.6 внутрь сцены
         const s = sectionAt(z);
         for (let xo = -11; xo <= 11; xo += isMob ? 0.6 : 0.5) {
           if (srand() < (isMob ? 0.36 : 0.30)) continue;
@@ -3027,6 +3027,10 @@
           }
         });
       }
+      // патч89: сцена — жёсткая граница для толпы: подиум (axisX±8.5, z 162.75..171.25) запрещён с запасом 0.7 м
+      persons.forEach(p89 => {
+        if (Math.abs(p89.x - axisX) < 9.2 && p89.z > 162.05 && p89.z < 171.95) p89.z = 162.05 - srand() * 0.5; // нарушитель границы — к передней кромке подиума
+      });
       // плакаты AMWAPOSOL: поднятая рука (v=2 правая / v=3 левая), у фанатов — почти у всех ликующих
       let posterCount = 0;
       persons.forEach(p => {
