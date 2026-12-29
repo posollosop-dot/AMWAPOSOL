@@ -3041,7 +3041,7 @@
               float snDir = mod(uBeatCounter + floor(iPh * 7.0), 2.0) * 2.0 - 1.0;
               pos.x += uSnare * 0.22 * pow(hN, 1.8) * snDir * sel; // патч40: вскидывание рук/плакатов на снейр
               pos.y += uSnare * 0.16 * smoothstep(0.55, 1.0, hN) * sel;
-              pos.x += sin(uTime * 0.9 + iPh) * 0.006 * hN * sel; // патч40: едва заметное дыхание между ударами
+              pos.x += sin(uTime * 0.9 + iPh) * 0.015 * hN * sel; // патч41: живое дыхание между ударами заметнее
               vec4 wp4 = modelMatrix * instanceMatrix * vec4(pos, 1.0);
               vWp = wp4.xyz;
               vN = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
@@ -4217,33 +4217,43 @@ function updateBeatAudio(dt) {
         beatStageHooked = true;
         if (beatCtx.state === 'suspended' && beatCtx.resume) { const pr = beatCtx.resume(); if (pr && pr.catch) pr.catch(() => {}); }
       }
-      if (window.GalPlayer && GalPlayer._analyser && !beatGalTuned) { beatGalTuned = true; try { GalPlayer._analyser.smoothingTimeConstant = 0.25; } catch (e) {} } // патч40
+      if (beatCtx && beatCtx.state === 'suspended' && (updateBeatAudio._nR = (updateBeatAudio._nR || 0) + 1) % 30 === 0 && beatCtx.resume) { const pr = beatCtx.resume(); if (pr && pr.catch) pr.catch(() => {}); } // патч41: суспенднутый контекст не должен глушить анализатор навсегда
+      if (window.GalPlayer && GalPlayer._analyser && !beatGalTuned) { beatGalTuned = true; try { GalPlayer._analyser.smoothingTimeConstant = 0.25; } catch (e) {} }
       if (window.GalPlayer && GalPlayer._actx && GalPlayer._actx.state === 'suspended' && GalPlayer.resumeAudio) GalPlayer.resumeAudio();
       const stageOn = stageAudio && !stageAudio.paused && stageAudio.volume > 0.01;
       const galOn = window.GalPlayer && GalPlayer.status === 'playing' && GalPlayer._analyser && GalPlayer._freq;
       let data = null, sr = 44100;
       if (stageOn && beatAnalyser && beatFreqData) { beatAnalyser.getByteFrequencyData(beatFreqData); data = beatFreqData; sr = beatCtx.sampleRate; beatSrcName = 'stage'; }
       else if (galOn) { GalPlayer._analyser.getByteFrequencyData(GalPlayer._freq); data = GalPlayer._freq; sr = (GalPlayer._actx && GalPlayer._actx.sampleRate) || 44100; beatSrcName = 'gal'; }
+      let haveSignal = false;
       if (data) {
-        const rawKick = (data[0] + data[1] + data[2]) / 765;
-        const gateKick = Math.pow(Math.min(1, Math.max(0, (rawKick - 0.42) / 0.58)), 2.5); // патч40: noise gate + power curve
-        beatBass = gateKick > beatBass ? gateKick : beatBass * 0.82;
+        const rawKick = Math.max(data[0], data[1], data[2]) / 255; // патч41: максимум бин (фундамент кика в одном бине), не среднее с пустым DC
+        const gateKick = Math.pow(Math.min(1, Math.max(0, (rawKick - 0.30) / 0.70)), 2.0);
+        beatBass = gateKick > beatBass ? gateKick : beatBass * 0.84;
         let sSum = 0; const sN = Math.min(28, data.length - 18);
         for (let bi = 18; bi < 18 + sN; bi++) sSum += data[bi];
         const rawSnare = sN > 0 ? (sSum / sN) / 255 : 0;
-        const gateSnare = Math.pow(Math.min(1, Math.max(0, (rawSnare - 0.35) / 0.65)), 2.0);
-        beatSnare = Math.max(gateSnare, beatSnare * 0.80);
-        if (gateKick > 0.6 && beatPrevGate <= 0.6 && elapsed - beatLastCountT > 0.18) { beatCounter += 1; beatLastCountT = elapsed; } // патч40: дискретный счётчик ударов
+        const gateSnare = Math.pow(Math.min(1, Math.max(0, (rawSnare - 0.22) / 0.78)), 1.8);
+        beatSnare = Math.max(gateSnare, beatSnare * 0.82);
+        if (gateKick > 0.55 && beatPrevGate <= 0.55 && elapsed - beatLastCountT > 0.18) { beatCounter += 1; beatLastCountT = elapsed; }
         beatPrevGate = gateKick;
         beatMid += (Math.min(1, beatAvg(data, sr, 250, 2000) * 1.15) - beatMid) * 0.3;
-      } else {
-        beatSrcName = 'fallback';
-        const fb = 0.15 * (0.5 + 0.5 * Math.sin(elapsed * 2.0));
-        beatBass += (fb * 2.2 - beatBass) * 0.08;
-        beatSnare += (fb * 0.9 - beatSnare) * 0.08;
+        haveSignal = rawKick > 0.18 || rawSnare > 0.12;
+      }
+      if (!haveSignal) {
+        // патч41: анализатор молчит (нет музыки / SoundCloud / тихий фрагмент) — гарантированный бит 120 BPM, толпа двигается всегда
+        beatSrcName = data ? beatSrcName + '-weak' : 'fallback';
+        const ph = elapsed * 12.566;
+        const kickPulse = Math.pow(0.5 + 0.5 * Math.sin(ph), 3.0);
+        const snarePulse = Math.pow(0.5 + 0.5 * Math.sin(ph + Math.PI), 3.0) * 0.8;
+        beatBass += (kickPulse - beatBass) * 0.35;
+        beatSnare += (snarePulse - beatSnare) * 0.35;
+        if (kickPulse > 0.85 && beatPrevGate <= 0.85 && elapsed - beatLastCountT > 0.25) { beatCounter += 1; beatLastCountT = elapsed; }
+        beatPrevGate = kickPulse;
+        beatMid += (0.25 * (0.5 + 0.5 * Math.sin(ph * 0.5)) - beatMid) * 0.05;
       }
       beatPhase += dt * (1.8 + beatBass * 3.5);
-      if (window.__beatDebug && (updateBeatAudio._n = (updateBeatAudio._n || 0) + 1) % 30 === 0) { try { console.log('[beat]', beatSrcName, 'kick=', beatBass.toFixed(3), 'snare=', beatSnare.toFixed(3), 'count=', beatCounter); } catch (e) {} } // патч40
+      if (window.__beatDebug && (updateBeatAudio._n2 = (updateBeatAudio._n2 || 0) + 1) % 30 === 0) { try { console.log('[beat]', beatSrcName, 'kick=', beatBass.toFixed(3), 'snare=', beatSnare.toFixed(3), 'count=', beatCounter); } catch (e) {} }
     } catch (e) { /* аудиореактивность не критична */ }
   }
   function buildEnvironment() {
