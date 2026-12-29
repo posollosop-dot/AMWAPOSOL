@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>ПОСОЛОСОП × AMWAPOSOL — две реальности</title>
-<meta name="description" content="ПОСОЛОСОП — тёмная сторона. AMWAPOSOL — божественная сторона. Один проект, две противоположные музыкальные вселенные.">
+<title>AMWAPOSOL — галерея между двумя мирами</title>
+<meta name="description" content="AMWAPOSOL — интерактивная музыкальная галерея между двумя мирами: из тени, где память о ней остаётся. ПОСОЛОСОП — тёмная сторона, AMWAPOSOL — светлая.">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23070708'/%3E%3Crect x='22' y='8' width='6' height='48' fill='%23ff2a1e'/%3E%3Crect x='36' y='8' width='6' height='48' fill='%23d4af37'/%3E%3Cpolygon points='32,14 42,32 32,50 22,32' fill='%23f5f0e6'/%3E%3C/svg%3E">
 <link rel="apple-touch-icon" sizes="180x180" href="/assets/img/apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="/assets/img/icon-192.png">
@@ -12,109 +12,62 @@
 <link rel="stylesheet" href="styles.css">
 </head>
 <body data-world="posolosop">
-<canvas id="stage" aria-hidden="true"></canvas>
-<div class="stage-veil" aria-hidden="true"></div>
 
-<!-- вход во вселенную -->
-<div id="gate" role="dialog" aria-label="Выбор мира">
-  <button class="gate-half gate-dark" id="gate-pos" type="button">
-    <span class="gate-name">ПОСОЛОСОП</span>
-    <span class="gate-sub">Войти во тьму</span>
-    <span class="gate-mean">Мрак · Хаос · Тяжесть · Разрушение · Underground</span>
-  </button>
-  <div class="gate-center">
-    <svg class="gate-sigil" viewBox="0 0 120 120" aria-hidden="true">
-      <rect x="34" y="8" width="7" height="104" fill="#ff2a1e"/>
-      <rect x="79" y="8" width="7" height="104" fill="#d4af37"/>
-      <polygon points="60,14 82,60 60,106 38,60" fill="none" stroke="#f5f0e6" stroke-width="3"/>
-      <circle cx="60" cy="60" r="5" fill="#f5f0e6"/>
-    </svg>
-    <div class="gate-title">ПОСОЛОСОП <span>×</span> AMWAPOSOL</div>
-    <div class="gate-hint">Две стороны одной вселенной — выберите, в какую войти</div>
-  </div>
-  <button class="gate-half gate-light" id="gate-amw" type="button">
-    <span class="gate-name">AMWAPOSOL</span>
-    <span class="gate-sub">Войти в свет</span>
-    <span class="gate-mean">Божество · Свет · Вечность · Возвышенность · Созидание</span>
-  </button>
-</div>
-
-<header class="topbar">
-  <button class="brand" id="brand-home" aria-label="На главный экран">
-    <svg class="brand-sigil" viewBox="0 0 120 120" aria-hidden="true">
-      <rect x="34" y="8" width="7" height="104" fill="#ff2a1e"/>
-      <rect x="79" y="8" width="7" height="104" fill="#d4af37"/>
-      <polygon points="60,14 82,60 60,106 38,60" fill="none" stroke="currentColor" stroke-width="4"/>
-    </svg>
-    <span class="brand-name">ПОСОЛОСОП <span class="brand-x">×</span> AMWAPOSOL</span>
-  </button>
-  <nav class="topnav" aria-label="Основные секции">
-    <button type="button" data-gallery>Галерея</button>
-    <button type="button" data-sec="music">Музыка</button>
-    <button type="button" data-sec="about">О проекте</button>
-  </nav>
-  <div class="topbar-right">
-    <div class="world-switch" role="group" aria-label="Переключение мира">
-      <button type="button" id="sw-pos" data-world-set="posolosop">Тьма</button>
-      <button type="button" id="sw-amw" data-world-set="amwaposol">Свет</button>
-    </div>
-    <button class="icon-btn" id="fx-btn" type="button" aria-label="Настройки эффектов" title="Настройки эффектов">✦</button>
-    <button class="icon-btn" id="cabinet-btn" type="button" aria-label="Кабинет владельца" title="Кабинет владельца">⚙</button>
-  </div>
-</header>
-
-<main class="hero" id="hero">
-  <div class="hero-inner">
-    <svg class="hero-sigil" viewBox="0 0 120 120" aria-hidden="true">
-      <rect x="34" y="8" width="7" height="104" fill="#ff2a1e"/>
-      <rect x="79" y="8" width="7" height="104" fill="#d4af37"/>
-      <polygon points="60,14 82,60 60,106 38,60" fill="none" stroke="currentColor" stroke-width="2.5"/>
-      <circle cx="60" cy="60" r="4" fill="currentColor"/>
-    </svg>
-    <h1 class="hero-name" id="world-name">ПОСОЛОСОП</h1>
-    <p class="hero-tag" id="world-tag">Мрак · Хаос · Тяжесть · Разрушение · Underground</p>
-    <p class="hero-lead" id="world-lead">Тёмная сторона вселенной. Кроваво-красный свет, чёрная глянцевая органика и плотный дым.</p>
-    <div class="portals">
-      <button class="portal" type="button" data-gallery><span class="portal-num">01</span><span class="portal-name">Галерея</span><span class="portal-sub">прогулка между мирами</span></button>
-      <button class="portal" type="button" data-sec="music"><span class="portal-num">02</span><span class="portal-name">Музыка</span><span class="portal-sub">релизы и плеер</span></button>
-      <button class="portal" type="button" data-sec="about"><span class="portal-num">03</span><span class="portal-name">О проекте</span><span class="portal-sub">миры, контакты, соцсети</span></button>
-    </div>
-    <div class="now-strip" id="now-strip"></div>
-  </div>
-</main>
-
-<footer class="stage-foot">
-  <span id="foot-note">ПОСОЛОСОП × AMWAPOSOL</span>
-  <span class="foot-sep">·</span>
-  <button type="button" data-sec="music" id="foot-music">перейти к музыке</button>
-</footer>
-
-<!-- галерея между двумя мирами -->
-<section id="gallery-view" hidden aria-label="Галерея">
+<!-- Галерея — главный и единственный экран -->
+<section id="gallery-view" aria-label="Галерея AMWAPOSOL">
   <canvas id="gal-canvas"></canvas>
-  <div class="gal-topbar">
-    <button class="btn ghost sm" id="gal-close" type="button">← Выйти из галереи</button>
-    <div class="gal-title">AMWAPOSOL <span>· галерея между двумя мирами</span></div>
-    <div class="gal-controls">
-      <select class="f-select gal-quality" id="gal-quality" aria-label="Качество графики">
-        <option value="full">Качество: полное</option>
-        <option value="lite">Качество: облегчённое</option>
-      </select>
-      <button class="btn ghost sm" id="gal-tour" type="button">▶ Автопрогулка</button>
-      <button class="btn ghost sm" id="gal-help" type="button" title="Управление">?</button>
-      <button class="btn ghost sm" data-goto="music" type="button">Музыка</button>
-      <button class="btn ghost sm" data-sec="about" type="button">О проекте</button>
+
+  <header class="gal-hud">
+    <div class="gal-brand">
+      <span class="gal-logo">AMWAPOSOL</span>
+      <span class="gal-zone" id="gal-zone">Зал I · Мир тени</span>
+    </div>
+    <nav class="gal-nav" aria-label="Основная навигация">
+      <button type="button" data-goto="music">Музыка</button>
+      <button type="button" data-sec="about">О проекте</button>
+    </nav>
+    <div class="gal-tools">
+      <div class="gal-mode" role="group" aria-label="Режим перемещения">
+        <button type="button" id="gal-mode-scroll" class="on">Прокрутка</button>
+        <button type="button" id="gal-mode-free">Свободно</button>
+      </div>
+      <button class="icon-btn gal-icon" id="gal-settings-btn" type="button" aria-label="Настройки галереи" title="Настройки галереи">✦</button>
+      <button class="icon-btn gal-icon" id="gal-help" type="button" aria-label="Управление" title="Управление">?</button>
+      <button class="icon-btn gal-icon" id="cabinet-btn" type="button" aria-label="Кабинет владельца" title="Кабинет владельца">⚙</button>
+    </div>
+  </header>
+
+  <div id="gal-focus" aria-live="polite"></div>
+
+  <p id="gal-hint"><b>Двигайтесь вперёд</b> — колесом мыши, свайпом вверх или клавишей W. Мышь — осмотр. Клик по работе открывает музыку.</p>
+
+  <div id="gal-player" hidden></div>
+  <div id="gal-nogl" hidden>Ваш браузер не поддерживает WebGL — галерея недоступна на этом устройстве. Музыка и информация о проекте — в разделах выше.</div>
+  <div id="gal-sc-host" aria-hidden="true"></div>
+</section>
+
+<!-- Раскрытие экспоната -->
+<section id="exhibit-view" hidden aria-label="Экспонат">
+  <button class="ex-close" id="ex-close" type="button" aria-label="Закрыть экспонат">✕</button>
+  <div class="ex-bg" id="ex-bg"></div>
+  <div class="ex-inner">
+    <div class="ex-artwrap" id="ex-artwrap">
+      <img id="ex-img" alt="">
+      <div class="ex-sheen"></div>
+    </div>
+    <div class="ex-side">
+      <span class="badge" id="ex-world-badge">AMWAPOSOL</span>
+      <h2 id="ex-title"></h2>
+      <p class="ex-meta" id="ex-meta"></p>
+      <p class="ex-desc" id="ex-desc"></p>
+      <div class="ex-state" id="ex-state" role="status"></div>
+      <div class="ex-actions">
+        <button class="btn primary" id="ex-play" type="button">▶ Слушать</button>
+        <button class="btn ghost" id="ex-more" type="button">Подробнее о релизе</button>
+      </div>
+      <div id="ex-links"></div>
     </div>
   </div>
-  <div id="gal-focus" aria-live="polite"></div>
-  <div id="gal-zone"></div>
-  <div id="gal-hint">
-    <b>Прогулка по галерее</b>
-    <span>Компьютер: <b>W A S D</b> или стрелки — движение, мышь — осмотр, колесо — ближе/дальше, клик по работе — открыть трек.</span>
-    <span>Телефон: джойстик слева — движение, свайп — осмотр, касание работы — открыть.</span>
-    <span>Идите вперёд: тень останется позади, но её следы встретятся и в светлом зале.</span>
-  </div>
-  <div id="gal-joy" aria-label="Виртуальный джойстик"><div id="gal-joy-knob"></div></div>
 </section>
 
 <section id="view-cabinet" hidden></section>
@@ -124,7 +77,6 @@
 
 <script src="js/seed-data.js"></script>
 <script src="js/core.js"></script>
-<script src="js/stage.js"></script>
 <script src="js/site.js"></script>
 <script src="js/gallery.js"></script>
 <script src="js/admin.js"></script>
