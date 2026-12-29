@@ -4888,11 +4888,28 @@ function buildHeroSkeleton122(hp) {
       const NV = pa.count;
       const P = new Float32Array(pa.array), N = new Float32Array(na.array);
       const C = ca ? new Float32Array(ca.array) : null, U = ua ? new Float32Array(ua.array) : null, A = aa ? new Float32Array(aa.array) : null;
+      // v7 crowd LOD v2: защита фич — тёмные глазницы заморожены, зубы/лицо не схлопываются через цвет/нормаль, голова+кисть дороже в коллапсе, выживший сохраняет позицию/цвет (без усыхания тонких костей)
+      const frozen = new Uint8Array(NV), weight = new Float32Array(NV).fill(1);
+      for (let i = 0; i < NV; i++) {
+        const x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2];
+        let w = 1;
+        if (y >= 1.50) w = Math.max(w, 3.2);                       // череп/лицо
+        if (y > 1.85) w = Math.max(w, 2.6);                        // поднятая кисть
+        if (y < 0.14) w = Math.max(w, 1.9);                        // стопы
+        if (Math.abs(x) > 0.34 && y > 1.25) w = Math.max(w, 1.9);  // кисти у корпуса
+        weight[i] = w;
+        const lum = C ? (0.299 * C[i * 3] + 0.587 * C[i * 3 + 1] + 0.114 * C[i * 3 + 2]) : 1;
+        if (y > 1.45 && lum < 0.30) frozen[i] = 1;                 // глазницы/нос (тёмные вставки)
+        if (y > 1.53 && y < 1.70 && z > 0.05 && Math.abs(x) < 0.078) frozen[i] = 1; // зубы+альвеолы
+      }
       let faces = [];
       const sidx = srcGeo.index.array;
       for (let i = 0; i < sidx.length; i += 3) faces.push(sidx[i], sidx[i + 1], sidx[i + 2]);
       const alive = new Uint8Array(NV).fill(1);
-      for (let pass = 0; pass < 80 && faces.length / 3 > targetTris; pass++) {
+      for (let pass = 0; pass < 110 && faces.length / 3 > targetTris; pass++) {
+        const relax = pass < 16 ? 0 : (pass < 34 ? 1 : 2);
+        const maxColorDiff = relax === 0 ? 0.20 : (relax === 1 ? 0.38 : 9);
+        const minDot = relax === 0 ? 0.30 : (relax === 1 ? 0.05 : -2);
         const edgeMap = new Map();
         for (let i = 0; i < faces.length; i += 3) {
           for (let e = 0; e < 3; e++) {
@@ -4902,27 +4919,34 @@ function buildHeroSkeleton122(hp) {
           }
         }
         const edges = [...edgeMap.values()];
-        edges.sort((a, b) => {
-          const ax = P[a[0] * 3] - P[a[1] * 3], ay = P[a[0] * 3 + 1] - P[a[1] * 3 + 1], az = P[a[0] * 3 + 2] - P[a[1] * 3 + 2];
-          const bx = P[b[0] * 3] - P[b[1] * 3], by = P[b[0] * 3 + 1] - P[b[1] * 3 + 1], bz = P[b[0] * 3 + 2] - P[b[1] * 3 + 2];
-          return (ax * ax + ay * ay + az * az) - (bx * bx + by * by + bz * bz);
-        });
+        const costOf = (e) => {
+          const u = e[0], v = e[1];
+          const dx = P[u * 3] - P[v * 3], dy = P[u * 3 + 1] - P[v * 3 + 1], dz = P[u * 3 + 2] - P[v * 3 + 2];
+          let c = (dx * dx + dy * dy + dz * dz) * Math.max(weight[u], weight[v]);
+          if (C) { const dr = C[u * 3] - C[v * 3], dg = C[u * 3 + 1] - C[v * 3 + 1], db = C[u * 3 + 2] - C[v * 3 + 2]; c += (dr * dr + dg * dg + db * db) * 0.004; }
+          const nd = N[u * 3] * N[v * 3] + N[u * 3 + 1] * N[v * 3 + 1] + N[u * 3 + 2] * N[v * 3 + 2];
+          c += Math.max(0, 1 - nd) * 0.0012;
+          return c;
+        };
+        edges.sort((a, b) => costOf(a) - costOf(b));
         const used = new Uint8Array(NV);
         const remap = new Int32Array(NV); for (let i = 0; i < NV; i++) remap[i] = i;
         let collapsed = 0;
         for (let ei = 0; ei < edges.length; ei++) {
           const u = edges[ei][0], v = edges[ei][1];
-          if (used[u] || used[v] || !alive[u] || !alive[v]) continue;
+          if (used[u] || used[v] || !alive[u] || !alive[v] || frozen[u] || frozen[v]) continue;
           if (A && A[u] !== A[v]) continue;
+          if (C) { const dr = C[u * 3] - C[v * 3], dg = C[u * 3 + 1] - C[v * 3 + 1], db = C[u * 3 + 2] - C[v * 3 + 2]; if (Math.hypot(dr, dg, db) > maxColorDiff) continue; }
+          const nd = N[u * 3] * N[v * 3] + N[u * 3 + 1] * N[v * 3 + 1] + N[u * 3 + 2] * N[v * 3 + 2];
+          if (nd < minDot) continue;
           used[u] = used[v] = 1; alive[v] = 0; remap[v] = u; collapsed++;
+          // позиция+нормаль — середина (связность трубок), цвет/uv выжившего — без смешивания (границы глазниц/зубов целы)
           P[u * 3] = (P[u * 3] + P[v * 3]) * 0.5; P[u * 3 + 1] = (P[u * 3 + 1] + P[v * 3 + 1]) * 0.5; P[u * 3 + 2] = (P[u * 3 + 2] + P[v * 3 + 2]) * 0.5;
           let nx = N[u * 3] + N[v * 3], ny = N[u * 3 + 1] + N[v * 3 + 1], nz = N[u * 3 + 2] + N[v * 3 + 2];
           const nl = Math.hypot(nx, ny, nz) || 1; N[u * 3] = nx / nl; N[u * 3 + 1] = ny / nl; N[u * 3 + 2] = nz / nl;
-          if (C) { C[u * 3] = (C[u * 3] + C[v * 3]) * 0.5; C[u * 3 + 1] = (C[u * 3 + 1] + C[v * 3 + 1]) * 0.5; C[u * 3 + 2] = (C[u * 3 + 2] + C[v * 3 + 2]) * 0.5; }
-          if (U) { U[u * 2] = (U[u * 2] + U[v * 2]) * 0.5; U[u * 2 + 1] = (U[u * 2 + 1] + U[v * 2 + 1]) * 0.5; }
           if (A) A[u] = Math.max(A[u], A[v]);
         }
-        if (!collapsed) break;
+        if (!collapsed) { if (relax >= 2) break; else continue; }
         const nf = [];
         for (let i = 0; i < faces.length; i += 3) {
           let a = remap[faces[i]], b = remap[faces[i + 1]], c = remap[faces[i + 2]];
@@ -4960,7 +4984,7 @@ function buildHeroSkeleton122(hp) {
     }
     try { // патч122 v7.0: герой v7 на ВСЕ слоты толпы — InstancedMesh на матрицах ghostMesh (общий instanceMatrix: ходоки двигаются синхронно)
       if (heroSkeleton122 && ghostMesh && persons && persons.length) {
-        const lodGeo122 = decimateHero122(heroSkeleton122.mesh.geometry, 2400); // v7 crowd LOD: фактически ~2275 tris (стоп пассов edge-collapse)
+        const lodGeo122 = decimateHero122(heroSkeleton122.mesh.geometry, 4200); // v7.1 crowd LOD: защищённые фичи (фактически ~3986 tris, замер в Node/браузере)
         const seedArr122 = new Float32Array(persons.length);
         for (let i = 0; i < persons.length; i++) { const sv = (i + 1) * 0.61803398875; seedArr122[i] = sv - Math.floor(sv); }
         lodGeo122.setAttribute('aSeed', new THREE.InstancedBufferAttribute(seedArr122, 1));
@@ -4970,7 +4994,9 @@ function buildHeroSkeleton122(hp) {
         heroCrowd122.renderOrder = 5; heroCrowd122.name = 'heroCrowd122';
         cityGroup.add(heroCrowd122);
         if (heroSkeleton122.signMesh) {
-          const signCrowd122 = new THREE.InstancedMesh(heroSkeleton122.signMesh.geometry, heroSkeleton122.signMaterial, persons.length);
+          let crowdSignMat122 = heroSkeleton122.signMaterial; // v7.1: текстура знака светится в emissive — надпись читается и в тени/с обратной стороны
+        try { if (heroSkeleton122.signMaterial && heroSkeleton122.signMaterial.map) { crowdSignMat122 = heroSkeleton122.signMaterial.clone(); crowdSignMat122.emissiveMap = heroSkeleton122.signMaterial.map; crowdSignMat122.emissive.set(0xffffff); crowdSignMat122.emissiveIntensity = 0.5; crowdSignMat122.onBeforeCompile = heroSkeleton122.signMaterial.onBeforeCompile; crowdSignMat122.customProgramCacheKey = () => 'heroSignCrowd122'; } } catch (e) {}
+        const signCrowd122 = new THREE.InstancedMesh(heroSkeleton122.signMesh.geometry, crowdSignMat122, persons.length);
           signCrowd122.instanceMatrix = ghostMesh.instanceMatrix;
           signCrowd122.frustumCulled = false; signCrowd122.castShadow = false; signCrowd122.receiveShadow = false;
           signCrowd122.renderOrder = 6; signCrowd122.name = 'heroSignCrowd122';
