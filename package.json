@@ -1,17 +1,14 @@
 {
-  "name": "digital-business-systems",
+  "name": "posolosop-amwaposol",
   "private": true,
-  "version": "1.0.0",
-  "type": "module",
-  "description": "Digital Business Systems landing: static site on Vercel, leads in Neon, notifications to Telegram",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node server.js"
+  },
   "engines": {
     "node": ">=18"
   },
   "dependencies": {
-    "@neondatabase/serverless": "^0.10.4",
-    "formidable": "^3.5.0",
-    "nodemailer": "^7.0.0",
-    "pg": "^8.12.0",
-    "web-push": "^3.6.7"
+    "@vercel/blob": "0.23.4"
   }
 }
