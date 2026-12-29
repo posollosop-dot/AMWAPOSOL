@@ -3533,7 +3533,7 @@ objectNormal = normalize(objectNormal);`)
               const model57 = gltf57.scene;
               model57.scale.set(1.8, 1.8, 1.8); // Tripo нормализует модель в высоту ровно 1.0 (Y -0.5..0.5)
               model57.position.y = 0.9;
-              model57.rotation.y = -Math.PI / 2; // патч58: фронт модели локален +X — докручиваем -90° в зал (было: профиль/крабом)
+              model57.rotation.y = 0; // патч59: ИСПРАВЛЕНИЕ двойного -90° патча58 (группа уже даёт π/2 в зал; суммарно π/2 — фронт +X → зал)
               perfModel57 = model57;
               model57.traverse(o57 => { if (o57.isMesh) { o57.castShadow = true; const m57 = o57.material; if (m57) { m57.envMapIntensity = 0.7; m57.flatShading = false; [m57.map, m57.metalnessMap, m57.roughnessMap, m57.normalMap].forEach(t57 => { if (t57) { t57.wrapS = THREE.ClampToEdgeWrapping; t57.wrapT = THREE.ClampToEdgeWrapping; t57.needsUpdate = true; } }); applyPerfPoseShader58(m57); } } });
               perfGlbHolder57.add(model57);
