@@ -1053,7 +1053,7 @@
         void main(){
           vec2 c = gl_PointCoord * 2.0 - 1.0;
           float tw = 0.82 + 0.18 * sin(uTime * (1.5 + vKind) + vSeed * 2.7);
-          float a = smoothstep(1.0, 0.15, length(c)) * (0.30 + min(vKind, 1.0) * 0.38) * (1.0 + uBass * 0.9 * step(1.5, vKind)) * vFade * uOpacity * tw; // патч38: буквы вспыхивают в такт (+фикс строки патча35)
+          float a = smoothstep(1.0, 0.15, length(c)) * (0.30 + min(vKind, 1.0) * 0.38) * (1.0 + uBass * 2.5 * step(1.5, vKind)) * vFade * uOpacity * tw; // патч39: AMWA вспыхивает на кик
           gl_FragColor = vec4(mix(uColA, uColB, vZone * 0.6 + (1.0 - vKind) * 0.15), a);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
@@ -2876,7 +2876,7 @@
               p.x += sway * hgt; p.z += cos(uTime * sp * 0.83 + ph) * 0.030 * hgt;
               p.z += aWalk.x * sin(uTime * 0.5 * aWalk.z + ph * 2.7) * aWalk.y;
               p.y += aWalk.x * abs(sin(uTime * 2.4 * sp + ph)) * 0.035;
-              p.y += uBass * pow(max(0.0, sin(uBeatPhase + aSeed * 0.4)), 2.0) * 0.05; // патч38: искры в бит
+              p.y += uBass * pow(max(0.0, sin(uBeatPhase + aSeed * 0.4)), 2.0) * 0.12; // патч39: искры подпрыгивают на кик
               float isSpark = step(3.5, aPart);
               float isUp = step(1.5, aPart) * (1.0 - isSpark);
               float drift = fract(uTime * mix(0.010, 0.030, isUp) * (0.6 + fract(aSeed * 0.37) * 0.8) + aSeed);
@@ -3037,7 +3037,9 @@
               float swayAmp = 0.030 + uMid * 0.035;
               pos.x += sin(swayPh) * swayAmp * pow(hN, 1.5) * sel; // патч38: раскачка от мида с запаздыванием по высоте
               pos.z += cos(swayPh * 0.83 + iPh * 0.31) * swayAmp * 0.7 * pow(hN, 1.5) * sel;
-              pos.y += uBass * pow(max(0.0, sin(uBeatPhase + iPh * 0.4)), 2.0) * 0.09 * smoothstep(0.1, 0.35, hN) * sel; // патч38: пружинный прыжок в такт басу
+              pos.y += uBass * 0.25 * smoothstep(0.1, 0.4, hN) * sel; // патч39: упругий прыжок/присед в такт кику, ноги на месте
+              pos.z += uBass * 0.18 * hN * hN * sel; // патч39: groove — наклон корпуса вперёд на удар
+              pos.x += uBass * 0.10 * hN * hN * sel; // патч39: groove — кач вбок
               vec4 wp4 = modelMatrix * instanceMatrix * vec4(pos, 1.0);
               vWp = wp4.xyz;
               vN = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
@@ -3055,7 +3057,7 @@
               float outline = smoothstep(0.06, 0.70, rim); // патч37: широкое мягкое свечение (bloom bleed) сглаживает стыки меша // патч34: тонкая чёткая кромка по ТЗ
               float pulse = 0.9 + 0.1 * sin(uTime * 1.7 + vPh);
               vec3 innerCol = vec3(0.008, 0.0012, 0.0028); // патч34: глубокий чёрно-рубиновый #120608, почти поглощает свет
-              vec3 edgeCol = vec3(2.20, 0.75, 0.22) * pulse * (1.0 + uBass * 1.3); // патч38: контур вспыхивает на каждый удар кика
+              vec3 edgeCol = vec3(2.20, 0.75, 0.22) * pulse * (1.0 + uBass * 2.5); // патч39: световой удар по контуру на пик кика
               float camd = length(uCamPos - vWp);
               edgeCol *= 1.0 - smoothstep(90.0, 180.0, camd) * 0.45;
               vec3 col = mix(innerCol, edgeCol, outline);
@@ -3067,7 +3069,7 @@
               float mouthBand = 1.0 - smoothstep(0.0, fwidth(mouthD) * 1.2 + 0.005, abs(mouthD - 0.024)); // патч37: SDF открытого рта
               float mouthFill = smoothstep(0.027, 0.010, mouthD) * 0.45;
               float faceGlow = clamp(eyeBand + mouthBand + mouthFill, 0.0, 1.0) * headM;
-              vec3 faceCol = vec3(1.55, 0.90, 0.32) * (0.75 + 0.55 * uAudio) * (0.9 + 0.1 * sin(uBeatPhase * 0.5 + vPh)) * (1.0 + uBass * 1.3); // патч38: лица в такт
+              vec3 faceCol = vec3(1.55, 0.90, 0.32) * (0.75 + 0.55 * uAudio) * (0.9 + 0.1 * sin(uBeatPhase * 0.5 + vPh)) * (1.0 + uBass * 2.5); // патч39: лица вспыхивают на кик
               col += faceCol * faceGlow * 1.6;
               gl_FragColor = vec4(col * (0.55 + 0.45 * outline), 1.0); // патч34: alpha=1, ноги цельные — вертикальных полос больше нет
               #include <tonemapping_fragment>
@@ -3307,7 +3309,7 @@ function updateCrowd() {
       crowdPersons.forEach(p => {
         if (p.posterIdx === undefined) return;
         const side = p.posterSide || 1;
-        let pz = p.z, py = (p.baseY || 0) + Math.sin(t * 1.5 * p.sp + p.ph * 3.1) * 0.004 * p.sY + 2.30 * p.sY;
+        let pz = p.z, py = (p.baseY || 0) + Math.sin(t * 1.5 * p.sp + p.ph * 3.1) * 0.004 * p.sY + 2.30 * p.sY + beatBass * 0.22 * p.sY; // патч39: плакат прыгает с рукой в такт кику
         if (p.walk) {
           pz += Math.sin(t * 0.5 * Math.abs(p.walk) + p.ph * 2.7) * ((p.zMax - p.zMin) / 2) * Math.sign(p.walk || 1);
           py += Math.abs(Math.sin(t * 2.4 * p.sp + p.ph)) * 0.035;
@@ -4176,24 +4178,24 @@ function updateCrowd() {
 /* патч38: аудиореактивность — AnalyserNode (fftSize 256, smoothing 0.82) -> uBass/uMid/uBeatPhase.
      Сцена: собственный контекст на stageAudio. Галерея: переиспользуется GalPlayer._analyser (второй
      MediaElementSource на тот же элемент браузер запрещает). Пауза: фоновый пульс по ТЗ. */
-  let beatCtx = null, beatAnalyser = null, beatFreqData = null, beatInitDone = false, beatGalTuned = false;
+  let beatCtx = null, beatAnalyser = null, beatFreqData = null, beatGalTuned = false, beatStageHooked = false, beatSrcName = 'fallback'; // патч39
   let beatBass = 0, beatMid = 0, beatPhase = 0;
-  function initBeatAnalysis() {
-    if (beatInitDone) return;
-    beatInitDone = true;
+function initBeatAnalysis() {
+    if (beatAnalyser) return;
     try {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC || !stageAudio) return;
       beatCtx = new AC();
       beatAnalyser = beatCtx.createAnalyser();
       beatAnalyser.fftSize = 256;
-      beatAnalyser.smoothingTimeConstant = 0.82;
+      beatAnalyser.smoothingTimeConstant = 0.45; // патч39: быстрый отклик на транзиенты кика
       beatAnalyser.connect(beatCtx.destination);
       beatFreqData = new Uint8Array(beatAnalyser.frequencyBinCount);
       try {
         const src = beatCtx.createMediaElementAudioSource(stageAudio);
         src.connect(beatAnalyser);
-      } catch (e) { /* уже подключено */ }
+        beatStageHooked = true;
+      } catch (e) { beatStageHooked = true; /* уже подключено */ }
       if (beatCtx.state === 'suspended' && beatCtx.resume) { const pr = beatCtx.resume(); if (pr && pr.catch) pr.catch(() => {}); }
     } catch (e) { /* фолбэк-пульс */ }
   }
@@ -4204,35 +4206,36 @@ function updateCrowd() {
     for (let i = i0; i <= i1; i++) { sm += data[i]; n++; }
     return n ? (sm / n) / 255 : 0;
   }
-  function updateBeatAudio(dt) {
+function updateBeatAudio(dt) {
     try {
-      if (!beatInitDone && cityAudioInit) initBeatAnalysis();
-      if (window.GalPlayer && GalPlayer._analyser && !beatGalTuned) { beatGalTuned = true; try { GalPlayer._analyser.smoothingTimeConstant = 0.82; } catch (e) {} }
-      let rawBass = -1, rawMid = -1;
+      if (!beatAnalyser && (cityAudioInit || stageGestured)) initBeatAnalysis(); // патч39: без защёлки — stageAudio может появиться позже
+      if (beatAnalyser && !beatStageHooked && stageAudio) {
+        try { const src = beatCtx.createMediaElementAudioSource(stageAudio); src.connect(beatAnalyser); } catch (e) {}
+        beatStageHooked = true;
+        if (beatCtx.state === 'suspended' && beatCtx.resume) { const pr = beatCtx.resume(); if (pr && pr.catch) pr.catch(() => {}); }
+      }
+      if (window.GalPlayer && GalPlayer._analyser && !beatGalTuned) { beatGalTuned = true; try { GalPlayer._analyser.smoothingTimeConstant = 0.45; } catch (e) {} } // патч39
+      if (window.GalPlayer && GalPlayer._actx && GalPlayer._actx.state === 'suspended' && GalPlayer.resumeAudio) GalPlayer.resumeAudio(); // патч39
       const stageOn = stageAudio && !stageAudio.paused && stageAudio.volume > 0.01;
       const galOn = window.GalPlayer && GalPlayer.status === 'playing' && GalPlayer._analyser && GalPlayer._freq;
-      if (stageOn && beatAnalyser && beatFreqData) {
-        beatAnalyser.getByteFrequencyData(beatFreqData);
-        rawBass = beatAvg(beatFreqData, beatCtx.sampleRate, 20, 120) * 1.35;
-        rawMid = beatAvg(beatFreqData, beatCtx.sampleRate, 250, 2000) * 1.15;
-      } else if (galOn) {
-        GalPlayer._analyser.getByteFrequencyData(GalPlayer._freq);
-        const sr = (GalPlayer._actx && GalPlayer._actx.sampleRate) || 44100;
-        rawBass = beatAvg(GalPlayer._freq, sr, 20, 120) * 1.35;
-        rawMid = beatAvg(GalPlayer._freq, sr, 250, 2000) * 1.15;
-      }
-      if (rawBass >= 0) {
-        beatBass += (Math.min(1, rawBass) - beatBass) * 0.4;
-        beatMid += (Math.min(1, rawMid) - beatMid) * 0.3;
+      let data = null, sr = 44100;
+      if (stageOn && beatAnalyser && beatFreqData) { beatAnalyser.getByteFrequencyData(beatFreqData); data = beatFreqData; sr = beatCtx.sampleRate; beatSrcName = 'stage'; }
+      else if (galOn) { GalPlayer._analyser.getByteFrequencyData(GalPlayer._freq); data = GalPlayer._freq; sr = (GalPlayer._actx && GalPlayer._actx.sampleRate) || 44100; beatSrcName = 'gal'; }
+      if (data) {
+        const raw = (data[0] + data[1] + data[2]) / 765;
+        const punch = Math.pow(Math.max(0, (raw - 0.35) / 0.65), 2.0); // патч39: жёсткий детектор кика (bins 0..2)
+        beatBass = punch > beatBass ? punch : beatBass * 0.86; // мгновенный скачок вверх, упругий спад
+        beatMid += (Math.min(1, beatAvg(data, sr, 250, 2000) * 1.15) - beatMid) * 0.3;
       } else {
-        const fb = 0.15 * (0.5 + 0.5 * Math.sin(elapsed * 2.0)); // патч38: фоновый пульс при STOP
+        beatSrcName = 'fallback';
+        const fb = 0.15 * (0.5 + 0.5 * Math.sin(elapsed * 2.0)); // патч39: фоновый пульс при STOP
         beatBass += (fb - beatBass) * 0.05;
         beatMid += (fb * 0.6 - beatMid) * 0.05;
       }
       beatPhase += dt * (1.8 + beatBass * 3.5);
+      if (window.__beatDebug && (updateBeatAudio._n = (updateBeatAudio._n || 0) + 1) % 30 === 0) { try { console.log('[beat]', beatSrcName, 'uBass=', beatBass.toFixed(3), 'uMid=', beatMid.toFixed(3)); } catch (e) {} } // патч39: диагностика по ТЗ (в консоли: __beatDebug = true)
     } catch (e) { /* аудиореактивность не критична */ }
   }
-
   function buildEnvironment() {
     const es = new THREE.Scene();
     const room = new THREE.Mesh(new THREE.BoxGeometry(20, 12, 20),
@@ -5132,7 +5135,7 @@ function updateCrowd() {
         grain: postMat ? postMat.uniforms.uGrain.value : -1, bloom: postMat && postMat.uniforms.uBloom ? postMat.uniforms.uBloom.value : -1,
         reveal: postMat ? postMat.uniforms.uReveal.value : -1,
         loadedTex: exhibits.filter(e => e.loaded).length,
-        dither: distTotal, distMax: +distMaxInfl.toFixed(3), distOn: !!distObj, cityOn: !!cityGroup, pile: pileTotal, crowd: crowdTotal, souls: (soulPoints && soulPoints.geometry && soulPoints.geometry.attributes && soulPoints.geometry.attributes.position) ? soulPoints.geometry.attributes.position.count : 0, shells: crowdTotal, glowOn: !!glowMesh, shellErr: (typeof window !== 'undefined' && window.__shellErr32) || null, cathedralOn: !!cathedralGroup, performerOn: !!performerGrp, mistOn: !!mistMat, planarOn: !!(waterMat && waterMat.uniforms.uUseRefl && waterMat.uniforms.uUseRefl.value > 0.5),
+        dither: distTotal, distMax: +distMaxInfl.toFixed(3), distOn: !!distObj, cityOn: !!cityGroup, pile: pileTotal, crowd: crowdTotal, souls: (soulPoints && soulPoints.geometry && soulPoints.geometry.attributes && soulPoints.geometry.attributes.position) ? soulPoints.geometry.attributes.position.count : 0, beatBass: +beatBass.toFixed(3), beatMid: +beatMid.toFixed(3), beatSrc: beatSrcName, shells: crowdTotal, glowOn: !!glowMesh, shellErr: (typeof window !== 'undefined' && window.__shellErr32) || null, cathedralOn: !!cathedralGroup, performerOn: !!performerGrp, mistOn: !!mistMat, planarOn: !!(waterMat && waterMat.uniforms.uUseRefl && waterMat.uniforms.uUseRefl.value > 0.5), // патч39: debug + beat-поля выше
         camPos: camera ? [camera.position.x, camera.position.y, camera.position.z] : null,
         ex0: (exhibits[0] && exhibits[0].group) ? [exhibits[0].group.position.x, exhibits[0].group.position.y, exhibits[0].group.position.z] : null,
       };
