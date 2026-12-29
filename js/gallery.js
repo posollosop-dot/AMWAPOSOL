@@ -39,7 +39,8 @@
   if (['full', 'lite'].indexOf(quality) >= 0) quality = quality === 'lite' ? 'mobile' : 'auto';
   if (['ultra', 'high', 'mobile', 'auto'].indexOf(quality) < 0) quality = 'auto';
   let effectiveQuality = 'ultra';
-  let capDprMoving = false; // патч33: pixelRatio 1.5 только пока камера едет // патч28: максимум графики по выбору владельца; адаптивная защита в adaptiveStep сохранена
+  let capDprMoving = false;
+  const mobileLite = (() => { try { return !!((window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || window.innerWidth < 820); } catch (e) { return false; } })(); // патч52: облегчённый мобильный профиль // патч33: pixelRatio 1.5 только пока камера едет // патч28: максимум графики по выбору владельца; адаптивная защита в adaptiveStep сохранена
   let running = false, raf = null, lastT = 0, elapsed = 0;
   let exhibits = [], hovered = null, focused = null;
   let THREE = null, threeReady = false;
@@ -3436,6 +3437,7 @@
   }
   /* стадийный трек «Прогон»: при приближении к сцене нарастает, остальная музыка затухает */
   let stageAudio = null, stageProx = 0, stageDuckBase = null, stageGestured = false;
+  let stageGainNode = null; // патч52: громкость сцены через WebAudio (iOS игнорирует element.volume)
   const stagePlaylist = ["Посол-Прогон.mp3", "ПосоЛосоП - Авторитет.mp3", "AMWA - Гены.mp3", "AMWAPOSOL - FULL.mp3", "AMWAPOSOL - Можно.mp3", "AMWAREMIX Плавно.mp3", "AMWAREMIX ПЛАВНО2.mp3", "ПосоЛосоП - Amwa.mp3", "ПосоЛосоП - Intro.mp3", "ПосоЛосоП - Альянс.mp3", "ПосоЛосоП - Аминь.mp3", "ПосоЛосоП - Ауф.mp3", "ПосоЛосоП - Блаж.mp3", "Посолосоп - Валюм.m4a", "ПосоЛосоП - Вещай.mp3", "ПосоЛосоП - Вчерашний.mp3", "ПосоЛосоП - Доброе утро.mp3", "ПосоЛосоП - Итак.mp3", "ПосоЛосоП - Картина мира.mp3", "ПосоЛосоП - Колесо.mp3", "ПосоЛосоП - Магдалена.mp3", "Посолосоп - Момент.m4a", "ПосоЛосоП - На встречу.mp3", "Посолосоп - На Плаву.m4a", "ПосоЛосоП - Не будет.mp3", "Посолосоп - Не Знаю.mp3", "Посолосоп - Один.mp3", "ПосоЛосоП - Оущет.mp3", "ПосоЛосоП - Помни.mp3", "ПосоЛосоП - Понятие.mp3", "ПосоЛосоП - Посол.mp3", "Посолосоп - Правда.m4a", "ПосоЛосоП - Приветствие.mp3", "ПосоЛосоП - Проектор.mp3", "Посолосоп - Свой Мир.mp3", "ПосоЛосоП - Связь.mp3", "Посолосоп - Сильнейший.mp3", "Посолосоп - Солнц.mp3", "ПосоЛосоП - Я не злой.mp3", "ПосоЛосоП - Я.mp3", "Посолосоп - Ясность.m4a", "ПосоЛосоП-Сигма 2.mp3", "ПосоЛосоП-Сигма.mp3"];
   let stageIdx = 0;
   function stageSetTrack(i) {
@@ -3473,7 +3475,9 @@
       updateStageAudio._l = t;
       stageProx += (target - stageProx) * Math.min(1, dtS * 2.2 + 0.001);
       if (stageProx < 0.002) stageProx = 0;
-      stageAudio.volume = Math.pow(stageProx, 1.15) * 0.92;
+      const stageVol52 = Math.pow(stageProx, 1.15) * 0.92; // патч52: единая громкость сцены по дистанции
+      if (stageGainNode && beatCtx) { try { stageGainNode.gain.setTargetAtTime(stageVol52, beatCtx.currentTime, 0.09); stageAudio.volume = 1; } catch (e) {} } // iOS: фейд через GainNode, element.volume игнорируется
+      else stageAudio.volume = stageVol52; // нет WebAudio-графа — прежний путь
       if ((stageGestured || cityAudioInit) && (stageProx > 0.03 || (camera && camera.position && camera.position.z > 55)) && stageAudio.paused) { const pr = stageAudio.play(); if (pr && pr.catch) pr.catch(() => {}); } // патч42: автоплей у выхода
       if (stageProx <= 0.001 && !stageAudio.paused) stageAudio.pause();
       const duckTargets = [];
@@ -3704,7 +3708,7 @@ function updateCrowd() {
       S.vel.x += (txv - S.vel.x) * 0.4;
       S.vel.y += (tyv - S.vel.y) * 0.4;
       const uvv = postMat.uniforms.uVel.value;
-      if (uvv && uvv.set) uvv.set(S.vel.x, S.vel.y);
+      if (uvv && uvv.set) { if (mobileLite) uvv.set(0, 0); else uvv.set(S.vel.x, S.vel.y); } // патч52: без motion-blur сэмплов на мобильных
       S.pos.copy(camera.position);
       S.fwd.copy(_v1);
     } catch (e) { /* ignore */ }
@@ -4450,7 +4454,7 @@ function initBeatAnalysis() {
       beatAnalyser = beatCtx.createAnalyser();
       beatAnalyser.fftSize = 256;
       beatAnalyser.smoothingTimeConstant = 0.25; // патч40: минимум размазывания транзиентов
-      beatAnalyser.connect(beatCtx.destination);
+      try { stageGainNode = beatCtx.createGain(); stageGainNode.gain.value = Math.pow(stageProx, 1.15) * 0.92; beatAnalyser.connect(stageGainNode); stageGainNode.connect(beatCtx.destination); if (stageAudio) stageAudio.volume = 1; } catch (e) { beatAnalyser.connect(beatCtx.destination); } // патч52: gain-узел для кросс-платформенного фейда
       beatFreqData = new Uint8Array(beatAnalyser.frequencyBinCount);
       try {
         const src = beatCtx.createMediaElementAudioSource(stageAudio);
@@ -4472,13 +4476,14 @@ function updateBeatAudio(dt) {
       if (!beatAnalyser && (cityAudioInit || stageGestured)) initBeatAnalysis();
       if (beatAnalyser && !beatStageHooked && stageAudio) {
         try { const src = beatCtx.createMediaElementAudioSource(stageAudio); src.connect(beatAnalyser); } catch (e) {}
+        if (beatCtx && !stageGainNode) { try { stageGainNode = beatCtx.createGain(); stageGainNode.gain.value = Math.pow(stageProx, 1.15) * 0.92; beatAnalyser.disconnect(); beatAnalyser.connect(stageGainNode); stageGainNode.connect(beatCtx.destination); if (stageAudio) stageAudio.volume = 1; } catch (e) {} } // патч52
         beatStageHooked = true;
         if (beatCtx.state === 'suspended' && beatCtx.resume) { const pr = beatCtx.resume(); if (pr && pr.catch) pr.catch(() => {}); }
       }
       if (beatCtx && beatCtx.state === 'suspended' && (updateBeatAudio._nR = (updateBeatAudio._nR || 0) + 1) % 30 === 0 && beatCtx.resume) { const pr = beatCtx.resume(); if (pr && pr.catch) pr.catch(() => {}); } // патч41: суспенднутый контекст не должен глушить анализатор навсегда
       if (window.GalPlayer && GalPlayer._analyser && !beatGalTuned) { beatGalTuned = true; try { GalPlayer._analyser.smoothingTimeConstant = 0.25; } catch (e) {} }
       if (window.GalPlayer && GalPlayer._actx && GalPlayer._actx.state === 'suspended' && GalPlayer.resumeAudio) GalPlayer.resumeAudio();
-      const stageOn = stageAudio && !stageAudio.paused && stageAudio.volume > 0.01;
+      const stageOn = stageAudio && !stageAudio.paused && ((stageGainNode ? stageGainNode.gain.value : stageAudio.volume) > 0.01); // патч52: эффективный уровень сцены
       const galOn = window.GalPlayer && GalPlayer.status === 'playing' && GalPlayer._analyser && GalPlayer._freq;
       let data = null, sr = 44100;
       if (stageOn && beatAnalyser && beatFreqData) { beatAnalyser.getByteFrequencyData(beatFreqData); data = beatFreqData; sr = beatCtx.sampleRate; beatSrcName = 'stage'; }
@@ -4631,6 +4636,7 @@ function updateBeatAudio(dt) {
     let dpr = Math.min(window.devicePixelRatio || 1, preset.dpr);
     if (capDprMoving) dpr = Math.min(dpr, 1.5); // патч33: при движении режем разрешение
     if (effectiveQuality === 'mobile' && w < 760) dpr = Math.min(dpr, 1.35);
+    if (mobileLite) dpr = Math.min(dpr, 1.25); // патч52: главный рычаг FPS на мобильных
     dpr *= qualityState.dynScale;
     renderer.setPixelRatio(dpr);
     renderer.setSize(w, h, false);
@@ -4661,7 +4667,7 @@ function updateBeatAudio(dt) {
     qualityState.dynScale = 1;
     qualityState.dynPost = true;
     qualityState.dynShadows = true;
-    const wantShadow = P.shadows && qualityState.dynShadows;
+    const wantShadow = !mobileLite && P.shadows && qualityState.dynShadows; // патч52: на мобильных shadowmap выключен (контактные пятна и AO остаются)
     if (renderer.shadowMap.enabled !== wantShadow) {
       renderer.shadowMap.enabled = wantShadow;
       scene.traverse(o => { if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => { m.needsUpdate = true; }); });
