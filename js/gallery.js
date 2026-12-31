@@ -5209,38 +5209,42 @@ function buildHeroSkeleton122(hp) {
         const lodGeo122 = decimateHero122(heroSkeleton122.mesh.geometry, perfTier122 === 'low' ? 750 : perfTier122 === 'mid' ? 1800 : 4200); // v7.1 crowd LOD: защищённые фичи (фактически ~3986 tris, замер в Node/браузере)
         const seedArr122 = new Float32Array(persons.length);
         for (let i = 0; i < persons.length; i++) { const sv = (i + 1) * 0.61803398875; seedArr122[i] = sv - Math.floor(sv); }
-        lodGeo122.setAttribute('aSeed', new THREE.InstancedBufferAttribute(seedArr122, 1));
+        const CROWD_KEEP122 = 400; // v7.10: оставляем 400 скелетов из 2500 — равномерная выборка по всем зонам зала
+        const sel122 = []; const selSeed122 = new Float32Array(Math.min(CROWD_KEEP122, persons.length));
+        if (persons.length > CROWD_KEEP122) { const step122 = persons.length / CROWD_KEEP122; for (let k = 0; k < CROWD_KEEP122; k++) { const si122 = Math.min(persons.length - 1, Math.floor(k * step122)); sel122.push(si122); selSeed122[k] = seedArr122[si122]; } }
+        else { for (let i = 0; i < persons.length; i++) { sel122.push(i); selSeed122[i] = seedArr122[i]; } }
+        lodGeo122.setAttribute('aSeed', new THREE.InstancedBufferAttribute(selSeed122, 1));
         let crowdMat122 = heroSkeleton122.material; // v7.9: low-тир — толпе дешёвый материал (только albedo, без groove/normal/ao: фрагментная цена x5 ниже)
         try { if (perfTier122 === 'low' && heroSkeleton122.boneMaps) { const bm122 = heroSkeleton122.boneMaps; crowdMat122 = new THREE.MeshStandardMaterial({ map: bm122.map || null, color: 0xffffff, roughness: 0.92, metalness: 0.0, vertexColors: true, side: THREE.DoubleSide, envMapIntensity: 0.25 }); } } catch (e) {}
-        const heroCrowd122 = new THREE.InstancedMesh(lodGeo122, crowdMat122, persons.length);
-        heroCrowd122.instanceMatrix = ghostMesh.instanceMatrix;
+        const heroCrowd122 = new THREE.InstancedMesh(lodGeo122, crowdMat122, sel122.length);
         heroCrowd122.frustumCulled = false; heroCrowd122.castShadow = false; heroCrowd122.receiveShadow = false;
         heroCrowd122.renderOrder = 5; heroCrowd122.name = 'heroCrowd122';
         cityGroup.add(heroCrowd122);
         if (heroSkeleton122.signMesh) {
           let crowdSignMat122 = heroSkeleton122.signMaterial; // v7.1: текстура знака светится в emissive — надпись читается и в тени/с обратной стороны
         try { if (heroSkeleton122.signMaterial && heroSkeleton122.signMaterial.map) { crowdSignMat122 = heroSkeleton122.signMaterial.clone(); crowdSignMat122.emissiveMap = heroSkeleton122.signMaterial.map; crowdSignMat122.emissive.set(0xffffff); crowdSignMat122.emissiveIntensity = 0.5; crowdSignMat122.onBeforeCompile = heroSkeleton122.signMaterial.onBeforeCompile; crowdSignMat122.customProgramCacheKey = () => 'heroSignCrowd122'; } } catch (e) {}
-        const signCrowd122 = new THREE.InstancedMesh(heroSkeleton122.signMesh.geometry, crowdSignMat122, persons.length);
-          signCrowd122.instanceMatrix = ghostMesh.instanceMatrix;
+        const signCrowd122 = new THREE.InstancedMesh(heroSkeleton122.signMesh.geometry, crowdSignMat122, sel122.length);
           signCrowd122.frustumCulled = false; signCrowd122.castShadow = false; signCrowd122.receiveShadow = false;
           signCrowd122.renderOrder = 6; signCrowd122.name = 'heroSignCrowd122';
           cityGroup.add(signCrowd122);
+          window.__heroSignCrowdMesh122 = signCrowd122; // v7.10 синхронизация с ghost-матрицами
         }
         try { // v7.4: языки пламени из глаз на всех инстансах толпы (тот же instanceMatrix + seed)
           if (heroSkeleton122.flameGeoCrowd && heroSkeleton122.flameMat) {
             const flameGeoCrowd122 = heroSkeleton122.flameGeoCrowd.clone();
-            flameGeoCrowd122.setAttribute('aSeed', new THREE.InstancedBufferAttribute(seedArr122, 1));
-            const flameCrowd122 = new THREE.InstancedMesh(flameGeoCrowd122, heroSkeleton122.flameMat, persons.length);
-            flameCrowd122.instanceMatrix = ghostMesh.instanceMatrix;
+            flameGeoCrowd122.setAttribute('aSeed', new THREE.InstancedBufferAttribute(selSeed122, 1));
+            const flameCrowd122 = new THREE.InstancedMesh(flameGeoCrowd122, heroSkeleton122.flameMat, sel122.length);
             flameCrowd122.frustumCulled = false; flameCrowd122.castShadow = false; flameCrowd122.receiveShadow = false;
             flameCrowd122.renderOrder = 7; flameCrowd122.name = 'heroEyeFlameCrowd122';
             cityGroup.add(flameCrowd122);
+            window.__heroFlameCrowdMesh122 = flameCrowd122; // v7.10
           }
         } catch (e) {}
         ghostMesh.visible = false;
-        window.__heroCrowd122 = { count: persons.length, lodTris: Math.round(lodGeo122.index.count / 3), lodVerts: lodGeo122.attributes.position.count };
+        window.__heroCrowd122 = { count: sel122.length, totalPersons: persons.length, lodTris: Math.round(lodGeo122.index.count / 3), lodVerts: lodGeo122.attributes.position.count }; // v7.10: 400 из 2500
         window.__heroCrowdMesh122 = heroCrowd122;
-        window.__decimateHero122 = decimateHero122; window.__heroCrowdSeeds122 = seedArr122; // v7.8 доступ для авто-деградации по FPS
+        window.__decimateHero122 = decimateHero122; window.__heroCrowdSeeds122 = selSeed122; // v7.8 доступ для авто-деградации по FPS
+        window.__crowdSel122 = sel122; window.__ghostMesh122 = ghostMesh; window.__glowMesh122 = glowMesh; try { glowMesh.count = sel122.length; } catch (e) {} // v7.10: свечение тоже только у оставленных 400
       }
     } catch (e) { try { window.__heroCrowdErr122 = String((e && e.stack) || e).slice(0, 400); } catch (e2) {} }
     updateCrowd(0);
@@ -7437,6 +7441,7 @@ function updateClubLights(t) { // патч47: клубный свет в бит 
       updateCityAudio(dt);
       updateBeatAudio(dt); // патч38: анализатор битов в каждый кадр
       updateCrowd();
+      try { const selS122 = window.__crowdSel122, ghS122 = window.__ghostMesh122; if (selS122 && ghS122) { const tgts122 = [window.__heroCrowdMesh122, window.__heroSignCrowdMesh122, window.__heroFlameCrowdMesh122, window.__glowMesh122].filter(Boolean); for (let ti = 0; ti < tgts122.length; ti++) { const tm122 = tgts122[ti]; const dstA122 = tm122.instanceMatrix.array; const srcA122 = (tm122 === window.__glowMesh122) ? dstA122 : ghS122.instanceMatrix.array; for (let k = 0; k < selS122.length; k++) { const so122 = selS122[k] * 16, do122 = k * 16; if (so122 !== do122) for (let j = 0; j < 16; j++) dstA122[do122 + j] = srcA122[so122 + j]; } tm122.instanceMatrix.needsUpdate = true; } } } catch (e) {} // v7.10: матрицы 400 выбранных слотов из ghost-буфера каждый кадр (ходоки/покачивание живут)
       renderFrame();
       if (!loop._ldHidden) { loop._ldHidden = true; try { const ld = document.getElementById('gal-loader'); if (ld) ld.classList.add('done'); window.__galReady = true; } catch (e) {} } // патч122 v7.7: лоадер снят после первого кадра
     }
