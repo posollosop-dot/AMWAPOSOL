@@ -83,6 +83,11 @@ SwiftShader, Mali/Adreno3-4, <=4 ядер или <=3ГБ): пресет mobile, 
 отрисовка всей сцены) и одноразовая авто-деградация геометрии толпы x0.55 при FPS<42 после всех
 ступеней. Диагностика: window.__perfTier122 {tier,gpu,cores,mem}. Ручной выбор качества в настройках
 по-прежнему возможен. Проверка: headless SwiftShader (low) — лоадер снят, gal-nogl скрыт.
+v7.9 (всё ещё лагало на слабом ноуте): найден баг — adaptiveStep полностью пропускал пресет mobile
+(early return), поэтому на low-тире толпа никогда не урезалась. Теперь mobile тоже адаптируется
+(dynScale до 0.5, затем degradeCrowd). Low: толпа 750 tris + дешёвый материал без groove/normal/ao
+(5 текстур -> 1), старт dynScale 0.7; mid: толпа 1800. Деградация толпы: минимум 420 tris.
+ВАЖНО: если в настройках (шестерня) вручную выбран Ultra — тир авто не применится, выбрать «Авто».
 
 ПОКАЗ: /home/user/hero_v7_show.html (копия hero122_show.html)
   ?view=full|front|side|back|close|face|hand|sign|feet|ribs|pelvis|knee&kick=&snare=

@@ -68,7 +68,7 @@
   const pointers = new Map();
   let pinchDist = 0;
   let audioLevelSm = 0;
-  let qualityState = { dynScale: perfTier122 === 'low' ? 0.75 : 1, dynPost: perfTier122 === 'low' ? false : true, dynShadows: true, dynRefl: perfTier122 !== 'low', fpsEma: 60, adaptTimer: 0 }; // v7.8: dynRefl — плановое отражение сцены (вторая отрисовка)
+  let qualityState = { dynScale: perfTier122 === 'low' ? 0.7 : 1, dynPost: perfTier122 === 'low' ? false : true, dynShadows: true, dynRefl: perfTier122 !== 'low', fpsEma: 60, adaptTimer: 0 }; // v7.8: dynRefl — плановое отражение сцены (вторая отрисовка)
   /* ================= экспонаты ================= */
   function playsOf(r) { const m = /(\d+)\s+прослуш/.exec(r.desc || ''); return m ? Number(m[1]) : 0; }
   // Слоты стен пещеры и городских билбордов: та же сетка зашита в кабинете владельца (placement экспоната).
@@ -5206,11 +5206,13 @@ function buildHeroSkeleton122(hp) {
     }
     try { // патч122 v7.0: герой v7 на ВСЕ слоты толпы — InstancedMesh на матрицах ghostMesh (общий instanceMatrix: ходоки двигаются синхронно)
       if (heroSkeleton122 && ghostMesh && persons && persons.length) {
-        const lodGeo122 = decimateHero122(heroSkeleton122.mesh.geometry, perfTier122 === 'low' ? 1300 : perfTier122 === 'mid' ? 2400 : 4200); // v7.1 crowd LOD: защищённые фичи (фактически ~3986 tris, замер в Node/браузере)
+        const lodGeo122 = decimateHero122(heroSkeleton122.mesh.geometry, perfTier122 === 'low' ? 750 : perfTier122 === 'mid' ? 1800 : 4200); // v7.1 crowd LOD: защищённые фичи (фактически ~3986 tris, замер в Node/браузере)
         const seedArr122 = new Float32Array(persons.length);
         for (let i = 0; i < persons.length; i++) { const sv = (i + 1) * 0.61803398875; seedArr122[i] = sv - Math.floor(sv); }
         lodGeo122.setAttribute('aSeed', new THREE.InstancedBufferAttribute(seedArr122, 1));
-        const heroCrowd122 = new THREE.InstancedMesh(lodGeo122, heroSkeleton122.material, persons.length);
+        let crowdMat122 = heroSkeleton122.material; // v7.9: low-тир — толпе дешёвый материал (только albedo, без groove/normal/ao: фрагментная цена x5 ниже)
+        try { if (perfTier122 === 'low' && heroSkeleton122.boneMaps) { const bm122 = heroSkeleton122.boneMaps; crowdMat122 = new THREE.MeshStandardMaterial({ map: bm122.map || null, color: 0xffffff, roughness: 0.92, metalness: 0.0, vertexColors: true, side: THREE.DoubleSide, envMapIntensity: 0.25 }); } } catch (e) {}
+        const heroCrowd122 = new THREE.InstancedMesh(lodGeo122, crowdMat122, persons.length);
         heroCrowd122.instanceMatrix = ghostMesh.instanceMatrix;
         heroCrowd122.frustumCulled = false; heroCrowd122.castShadow = false; heroCrowd122.receiveShadow = false;
         heroCrowd122.renderOrder = 5; heroCrowd122.name = 'heroCrowd122';
@@ -6924,10 +6926,17 @@ function updateBeatAudio(dt) {
   }
   function adaptiveStep() {
     qualityState.adaptTimer = 0;
-    if (effectiveQuality === 'mobile') return;
+    const degradeCrowd = () => { // v7.9: одноразовая урезка геометрии толпы, если FPS не поднялся ничем
+      if (!window.__heroCrowdMesh122 || !window.__decimateHero122 || !window.__heroSkeleton || qualityState._crowdDegraded) return;
+      qualityState._crowdDegraded = true;
+      try { const cm = window.__heroCrowdMesh122; const curT = Math.round(cm.geometry.index.count / 3); const ng = window.__decimateHero122(window.__heroSkeleton.mesh.geometry, Math.max(420, Math.round(curT * 0.55))); if (window.__heroCrowdSeeds122) ng.setAttribute('aSeed', new THREE.InstancedBufferAttribute(window.__heroCrowdSeeds122, 1)); const og = cm.geometry; cm.geometry = ng; og.dispose(); } catch (e) {}
+    };
     const fps = qualityState.fpsEma;
     if (fps < 42) {
-      if (qualityState.dynScale > 0.62) { qualityState.dynScale = Math.max(0.6, qualityState.dynScale * 0.85); resize(); }
+      if (effectiveQuality === 'mobile') { // v7.9: раньше mobile полностью пропускал адаптив — на слабых ноутах толпа не урезалась никогда
+        if (qualityState.dynScale > 0.52) { qualityState.dynScale = Math.max(0.5, qualityState.dynScale * 0.85); resize(); }
+        else degradeCrowd();
+      } else if (qualityState.dynScale > 0.62) { qualityState.dynScale = Math.max(0.6, qualityState.dynScale * 0.85); resize(); }
       else if (qualityState.dynShadows) {
         qualityState.dynShadows = false;
         renderer.shadowMap.enabled = false;
@@ -6935,11 +6944,8 @@ function updateBeatAudio(dt) {
         scene.traverse(o => { if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => { m.needsUpdate = true; }); });
       } else if (qualityState.dynRefl !== false) { qualityState.dynRefl = false; } // v7.8: отражение — целый второй рендер сцены
       else if (qualityState.dynPost) { qualityState.dynPost = false; applyRenderMode(); resize(); }
-      else if (window.__heroCrowdMesh122 && window.__decimateHero122 && window.__heroSkeleton && !qualityState._crowdDegraded) {
-        qualityState._crowdDegraded = true; // v7.8: FPS не поднялся ничем — режешь толпу (один раз)
-        try { const cm = window.__heroCrowdMesh122; const curT = Math.round(cm.geometry.index.count / 3); const ng = window.__decimateHero122(window.__heroSkeleton.mesh.geometry, Math.max(800, Math.round(curT * 0.55))); if (window.__heroCrowdSeeds122) ng.setAttribute('aSeed', new THREE.InstancedBufferAttribute(window.__heroCrowdSeeds122, 1)); const og = cm.geometry; cm.geometry = ng; og.dispose(); } catch (e) {}
-      }
-    } else if (fps > 57 && qualityState.dynScale < 1) {
+      else degradeCrowd();
+    } else if (fps > 57 && qualityState.dynScale < 1 && effectiveQuality !== 'mobile') {
       qualityState.dynScale = Math.min(1, qualityState.dynScale * 1.08);
       resize();
     }
@@ -7035,7 +7041,7 @@ function updateBeatAudio(dt) {
       cam.yaw += pp.yaw; cam.pitch += pp.pitch;
     }
     applyQuality(effectiveQuality);
-    if (perfTier122 === 'low') { qualityState.dynScale = 0.75; qualityState.dynPost = false; qualityState.dynRefl = false; applyRenderMode(); resize(); } // v7.8 слабый GPU/ЦП
+    if (perfTier122 === 'low') { qualityState.dynScale = 0.7; qualityState.dynPost = false; qualityState.dynRefl = false; applyRenderMode(); resize(); } // v7.8 слабый GPU/ЦП
     else if (perfTier122 === 'mid') { qualityState.dynRefl = false; } // v7.8 средний: без второй отрисовки сцены в отражение
     const pp0 = pathPoseAt(scrollS);
     camera.position.copy(pp0.pos);
