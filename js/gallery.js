@@ -447,11 +447,11 @@
   const accentSpots = [];
   const clubLights = { spots: [], points: [], mats: [], beams: [] }; // патч47: клубный свет (споты/точки/лучи)
   let flamePtsMat = null, smokePtsMat = null, movingHeads91 = null, ledScreenMat91 = null, flagClothMesh = null, flagPoleMesh = null, flagMat93 = null, flagHosts93 = [], flameNozzleMat = null, flameGlowMat = null, runnerMatRef = null; // патч49+86+91: факелы, дым, moving-heads, LED-экран и ковёр
-  let danceAttr = null;
+
   const groove = { phase:0, period:0.5, last:-5, low:0, peak:0, kick:0, clap:0, drive:0, live:-5 };
   function followDrums(dt,level,high,signal) {
-    const g=groove, now=elapsed;
-    const step=Math.min(0.15,Math.max(0,now-(g.time ?? (now-dt))));
+    const g=groove, now=performance.now()*.001;
+    const step=Math.min(0.25,Math.max(0,now-(g.time ?? (now-dt))));
     g.time=now;
     g.phase+=step/g.period;
     const rise=level-g.low;
@@ -3164,7 +3164,330 @@ function buildHeroSkeleton122(hp) {
   let soulMat = null, soulPoints = null; // патч31: эфирная толпа частиц
   let flameMat = null, flamePoints = null; // патч43/48: билборд-пламя удалено патчем48 (debug flames=0)
   let shellMat = null, ghostMesh = null, glowMesh = null;
-  let heroSkeleton122 = null, heroSkeletonUniforms122 = null; // патч122 v3: эталонный скелет
+
+  // Joint-local geometry: the three meshes for any part share exactly the same pivots.
+  function makeAudience(level) {
+    const fine=level===2, near=level>0, n=[5,8,14][level];
+    const parts={}, V=(...a)=>new THREE.Vector3(...a);
+    let part;
+    function start(name){part=parts[name]={p:[],n:[],a:[],idx:[]};}
+    function add(g,x=0,y=0,z=0,shade=1,rx=0,ry=0,rz=0){
+      g.rotateX(rx);g.rotateY(ry);g.rotateZ(rz);g.translate(x,y,z);
+      const pa=g.attributes.position,na=g.attributes.normal,off=part.p.length/3;
+      for(let i=0;i<pa.count;i++){
+        part.p.push(pa.getX(i),pa.getY(i),pa.getZ(i));
+        part.n.push(na.getX(i),na.getY(i),na.getZ(i));part.a.push(shade);
+      }
+      const ii=g.index;
+      for(let i=0;i<(ii?ii.count:pa.count);i++)part.idx.push(off+(ii?ii.getX(i):i));
+      g.dispose();
+    }
+    function bulb(x,y,z,w,h,d,shade=1,tilt=0,seg=n){
+      add(new THREE.SphereGeometry(1,seg,Math.max(3,Math.floor(seg*.67))).scale(w,h,d),x,y,z,shade,0,0,tilt);
+    }
+    function curve(points,r,shade=1,steps=near?8:4,rad=fine?8:near?5:3){
+      add(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points.map(q=>V(...q))),steps,r,rad,false),0,0,0,shade);
+    }
+    function shaft(x,z,len,r,end,shade=1,slant=0){
+      const shape=near?[[0,0],[end*.88,0],[end,.045],[end*.8,.105],[r,.24],[r*.89,.55],[r,.77],[end*.85,.91],[end,.96],[end*.78,1],[0,1]]:[[end,0],[r,.22],[r,.76],[end,1]];
+      const g=new THREE.LatheGeometry(shape.map(([w,y])=>new THREE.Vector2(w,len*y)),n);
+      const pa=g.attributes.position;
+      for(let i=0;i<pa.count;i++){
+        const f=pa.getY(i)/len;pa.setX(i,pa.getX(i)+Math.sin(f*Math.PI)*slant);
+        pa.setZ(i,pa.getZ(i)*.88+Math.sin(f*Math.PI)*r*.34);
+      }
+      add(g,x,0,z,shade);
+    }
+    start('skull');
+    // Sculpted cranial vault, recessed orbits, temples, zygomatic arches and nasal aperture.
+    const rad=[12,24,52][level], vault=new THREE.SphereGeometry(1,rad,Math.floor(rad*.76));
+    const pos=vault.attributes.position;
+    for(let i=0;i<pos.count;i++){
+      const x=pos.getX(i),y=pos.getY(i),z=pos.getZ(i),ax=Math.abs(x);
+      const bell=(a,b,w,h)=>Math.exp(-((ax-a)**2/w**2+(y-b)**2/h**2))*Math.max(z,0);
+      const eye=bell(.41,-.16,.31,.26),brow=bell(.43,.11,.44,.17),temple=bell(.82,-.10,.28,.26);
+      const chin=Math.max(0,-y-.18);
+      pos.setXYZ(i,x*(.091-.032*chin-.012*temple),.125+y*.107,
+        -.018+z*.108+.013*brow-.045*eye+.014*bell(.68,-.38,.26,.18)-.023*bell(0,-.49,.18,.26)+.035*chin);
+    }
+    vault.computeVertexNormals();add(vault);
+    for(const s of [-1,1]){
+      bulb(.036*s,.107,.068,.025,.024,.016,.045,-s*.13);
+      bulb(.036*s,.106,.084,.0075,.009,.005,-1);
+      if(near){
+        curve([[.009*s,.125,.089],[.034*s,.136,.092],[.057*s,.127,.078],[.066*s,.107,.063]],.007,1.04);
+        curve([[.009*s,.108,.086],[.022*s,.085,.085],[.051*s,.084,.078],[.067*s,.097,.063],[.073*s,.092,.012]],.0065,.88);
+        curve([[.069*s,.11,.008],[.079*s,.079,.031],[.063*s,.069,.056],[.036*s,.062,.073]],.009,.9);
+        bulb(s*.077,.08,-.021,.012,.02,.016,.65);
+      }
+      bulb(s*.008,.074,.092,.008,.015,.006,.05,s*.24);
+      if(fine){
+        curve([[s*.006,.207,-.078],[s*.036,.181,-.096],[s*.042,.175,-.095],[s*.053,.157,-.099],[s*.071,.142,-.081]],.0011,.39,15,4);
+        curve([[s*.01,.171,-.117],[s*.023,.16,-.116],[s*.044,.13,-.111],[s*.064,.096,-.085]],.001,.5,14,4);
+      }
+    }
+    bulb(0,.098,.089,.009,.024,.011,.97);
+    bulb(0,.058,.068,.044,.019,.027,.88);
+    bulb(0,.036,.056,.046,.023,.023,.08);
+    if(fine)curve([[0,.231,-.028],[.004,.218,-.07],[-.002,.199,-.097],[.004,.177,-.114],[-.002,.161,-.12],[0,.146,-.124]],.001,.43,20,4);
+    for(let row=0;row<2;row++){
+      if(row){
+        start('jaw');
+        curve([[-.063,.083,0],[-.062,.039,.017],[-.044,.016,.051],[0,.008,.082],[.044,.016,.051],[.062,.039,.017],[.063,.083,0]],.011,.86,near?24:8);
+        bulb(0,.011,.078,.028,.013,.012,.96);
+      }
+      if(near)for(let k=-6;k<6;k++){
+        const a=(k+.5)*.181;
+        bulb(Math.sin(a)*.045,row?.024:.042,.052+.037*Math.cos(a),.0043,.009,.005,1.14,0,fine?8:5);
+      }
+    }
+    start('chest');
+    // Ribs sweep from the thoracic vertebrae down to the sternum.
+    const count=fine?12:near?11:9;
+    for(let i=0;i<count;i++){
+      const u=i/(count-1),y=.373-u*.241,w=.094+.09*Math.sin(.28+u*2.35),d=.084+.044*Math.sin(u*2.55);
+      for(const s of [-1,1]){
+        const rib=[[s*.014,y,-.074],[s*w*.61,y+.004,-d*.83],[s*w,y-.032,-.01],[s*w*.82,y-.062,d*.64],[s*(u>.75?w*.52:.017),y-.07-u*.026,d*.96]];
+        curve(rib,near?.0082:.0101,.78+.17*Math.sin(u*3.1),[5,10,19][level]);
+      }
+    }
+    for(let i=0;i<(near?18:9);i++){
+      const u=i/(near?17:8),y=-.087+u*.571,z=-.049-.04*Math.sin(u*3.4);
+      bulb(0,y,z,.027-u*.01,near?.019:.036,.022,.78,0,fine?10:6);
+      if(near){
+        bulb(0,y,z-.024,.01,.012,.023,.93,0,7);
+        if(fine)bulb(0,y,z-.007,.038,.009,.011,.83,0,8);
+      }
+    }
+    bulb(0,.239,.116,.021,.111,.014,1);
+    for(const s of [-1,1]){
+      curve([[0,.342,.107],[s*.088,.371,.086],[s*.164,.393,.038],[s*.203,.37,.002]],.012,.98);
+      bulb(s*.201,.373,0,.03,.028,.028,.84);
+      if(near){
+        const blade=new THREE.Shape();blade.moveTo(-.051,.045);blade.quadraticCurveTo(-.06,.02,-.018,-.103);blade.quadraticCurveTo(.019,-.054,.064,.043);blade.quadraticCurveTo(.026,.066,-.051,.045);
+        const bg=new THREE.ExtrudeGeometry(blade,{depth:.008,bevelSegments:2,bevelThickness:.004,bevelSize:.004,curveSegments:fine?6:3});
+        bg.scale(s,1,1);add(bg,s*.097,.303,-.111,.84,0,s*.32,s*-.16);
+        curve([[s*.048,.321,-.135],[s*.106,.326,-.121],[s*.156,.35,-.091],[s*.195,.373,-.032]],.009,1.05);
+      }
+    }
+    start('hips');
+    for(const s of [-1,1]){
+      bulb(s*.093,.042,-.023,.074,.075,.025,.88,-s*.5);
+      curve([[s*.039,.071,-.034],[s*.121,.096,-.031],[s*.143,.049,.004],[s*.112,-.013,.018],[s*.067,-.063,.057],[0,-.037,.067]],.018,.92,near?16:6);
+      curve([[s*.113,.004,.002],[s*.052,.004,.045],[0,-.037,.067]],.014,.72);
+    }
+    bulb(0,.042,-.043,.05,.074,.023,.68);
+    start('upper');shaft(0,0,.298,.0145,.024,1,.005);bulb(0,.296,0,.024,.02,.022,.87);
+    start('lower');shaft(-.012,0,.259,.009,.014,.96,-.006);shaft(.012,.002,.259,.009,.013,.84,.005);
+    start('thigh');shaft(0,0,.441,.019,.031,.96,.01);bulb(0,.44,0,.036,.029,.03,.98);
+    start('shin');shaft(-.006,0,.451,.017,.025,.95);shaft(.019,-.009,.451,.008,.012,.79,.006);
+    start('foot');bulb(0,-.034,0,.038,.037,.057,.83);
+    for(let i=0;i<5;i++){const x=(i-2)*.017;curve([[x*.43,-.024,.012],[x,-.045,.103],[x*1.14,-.066,.18-Math.abs(x)]],.008,.91,3,4);}
+    for(let fist=0;fist<3;fist++){
+      start(fist===2?'horns':fist?'grasp':'hand');
+      bulb(0,.008,0,.028,.018,.019,.9);
+      for(let i=0;i<4;i++){
+        const x=(i-1.5)*.016,tip=.137-.012*Math.abs(i-1);
+        curve([[x*.62,.01,0],[x,.048,0],[x,.067,0]],.0066,.98,3,5);
+        const folded=fist===1 || (fist===2 && (i===1 || i===2));
+        const path=folded?[[x,.064,0],[x,.084,.026],[x,.076,.05],[x,.049,.046]]:[[x,.064,0],[x*1.32,.097,.009],[x*1.56,tip,.027]];
+        curve(path,.0059,1,near?6:3,5);
+        if(near){bulb(x,.065,0,.009,.009,.009,1,0,6);bulb(...path[1],.007,.007,.007,.91,0,6);}
+      }
+      curve([[.019,.018,0],[.041,.039,.019],[fist?.018:.059,.063,.029]],.008,.89,5,5);
+    }
+    const result={};
+    for(const [name,b] of Object.entries(parts)){
+      const geo=new THREE.BufferGeometry();
+      geo.setAttribute('position',new THREE.Float32BufferAttribute(b.p,3));
+      geo.setAttribute('normal',new THREE.Float32BufferAttribute(b.n,3));
+      geo.setAttribute('mineral',new THREE.Float32BufferAttribute(b.a,1));geo.setIndex(b.idx);
+      geo.computeBoundingSphere();result[name]=geo;
+    }
+    return result;
+  }
+
+  let audienceRig=null;
+  function buildAudienceRig(){
+    const cv=makeCanvas(512,512),ctx=cv.getContext('2d'),im=ctx.createImageData(512,512);
+    let seed=127;
+    function random(){seed=(1664525*seed+1013904223)>>>0;return seed/4294967296;}
+    const field=new Float32Array(512*512);
+    for(const scale of [64,32,16,8,4,2,1]){
+      const size=512/scale, cells=Float32Array.from({length:size*size},random);
+      const sample=(x,y)=>cells[(y%size)*size+x%size];
+      for(let y=0;y<512;y++)for(let x=0;x<512;x++){
+        const i=Math.floor(x/scale),j=Math.floor(y/scale),u=x/scale-i,v=y/scale-j;
+        field[y*512+x]+=lerp(lerp(sample(i,j),sample(i+1,j),u),lerp(sample(i,j+1),sample(i+1,j+1),u),v)-.5;
+      }
+    }
+    for(let i=0;i<field.length;i++){
+      const pore=random();
+      im.data.set([clamp(181+field[i]*39,0,255),pore<.047?38:clamp(218+field[i]*25+20*pore,0,255),0,255],i*4);
+    }
+    ctx.putImageData(im,0,0);
+    for(let i=0;i<56;i++){
+      let x=random()*512,y=random()*512,angle=random()*6.28;
+      ctx.beginPath();ctx.moveTo(x,y);
+      for(let j=0;j<13;j++){angle+=random()-.5;x+=Math.cos(angle)*4;y+=Math.sin(angle)*4;ctx.lineTo(x,y);}
+      ctx.lineWidth=.5+random();ctx.strokeStyle='rgba(43,38,0,0.42)';ctx.stroke();
+    }
+    const map=new THREE.CanvasTexture(cv);map.wrapS=map.wrapT=THREE.RepeatWrapping;
+    const material=new THREE.ShaderMaterial({uniforms:{patina:{value:map},pulse:{value:0},fire:{value:0}},side:THREE.DoubleSide,
+      vertexShader:"attribute float mineral;\nvarying vec3 vLocal,vSurface,vNormalW,vPoint;\nvarying float vBone;\nvoid main(){\n  vec4 wp=modelMatrix*instanceMatrix*vec4(position,1.);\n  vPoint=wp.xyz;\n  vLocal=position;vSurface=normal;\n  vNormalW=normalize(mat3(modelMatrix)*mat3(instanceMatrix)*normal);\n  vBone=mineral;\n  gl_Position=projectionMatrix*viewMatrix*wp;\n}",fragmentShader:"uniform sampler2D patina;\nuniform float pulse, fire;\nvarying vec3 vLocal,vSurface,vNormalW,vPoint;\nvarying float vBone;\nvoid main(){\n  vec3 n=normalize(vNormalW)*(gl_FrontFacing?1.:-1.);\n  vec3 viewDir=normalize(cameraPosition-vPoint);\n  vec3 weights=pow(abs(vSurface),vec3(3.));\n  weights/=max(dot(weights,vec3(1.)),.001);\n  vec3 q=vLocal*5.2;\n  vec3 detail=texture2D(patina,q.xy).rgb*weights.z+texture2D(patina,q.yz).rgb*weights.x+texture2D(patina,q.zx).rgb*weights.y;\n  vec3 alabaster=mix(vec3(.255,.205,.152),vec3(.80,.78,.70),detail.r);\n  alabaster*=mix(.48,1.05,detail.g);\n  float occlusion=clamp(vBone,0.,1.15);\n  float facing=max(dot(n,viewDir),0.);\n  float rim=pow(1.-facing,3.);\n  vec3 key=normalize(vec3(-.48,.88,-.36));\n  vec3 back=normalize(vec3(.32,.54,.91));\n  float a=max(dot(n,key),0.),b=max(dot(n,back),0.);\n  vec3 cold=vec3(.48,.66,1.);\n  vec3 hot=vec3(1.,.21,.055);\n  float stage=.55+.47*pulse+.24*fire;\n  vec3 indirect=mix(vec3(.045,.033,.036),vec3(.225,.247,.305),clamp(.5+.5*n.y,0.,1.));\n  vec3 c=alabaster*occlusion*(indirect+cold*a*.91+hot*b*stage*.80);\n  c+=occlusion*(.22*cold*pow(max(dot(n,normalize(key+viewDir)),0.),20.)+rim*(.21*cold+.67*hot*b*stage));\n  if(vBone<0.)c=vec3(1.,.14,.012)*(1.6+pulse*1.35)+vec3(1.,.65,.21)*pow(facing,4.);\n  float dist=length(cameraPosition-vPoint);\n  c=mix(c,vec3(.035,.025,.032),.42*smoothstep(9.,31.,dist));\n  gl_FragColor=vec4(c,1.);\n  #include <tonemapping_fragment>\n  #include <colorspace_fragment>\n}"});
+    const levels=[];
+    for(let level=0;level<3;level++){
+      const meshes={};
+      for(const [name,geo] of Object.entries(makeAudience(level))){
+        const m=new THREE.InstancedMesh(geo,material,2*crowdPersons.length);
+        m.name='Audience '+name+' '+level;m.count=0;m.frustumCulled=false;
+        m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);cityGroup.add(m);meshes[name]=m;
+      }
+      levels.push(meshes);
+    }
+    if(ghostMesh)ghostMesh.visible=false;
+    if(glowMesh)glowMesh.visible=false;
+    const stats={count:crowdPersons.length,visible:0,levels:[0,0,0]};
+    window.__heroCrowd122=stats;
+    return {levels,material,stats};
+  }
+
+  function poseAudience(t){
+    if(!audienceRig)return;
+    const {levels,material}=audienceRig,g=groove;
+    const state=poseAudience.pool||(poseAudience.pool={
+      m:Array.from({length:16},()=>new THREE.Matrix4()),e:new THREE.Euler(),
+      v:Array.from({length:10},()=>new THREE.Vector3()), q:new THREE.Quaternion(),up:new THREE.Vector3(0,1,0),
+      one:new THREE.Vector3(1,1,1),local:new THREE.Matrix4(),dir:new THREE.Vector3(),cam:new THREE.Vector3()
+    });
+    const [root,pelvis,chest,head,jaw,upper,lower,hand,leg,foot,prop,cloth,turn]=state.m;
+    const [hip,ankle,knee,mid,bend,grip,axis]=state.v;
+    const {local,q,e,dir}=state;
+    for(const tier of levels)for(const m of Object.values(tier))m.count=0;
+    material.uniforms.pulse.value=g.kick*.74+g.clap*.26;
+    material.uniforms.fire.value=flameEnvGlobal||0;
+    const wave=flagClothMesh?.geometry.attributes.aWave;
+    const direction=camera?camera.getWorldDirection(state.cam):state.cam.set(0,0,1);
+    const eye=camera?camera.position:state.up;
+    const fovScale=camera?Math.tan(camera.fov*Math.PI/360)*camera.aspect+.28:2;
+    const music=.22+.78*g.drive;
+    const clock=g.phase*Math.PI;
+    let group;
+    function put(name,matrix){const mesh=group[name];mesh.setMatrixAt(mesh.count++,matrix);}
+    function joint(out,parent,x,y,z,rx=0,ry=0,rz=0){
+      local.makeRotationFromEuler(e.set(rx,ry,rz,'YXZ')).setPosition(x,y,z);
+      return out.multiplyMatrices(parent,local);
+    }
+    function limb(start,end,name){
+      dir.subVectors(end,start).normalize();q.setFromUnitVectors(state.up,dir);
+      local.compose(start,q,state.one);leg.multiplyMatrices(root,local);put(name,leg);
+    }
+    for(let i=0;i<crowdPersons.length;i++){
+      const p=crowdPersons[i],s=(i*.61803398875)%1,style=i%6;
+      const dx=p.x-eye.x,dz=p.z-eye.z,dist=Math.hypot(dx,dz);
+      const alongView=dx*direction.x+dz*direction.z;
+      const sideView=Math.abs(dx*direction.z-dz*direction.x);
+      const visible=alongView>-1.2 && sideView<1.6+Math.max(0,alongView+1.25)*fovScale;
+      const carrier=p.flagIdx93!==undefined, poster=p.posterIdx!==undefined;
+      if(!visible&&!carrier&&!poster)continue;
+      let level=dist<(mobileLite?1.7:3.4)?2:dist<(mobileLite?5:8.5)?1:0;
+      if(p.rigLevel!==undefined&&Math.abs(dist-(level===2||p.rigLevel===2?(mobileLite?1.7:3.4):(mobileLite?5:8.5)))<.24)level=p.rigLevel;
+      p.rigLevel=level; group=levels[level];
+      const ph=clock-(.035*(88-p.z)+.28*s),beat=ph*2;
+      const waveLR=Math.sin(ph), peak=.5+.5*Math.cos(beat-.25);
+      const grooveHit=music*(.68*peak+.32*g.kick);
+      const counter=Math.sin(ph*.5+p.ph);
+      const push=music*(.38+.62*(.5+.5*Math.sin(ph*.25+p.ph)));
+      const weight=.049*waveLR*music+.013*counter;
+      const yaw=p.ry+.15*counter+.12*Math.sin(ph*.5+i)*music;
+      root.makeRotationY(yaw).scale(axis.set(p.sXZ,p.sY,p.sXZ)).setPosition(p.x,p.baseY||0,p.z);
+      const y=.925-(.057+.058*s)*grooveHit-.014*(1+counter);
+      joint(pelvis,root,weight,y,0,.03,0,-.055*waveLR*music);put('hips',pelvis);
+      for(let side=-1;side<=1;side+=2){
+        hip.set(.096*side,0,0).applyAxisAngle(axis.set(0,0,1),-.055*waveLR*music);hip.x+=weight;hip.y+=y;
+        ankle.set(side*(.174+.045*s),.073,side*.052*Math.sin(i));
+        axis.subVectors(ankle,hip);const length=axis.length();axis.normalize();
+        const along=(length*length+.441*.441-.451*.451)/(2*length);
+        mid.copy(hip).addScaledVector(axis,along);
+        bend.set(side*.24,0,1);bend.addScaledVector(axis,-bend.dot(axis)).normalize();
+        knee.copy(mid).addScaledVector(bend,Math.sqrt(Math.max(0,.441*.441-along*along)));
+        limb(hip,knee,'thigh');limb(knee,ankle,'shin');
+        joint(foot,root,ankle.x,ankle.y,ankle.z,0,side*.15);put('foot',foot);
+      }
+      const torso=.075+grooveHit*(style===2?.32:.16)+.055*counter;
+      joint(chest,pelvis,0,.16,0,torso,.17*waveLR*music,-.084*waveLR*music);put('chest',chest);
+      const look=(s-.5)*.8+.41*Math.sin(ph*.27+p.ph)+(style===3?.47*counter:0);
+      joint(head,chest,0,.463,-.036,-.17+.24*music*Math.cos(beat-.66)+.055*counter,look,.085*counter);put('skull',head);
+      joint(turn,head,0,.08,0,.045+.20*push*peak+.12*g.clap);
+      joint(jaw,turn,0,-.08,0);put('jaw',jaw);
+      for(let side=-1;side<=1;side+=2){
+        const holding=side<0&&(carrier||poster);
+        if(style===5 && !carrier && !poster){
+          // Solve a two-link chain from the shoulder to the palm. Hands touch on the downbeat.
+          const open=(1-Math.pow(.5+.5*Math.cos(beat),3))*music;
+          hip.set(side*.201,.373,0);
+          ankle.set(side*(.021+.293*open),.522+.054*counter,.371-.12*open);
+          axis.subVectors(ankle,hip);
+          const length=axis.length(),along=(length*length+.298*.298-.259*.259)/(2*length);
+          axis.normalize();bend.set(side*.85,-1,.12);bend.addScaledVector(axis,-bend.dot(axis)).normalize();
+          mid.copy(hip).addScaledVector(axis,along).addScaledVector(bend,Math.sqrt(Math.max(0,.298*.298-along*along)));
+          dir.subVectors(mid,hip).normalize();q.setFromUnitVectors(state.up,dir);
+          local.compose(hip,q,state.one);upper.multiplyMatrices(chest,local);put('upper',upper);
+          dir.subVectors(ankle,mid).normalize();q.setFromUnitVectors(state.up,dir);
+          local.compose(mid,q,state.one);lower.multiplyMatrices(chest,local);put('lower',lower);
+          joint(hand,chest,ankle.x,ankle.y,ankle.z,.17,-side*1.57,side*.08);put('hand',hand);continue;
+        }
+        const swing=side*waveLR;
+        let lift=.25+.42*(1-push),forward=.20+.18*counter,flex=.22+.4*(1-peak);
+        if(holding){
+          lift=.26+.26*music+.19*swing;forward=.23+.17*music*Math.sin(ph+.32);flex=.36+.23*peak;
+        }else if(style===0){
+          lift=.34+.59*(1-peak)*music;forward=.29+.28*swing*music;flex=.24+.91*(1-peak)*music;
+        }else if(style===1||style===5){
+          const drive=.5+.5*Math.cos(ph+(side>0?Math.PI:0));
+          lift=.30+1.54*(1-drive)*music;forward=.39+.33*drive;flex=.32+.91*(1-drive);
+        }else if(style===2){
+          lift=1.44+.62*swing*music;forward=.68+.23*counter;flex=1.12+.36*peak;
+        }else if(style===3){
+          lift=.55+.47*music*Math.sin(ph+.6*side);forward=.34+.39*Math.sin(beat-.35)*music;flex=.45+.4*peak;
+        }else{
+          lift=.34+.78*(1-peak);forward=.22+.24*peak;flex=.36+.58*(1-peak);
+        }
+        // All segments pivot rigidly at the end of their parent bone.
+        joint(upper,chest,side*.201,.373,0,forward,0,-side*lift);put('upper',upper);
+        joint(lower,upper,0,.298,0,-flex*.50,0,side*flex*.87);put('lower',lower);
+        joint(hand,lower,0,.259,0,.19*Math.sin(beat-.35),side*.16,side*.1*counter);
+        put(holding || style===1?'grasp':(style===3 || (side>0 && style===0))?'horns':'hand',hand);
+        if(!holding)continue;
+        grip.set(0,.058,.022).applyMatrix4(hand);
+        if(!p.grip)p.grip=new THREE.Vector3();p.grip.copy(grip);
+        const sideFlag=p.flagSide93||1;
+        const tilt=carrier?sideFlag*.16+music*(.46*Math.sin(ph-.38)+.13*Math.sin(beat-.62)):music*.23*waveLR;
+        prop.makeRotationFromEuler(e.set(.08+.18*music*Math.sin(ph+.7),yaw+.10*counter,tilt,'YXZ'));
+        prop.scale(axis.set(p.sXZ,p.sY,p.sXZ)).setPosition(grip);
+        if(carrier&&flagPoleMesh&&flagClothMesh){
+          const delta=clamp(t-(p.lastFlagTime??t),.006,.14);
+          const vel=clamp((tilt-(p.lastTilt??tilt))/delta,-4,4);
+          p.lastFlagTime=t;p.lastTilt=tilt;
+          p.flow=lerp(p.flow||0,vel,1-Math.exp(-delta*9));
+          if(wave)wave.setX(p.flagIdx93,p.flow);
+          joint(cloth,prop,0,-.12,0);flagPoleMesh.setMatrixAt(p.flagIdx93,cloth);
+          joint(cloth,prop,0,1.955,0);flagClothMesh.setMatrixAt(p.flagIdx93,cloth);
+        }else if(poster&&crowdPoster){
+          joint(cloth,prop,0,.18,0);crowdPoster.setMatrixAt(p.posterIdx,cloth);
+        }
+      }
+    }
+    for(const tier of levels)for(const mesh of Object.values(tier)){
+      mesh.visible=mesh.count>0;
+      if(mesh.visible)mesh.instanceMatrix.needsUpdate=true;
+    }
+    for(let i=0;i<levels.length;i++)audienceRig.stats.levels[i]=levels[i].skull.count;
+    audienceRig.stats.visible=levels[0].skull.count+levels[1].skull.count+levels[2].skull.count;
+    if(wave)wave.needsUpdate=true;
+    for(const mesh of [crowdPoster,flagPoleMesh,flagClothMesh])if(mesh)mesh.instanceMatrix.needsUpdate=true;
+  }
+
   let crowdMistTexs = []; // патч35: текстуры красного тумана у ног толпы // патч32: призрачная Fresnel-оболочка + свет под ногами
   function buildFinale(maxAniso) {
     const axisX = sectionAt(160).cx;
@@ -5222,207 +5545,7 @@ function buildHeroSkeleton122(hp) {
         cityGroup.add(aoMeshC); aoMeshC.visible = true; // v7.17: контактные AO-тени толпы включены // патч32: AO-пятна скрыты в пользу световых пятен
       }
     })();
-    try { // патч122 v3: heroSkeleton на фронт-ряду у красной дорожки — инспекционная точка перед батч-инстансингом в толпу
-      const flagTex122 = new THREE.TextureLoader().load('media/posolosop/posoloson_backdrop.png'); flagTex122.colorSpace = THREE.SRGBColorSpace; flagTex122.anisotropy = 8; // v7.5 флаг владельца (как flagTex93)
-      heroSkeleton122 = buildHeroSkeleton122({ makeCanvas, canvasTex, flagTexture: flagTex122 });
-      const frontRowZ122 = 87.15; // v7.12
-      heroSkeleton122.group.position.set(axisX + 1.6, 0, frontRowZ122);
-      heroSkeleton122.group.rotation.y = 0; // лицом к сцене (+Z)
-      cityGroup.add(heroSkeleton122.group);
-      heroSkeletonUniforms122 = heroSkeleton122.uniforms;
-      window.__heroSkeleton = heroSkeleton122;
-      window.__heroSkeletonInfo = heroSkeleton122.info;
-    } catch (e) { heroSkeleton122 = null; heroSkeletonUniforms122 = null; try { window.__heroErr122 = String((e && e.stack) || e).slice(0, 400); } catch (e2) {} }
-
-    // патч122 v7.0: edge-collapse децимация героя под инстанс-толпу (1 раз на загрузке, детерминированно)
-    function decimateHero122(srcGeo, targetTris) {
-      const pa = srcGeo.attributes.position, na = srcGeo.attributes.normal, ca = srcGeo.attributes.color, ua = srcGeo.attributes.uv, aa = srcGeo.attributes.aArmR;
-      const NV = pa.count;
-      const P = new Float32Array(pa.array), N = new Float32Array(na.array);
-      const C = ca ? new Float32Array(ca.array) : null, U = ua ? new Float32Array(ua.array) : null, A = aa ? new Float32Array(aa.array) : null;
-      // v7 crowd LOD v2: защита фич — тёмные глазницы заморожены, зубы/лицо не схлопываются через цвет/нормаль, голова+кисть дороже в коллапсе, выживший сохраняет позицию/цвет (без усыхания тонких костей)
-      const frozen = new Uint8Array(NV), weight = new Float32Array(NV).fill(1);
-      for (let i = 0; i < NV; i++) {
-        const x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2];
-        let w = 1;
-        if (y >= 1.50) w = Math.max(w, 3.2);                       // череп/лицо
-        if (y > 1.85) w = Math.max(w, 2.6);                        // поднятая кисть
-        if (y < 0.14) w = Math.max(w, 1.9);                        // стопы
-        if (Math.abs(x) > 0.34 && y > 1.25) w = Math.max(w, 1.9);  // кисти у корпуса
-        weight[i] = w;
-        const lum = C ? (0.299 * C[i * 3] + 0.587 * C[i * 3 + 1] + 0.114 * C[i * 3 + 2]) : 1;
-        if (y > 1.45 && lum < 0.30) frozen[i] = 1;                 // глазницы/нос (тёмные вставки)
-        if (y > 1.53 && y < 1.70 && z > 0.05 && Math.abs(x) < 0.078) frozen[i] = 1; // зубы+альвеолы
-      }
-      let faces = [];
-      const sidx = srcGeo.index.array;
-      for (let i = 0; i < sidx.length; i += 3) faces.push(sidx[i], sidx[i + 1], sidx[i + 2]);
-      const alive = new Uint8Array(NV).fill(1);
-      for (let pass = 0; pass < 110 && faces.length / 3 > targetTris; pass++) {
-        const relax = pass < 16 ? 0 : (pass < 34 ? 1 : 2);
-        const maxColorDiff = relax === 0 ? 0.20 : (relax === 1 ? 0.38 : 9);
-        const minDot = relax === 0 ? 0.30 : (relax === 1 ? 0.05 : -2);
-        const edgeMap = new Map();
-        for (let i = 0; i < faces.length; i += 3) {
-          for (let e = 0; e < 3; e++) {
-            const u = faces[i + e], v = faces[i + (e + 1) % 3];
-            const ku = Math.min(u, v), kv = Math.max(u, v), key = ku * NV + kv;
-            if (!edgeMap.has(key)) edgeMap.set(key, [ku, kv]);
-          }
-        }
-        const edges = [...edgeMap.values()];
-        const costOf = (e) => {
-          const u = e[0], v = e[1];
-          const dx = P[u * 3] - P[v * 3], dy = P[u * 3 + 1] - P[v * 3 + 1], dz = P[u * 3 + 2] - P[v * 3 + 2];
-          let c = (dx * dx + dy * dy + dz * dz) * Math.max(weight[u], weight[v]);
-          if (C) { const dr = C[u * 3] - C[v * 3], dg = C[u * 3 + 1] - C[v * 3 + 1], db = C[u * 3 + 2] - C[v * 3 + 2]; c += (dr * dr + dg * dg + db * db) * 0.004; }
-          const nd = N[u * 3] * N[v * 3] + N[u * 3 + 1] * N[v * 3 + 1] + N[u * 3 + 2] * N[v * 3 + 2];
-          c += Math.max(0, 1 - nd) * 0.0012;
-          return c;
-        };
-        edges.sort((a, b) => costOf(a) - costOf(b));
-        const used = new Uint8Array(NV);
-        const remap = new Int32Array(NV); for (let i = 0; i < NV; i++) remap[i] = i;
-        let collapsed = 0;
-        for (let ei = 0; ei < edges.length; ei++) {
-          const u = edges[ei][0], v = edges[ei][1];
-          if (used[u] || used[v] || !alive[u] || !alive[v] || frozen[u] || frozen[v]) continue;
-          if (A && A[u] !== A[v]) continue;
-          if (C) { const dr = C[u * 3] - C[v * 3], dg = C[u * 3 + 1] - C[v * 3 + 1], db = C[u * 3 + 2] - C[v * 3 + 2]; if (Math.hypot(dr, dg, db) > maxColorDiff) continue; }
-          const nd = N[u * 3] * N[v * 3] + N[u * 3 + 1] * N[v * 3 + 1] + N[u * 3 + 2] * N[v * 3 + 2];
-          if (nd < minDot) continue;
-          used[u] = used[v] = 1; alive[v] = 0; remap[v] = u; collapsed++;
-          // позиция+нормаль — середина (связность трубок), цвет/uv выжившего — без смешивания (границы глазниц/зубов целы)
-          P[u * 3] = (P[u * 3] + P[v * 3]) * 0.5; P[u * 3 + 1] = (P[u * 3 + 1] + P[v * 3 + 1]) * 0.5; P[u * 3 + 2] = (P[u * 3 + 2] + P[v * 3 + 2]) * 0.5;
-          let nx = N[u * 3] + N[v * 3], ny = N[u * 3 + 1] + N[v * 3 + 1], nz = N[u * 3 + 2] + N[v * 3 + 2];
-          const nl = Math.hypot(nx, ny, nz) || 1; N[u * 3] = nx / nl; N[u * 3 + 1] = ny / nl; N[u * 3 + 2] = nz / nl;
-          if (A) A[u] = Math.max(A[u], A[v]);
-        }
-        if (!collapsed) { if (relax >= 2) break; else continue; }
-        const nf = [];
-        for (let i = 0; i < faces.length; i += 3) {
-          let a = remap[faces[i]], b = remap[faces[i + 1]], c = remap[faces[i + 2]];
-          a = remap[a]; b = remap[b]; c = remap[c];
-          if (a === b || b === c || a === c) continue;
-          nf.push(a, b, c);
-        }
-        faces = nf;
-      }
-      const remFinal = new Int32Array(NV).fill(-1);
-      const posA = [], norA = [], colA = [], uvA = [], armA = [];
-      for (let i = 0; i < NV; i++) {
-        if (!alive[i]) continue;
-        remFinal[i] = posA.length / 3;
-        posA.push(P[i * 3], P[i * 3 + 1], P[i * 3 + 2]); norA.push(N[i * 3], N[i * 3 + 1], N[i * 3 + 2]);
-        if (C) colA.push(C[i * 3], C[i * 3 + 1], C[i * 3 + 2]); else colA.push(1, 1, 1);
-        if (U) uvA.push(U[i * 2], U[i * 2 + 1]); else uvA.push(0, 0);
-        armA.push(A ? A[i] : 0);
-      }
-      const outIdx = [];
-      for (let i = 0; i < faces.length; i += 3) {
-        const a = remFinal[faces[i]], b = remFinal[faces[i + 1]], c = remFinal[faces[i + 2]];
-        if (a < 0 || b < 0 || c < 0 || a === b || b === c || a === c) continue;
-        outIdx.push(a, b, c);
-      }
-      const g = new THREE.BufferGeometry();
-      g.setAttribute('position', new THREE.Float32BufferAttribute(posA, 3));
-      g.setAttribute('normal', new THREE.Float32BufferAttribute(norA, 3));
-      g.setAttribute('color', new THREE.Float32BufferAttribute(colA, 3));
-      g.setAttribute('uv', new THREE.Float32BufferAttribute(uvA, 2));
-      g.setAttribute('aArmR', new THREE.Float32BufferAttribute(armA, 1));
-      g.setIndex(outIdx);
-      g.computeBoundingBox(); g.computeBoundingSphere();
-      return g;
-    }
-    try { // патч122 v7.0: герой v7 на ВСЕ слоты толпы — InstancedMesh на матрицах ghostMesh (общий instanceMatrix: ходоки двигаются синхронно)
-      if (heroSkeleton122 && ghostMesh && crowdPersons && crowdPersons.length) { // v7.13: persons вне области видимости — был ReferenceError, работала ghost-толпа
-        const lodGeo122 = decimateHero122(heroSkeleton122.mesh.geometry, 18000 /* v7.20 MAX++; v7.18 MAX MODE; v7.15: таргеты 750/1800 ломали децимацию (фрагменты вместо тел); толпа теперь 200 — 4200 всем */); // v7.1 crowd LOD: защищённые фичи (фактически ~3986 tris, замер в Node/браузере)
-        try { const lp122 = lodGeo122.attributes.position, ln122 = lodGeo122.attributes.normal; if (lp122 && ln122) { for (let vi122 = 0; vi122 < lp122.count; vi122++) { lp122.setXYZ(vi122, lp122.getX(vi122) + ln122.getX(vi122) * 0.007, lp122.getY(vi122) + ln122.getY(vi122) * 0.007, lp122.getZ(vi122) + ln122.getZ(vi122) * 0.007); } lp122.needsUpdate = true; } } catch (e) {} // v7.22: объём костям толпы — надув по нормалям +7мм, скелеты больше не ниточки
-        const seedArr122 = new Float32Array(crowdPersons.length);
-        for (let i = 0; i < crowdPersons.length; i++) { const sv = (i + 1) * 0.61803398875; seedArr122[i] = sv - Math.floor(sv); }
-        const CROWD_KEEP122 = 270; // v7.21: 270 = 120 передних + 150 позади, центр заполнен
-        const sel122 = []; const selSeed122 = new Float32Array(crowdPersons.length);
-          // Select carriers first so a prop never floats above a discarded instance.
-          const carriers=[], others=[];
-          crowdPersons.forEach((p,i)=>(p.flagIdx93!==undefined || p.posterIdx!==undefined?carriers:others).push(i));
-          const room=Math.min(others.length,Math.max(0,CROWD_KEEP122-carriers.length));
-          sel122.push(...carriers);
-          for(let k=0;k<room;k++) sel122.push(others[Math.floor(k*others.length/room)]);
-          sel122.sort((a,b)=>a-b);
-          danceAttr=new THREE.InstancedBufferAttribute(new Float32Array(sel122.length*4),4);
-          danceAttr.setUsage(THREE.DynamicDrawUsage);
-          lodGeo122.setAttribute('aDance',danceAttr);
-          sel122.forEach((idx,k)=>{ crowdPersons[idx].danceSlot=k; selSeed122[k]=seedArr122[idx]; });
-        lodGeo122.setAttribute('aSeed', new THREE.InstancedBufferAttribute(selSeed122, 1));
-        let crowdMat122 = heroSkeleton122.material; // v7.12: толпе — созданный скин героя (PBR-карты + groove), но БЕЗ глитч-анимации
-        try {
-          const srcMat122 = heroSkeleton122.material;
-          crowdMat122 = srcMat122.clone();
-          const origOBC122 = srcMat122.onBeforeCompile;
-          crowdMat122.onBeforeCompile = (shader, renderer) => {
-            try { if (origOBC122) origOBC122(shader, renderer); } catch (e) {}
-            // The common instance transform moves the skull, eye flames and spine together.
-            const armCode = [
-              'if(abs(aArmR)>0.5){',
-              ' bool rightHand = aArmR>0.0;',
-              ' vec2 shoulder = rightHand ? vec2(-0.205,1.518) : vec2(0.205,1.518);',
-              ' vec2 elbow = rightHand ? vec2(-0.372,1.758) : vec2(0.290,1.272);',
-              ' vec2 turn = rightHand ? aDance.xy : aDance.zw;',
-              ' float fore = rightHand ? smoothstep(1.738,1.778,position.y) : 1.0-smoothstep(1.252,1.292,position.y);',
-              ' vec2 c=cos(turn), s=sin(turn);',
-              ' mat2 rotS=mat2(c.x,s.x,-s.x,c.x), rotE=mat2(c.y,s.y,-s.y,c.y);',
-              ' vec2 joint=elbow+mix(position.xy-elbow,rotE*(position.xy-elbow),fore);',
-              ' transformed.xy=shoulder+rotS*(joint-shoulder);',
-              '}'
-            ].join('\n');
-            const begin = shader.vertexShader.indexOf('transformed.y -= uKick * 0.18');
-            const end = shader.vertexShader.indexOf('float walkSide122',begin);
-            if(begin>=0 && end>begin) shader.vertexShader=shader.vertexShader.slice(0,begin)+armCode+'\n'+shader.vertexShader.slice(end);
-            shader.vertexShader='attribute vec4 aDance;\n'+shader.vertexShader.replace('#include <beginnormal_vertex>',
-              '#include <beginnormal_vertex>\nif(abs(aArmR)>0.5){vec2 tr=aArmR>0.0?aDance.xy:aDance.zw; float angle=tr.x+tr.y*(aArmR>0.0?smoothstep(1.738,1.778,position.y):1.0-smoothstep(1.252,1.292,position.y));float cs=cos(angle),sn=sin(angle);objectNormal.xy=mat2(cs,sn,-sn,cs)*objectNormal.xy;}');
-            const _zf122 = [
-              ['(0.85 + 0.15 * sin(uTime * 21.0 + vHeroSeed122 * 40.0) + 0.08 * sin(uTime * 47.0))', '(1.0)'],
-              ['0.10 * sin(uTime * 29.0 + 2.1)', '0.0'],
-              ['0.10 * sin(uTime * 29.0)', '0.0']
-            ];
-            for (let _zi2122 = 0; _zi2122 < _zf122.length; _zi2122++) shader.fragmentShader = shader.fragmentShader.split(_zf122[_zi2122][0]).join(_zf122[_zi2122][1]);
-          };
-          crowdMat122.customProgramCacheKey = () => 'heroCrowdJointDance';
-          try { const bm122 = heroSkeleton122.boneMaps; if (bm122 && bm122.map) { crowdMat122.emissiveMap = bm122.map; crowdMat122.emissive.setRGB(0.16, 0.148, 0.132); } crowdMat122.envMapIntensity = 0.9; } catch (e) {} // v7.13: кость читается и в темноте
-        } catch (e) {}
-        const heroCrowd122 = new THREE.InstancedMesh(lodGeo122, crowdMat122, sel122.length);
-        heroCrowd122.frustumCulled = false; heroCrowd122.castShadow = false; heroCrowd122.receiveShadow = false;
-        heroCrowd122.renderOrder = 5; heroCrowd122.name = 'heroCrowd122';
-        cityGroup.add(heroCrowd122);
-        if (heroSkeleton122.signMesh) {
-          let crowdSignMat122 = heroSkeleton122.signMaterial; // v7.1: текстура знака светится в emissive — надпись читается и в тени/с обратной стороны
-        try { if (heroSkeleton122.signMaterial && heroSkeleton122.signMaterial.map) { crowdSignMat122 = heroSkeleton122.signMaterial.clone(); crowdSignMat122.emissiveMap = heroSkeleton122.signMaterial.map; crowdSignMat122.emissive.set(0xffffff); crowdSignMat122.emissiveIntensity = 0.5; crowdSignMat122.onBeforeCompile = function(){}; crowdSignMat122.customProgramCacheKey = () => 'heroSignCrowd122'; } } catch (e) {}
-        const crowdSignGeo122 = heroSkeleton122.signMesh.geometry.clone();
-          const signCrowd122 = new THREE.InstancedMesh(crowdSignGeo122, crowdSignMat122, sel122.length);
-          signCrowd122.frustumCulled = false; signCrowd122.castShadow = false; signCrowd122.receiveShadow = false;
-          signCrowd122.renderOrder = 6; signCrowd122.name = 'heroSignCrowd122';
-          cityGroup.add(signCrowd122);
-          try { const smask122 = new Uint8Array(sel122.length); for (let mk122 = 0; mk122 < sel122.length; mk122++) { const mpp122 = crowdPersons[sel122[mk122]]; smask122[mk122] = (mpp122 && Math.abs(mpp122.x-axisX)>1.45 && mpp122.flagIdx93 === undefined && mpp122.posterIdx === undefined && mk122 % 4 === 1) ? 1 : 0; } window.__crowdSignMask122 = smask122; } catch (e) {} // v7.21: таблички-hero ~25% толпы, не на флаг/плакат-руках
-          window.__heroSignCrowdMesh122 = signCrowd122; // v7.10 синхронизация с ghost-матрицами
-        }
-        try { // v7.4: языки пламени из глаз на всех инстансах толпы (тот же instanceMatrix + seed)
-          if (heroSkeleton122.flameGeoCrowd && heroSkeleton122.flameMat) {
-            const flameGeoCrowd122 = heroSkeleton122.flameGeoCrowd.clone();
-            flameGeoCrowd122.setAttribute('aSeed', new THREE.InstancedBufferAttribute(selSeed122, 1));
-            const flameCrowd122 = new THREE.InstancedMesh(flameGeoCrowd122, heroSkeleton122.flameMat, sel122.length);
-            flameCrowd122.frustumCulled = false; flameCrowd122.castShadow = false; flameCrowd122.receiveShadow = false;
-            flameCrowd122.renderOrder = 7; flameCrowd122.name = 'heroEyeFlameCrowd122';
-            cityGroup.add(flameCrowd122);
-            window.__heroFlameCrowdMesh122 = flameCrowd122; // v7.10
-          }
-        } catch (e) {}
-        ghostMesh.visible = false;
-        window.__heroCrowd122 = { count: sel122.length, totalPersons: crowdPersons.length, lodTris: Math.round(lodGeo122.index.count / 3), lodVerts: lodGeo122.attributes.position.count }; // v7.11: 200 перед сценой
-        window.__heroCrowdMesh122 = heroCrowd122;
-        window.__decimateHero122 = decimateHero122; window.__heroCrowdSeeds122 = selSeed122; // v7.8 доступ для авто-деградации по FPS
-        window.__crowdSel122 = sel122; window.__ghostMesh122 = ghostMesh; window.__glowMesh122 = glowMesh; try { glowMesh.count = sel122.length; } catch (e) {} // v7.10: свечение тоже только у оставленных 400
-      }
-    } catch (e) { try { window.__heroCrowdErr122 = String((e && e.stack) || e).slice(0, 400); } catch (e2) {} }
+    audienceRig=buildAudienceRig();
     updateCrowd(0);
   }
   /* исполнитель на сцене: ходит по подиуму, читает в микрофон, качает рукой в такт */
@@ -5908,110 +6031,7 @@ function updateCrowd() {
       if (shellMat.uniforms.uKick) { shellMat.uniforms.uKick.value = beatBass; shellMat.uniforms.uSnare.value = beatSnare; shellMat.uniforms.uBeatCounter.value = beatCounter; shellMat.uniforms.uBeatPhase.value = beatPhase; } // патч40
       if (camera && camera.position && shellMat.uniforms.uCamPos.value && shellMat.uniforms.uCamPos.value.copy) shellMat.uniforms.uCamPos.value.copy(camera.position);
     }
-    if (heroSkeletonUniforms122) { // патч122 v3: герой в бит + факельный конверт в асимметричный рим
-      heroSkeletonUniforms122.uTime.value = t;
-      heroSkeletonUniforms122.uKick.value = beatBass;
-      heroSkeletonUniforms122.uSnare.value = beatSnare;
-      heroSkeletonUniforms122.uFlameIntensity.value = flameEnvGlobal;
-      if (heroSkeleton122 && heroSkeleton122.emberMat && renderer && renderer.domElement && camera) heroSkeleton122.emberMat.uniforms.uScale.value = (renderer.domElement.height || innerHeight) / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)));
-    }
-    if (ghostMesh || glowMesh) {
-      if (crowdPersons && crowdPersons.length) {
-        const dS = updateCrowd._s || (updateCrowd._s = new THREE.Object3D());
-        let anyShell = false, anyGlow = false;
-        for (let i = 0; i < crowdPersons.length; i++) {
-          const p = crowdPersons[i];
-          let pz = p.z, py = p.baseY || 0;
-          if (p.walk) {
-            pz += Math.sin(t * 0.5 * Math.abs(p.walk) + p.ph * 2.7) * ((p.zMax - p.zMin) / 2) * Math.sign(p.walk || 1);
-            py += Math.abs(Math.sin(t * 2.4 * p.sp + p.ph)) * 0.035;
-          }
-          if (ghostMesh && p.glowIdx !== undefined) {
-            const g=groove,k=p.danceSlot, seed=(i*0.61803399)%1;
-            const phase=(g.phase-0.045*seed-0.009*Math.min(12,Math.abs(88-p.z)))*Math.PI;
-            const wave=Math.sin(phase), bounce=0.5+0.5*Math.cos(phase*2);
-            const intensity=0.13+0.87*g.drive, pulse=intensity*(0.6*bounce+0.4*g.kick);
-            const sway=wave*(0.45+0.55*seed)*intensity;
-            const hasProp=p.flagIdx93!==undefined || p.posterIdx!==undefined;
-            const sign=k!==undefined && window.__crowdSignMask122 && window.__crowdSignMask122[k];
-            const shoulder=(hasProp?-0.14:0.02)+0.29*sway+0.15*pulse;
-            const elbow=-0.08+0.24*sway-0.38*pulse-0.13*g.clap;
-            const left=sign?0:0.24+(0.5+0.5*Math.sin(phase*0.5+seed*6.28))*intensity*1.82;
-            if(danceAttr && k!==undefined) danceAttr.setXYZW(k,shoulder,elbow,left,sign?0:0.22+0.56*pulse);
-            dS.position.set(p.x,py,pz);
-            dS.rotation.set((p.leanX||0)+0.084*pulse+0.018*Math.sin(t+p.ph),p.ry,(p.leanZ||0)+0.055*sway);
-            dS.scale.set(p.sXZ,p.sY*(1-0.047*pulse),p.sXZ);
-            dS.updateMatrix();
-            if(hasProp){
-              // Right palm uses the same elbow and shoulder rotation as the vertex shader.
-              const x=-0.068*Math.cos(elbow)-0.286*Math.sin(elbow)-0.167;
-              const y=-0.068*Math.sin(elbow)+0.286*Math.cos(elbow)+0.240;
-              const grip=p.grip||(p.grip=new THREE.Vector3());
-              grip.set(1.18*(-0.205+x*Math.cos(shoulder)-y*Math.sin(shoulder)),
-                1.518+x*Math.sin(shoulder)+y*Math.cos(shoulder),0.111).applyMatrix4(dS.matrix);
-              p.swing=0.36*sway+0.11*pulse;
-            }
-            ghostMesh.setMatrixAt(p.glowIdx, dS.matrix);
-            anyShell = true;
-          }
-          if (glowMesh && p.glowIdx !== undefined) {
-            const pulse = 0.85 + 0.15 * Math.sin(t * 1.5 * p.sp + p.ph * 3.1);
-            dS.position.set(p.x, (p.baseY || 0) + 0.025, pz);
-            dS.rotation.set(0, p.ry, 0);
-            dS.scale.set(p.sXZ * 1.5 * pulse, 1, p.sXZ * 1.15 * pulse);
-            dS.updateMatrix();
-            glowMesh.setMatrixAt(p.glowIdx, dS.matrix);
-            anyGlow = true;
-          }
-        }
-        if(danceAttr) danceAttr.needsUpdate=true;
-        if (anyShell && ghostMesh && ghostMesh.instanceMatrix) ghostMesh.instanceMatrix.needsUpdate = true;
-        if (anyGlow && glowMesh.instanceMatrix) glowMesh.instanceMatrix.needsUpdate = true;
-      }
-    }
-    if (crowdPoster && crowdPersons && crowdPersons.length) {
-      const dP = updateCrowd._p || (updateCrowd._p = new THREE.Object3D());
-      crowdPersons.forEach(p => {
-        if (p.posterIdx === undefined) return;
-        if(!p.grip) return;
-        dP.rotation.set(-0.06,p.ry,0.07+p.swing*0.72,'YXZ');
-        dP.position.set(0,0.18*p.sY,0).applyEuler(dP.rotation).add(p.grip);
-        dP.scale.set(p.sXZ, p.sY, p.sXZ);
-        dP.updateMatrix();
-        crowdPoster.setMatrixAt(p.posterIdx, dP.matrix);
-      });
-      if (crowdPoster.instanceMatrix) crowdPoster.instanceMatrix.needsUpdate = true;
-    }
-    if (flagHosts93 && flagHosts93.length && flagClothMesh && flagPoleMesh) { try { // патч94: try/catch — флаги косметика, галерею не роняют
-      const dF93 = updateCrowd._f93 || (updateCrowd._f93 = new THREE.Object3D());
-      const upF93 = updateCrowd._fu93 || (updateCrowd._fu93 = new THREE.Vector3());
-      const wArr93 = (flagClothMesh.geometry.getAttribute ? flagClothMesh.geometry.getAttribute('aWave') : null); // патч94: гард (стабы без getAttribute)
-      for (let fi93 = 0; fi93 < flagHosts93.length; fi93++) {
-        const p = flagHosts93[fi93];
-        const side = p.flagSide93 || 1;
-        if(!p.grip)continue;
-        const {x:hx93,y:py,z:hz93}=p.grip;
-        const tilt=0.20*side+p.swing+0.15*Math.sin(groove.phase*Math.PI-fi93*0.12)*groove.drive;
-        const delta=Math.max(0.005,Math.min(0.15,t-(p.lastFlagTime??t)));
-        const velocity=clamp((tilt-(p.lastTilt??tilt))/delta,-4,4);
-        p.lastTilt=tilt;p.lastFlagTime=t;
-        p._fwave93=lerp(p._fwave93||0,velocity,1-Math.exp(-delta*9));
-        if(wArr93)wArr93.setX(fi93,p._fwave93);
-        dF93.position.copy(p.grip);
-        dF93.rotation.set(0.06+0.048*p._fwave93,p.ry+0.17*Math.sin(t*1.8+fi93),tilt,'YXZ');
-        dF93.scale.set(p.sXZ, p.sY, p.sXZ);
-        dF93.updateMatrix();
-        flagPoleMesh.setMatrixAt(fi93, dF93.matrix);
-        upF93.set(0, 2.075 * p.sY, 0).applyEuler(dF93.rotation); // патч100: верх полотна вровень с кончиком древка (2.5*sY)
-        dF93.position.set(hx93 + upF93.x, py + upF93.y, hz93 + upF93.z);
-        dF93.updateMatrix();
-        flagClothMesh.setMatrixAt(fi93, dF93.matrix);
-      }
-      if (flagPoleMesh.instanceMatrix) flagPoleMesh.instanceMatrix.needsUpdate = true;
-      if (flagClothMesh.instanceMatrix) flagClothMesh.instanceMatrix.needsUpdate = true;
-      if (wArr93) wArr93.needsUpdate = true;
-      } catch (e93u) {}
-    }
+    poseAudience(t);
     if (performerGrp) {
       performerGrp.position.y = 1.1 + Math.abs(Math.sin(t * 1.35)) * 0.012 * (0.5 + audioLevelSm);
       performerGrp.rotation.z = Math.sin(t * 1.35) * 0.025 * (0.4 + audioLevelSm * 1.4);
@@ -7145,9 +7165,7 @@ function updateBeatAudio(dt) {
     qualityState.adaptTimer = 0;
     return; // v7.18 MAX MODE: адаптивная деградация отключена — качество не режем никогда
     const degradeCrowd = () => { // v7.9: одноразовая урезка геометрии толпы, если FPS не поднялся ничем
-      if (!window.__heroCrowdMesh122 || !window.__decimateHero122 || !window.__heroSkeleton || qualityState._crowdDegraded) return;
-      qualityState._crowdDegraded = true;
-      try { const cm = window.__heroCrowdMesh122; const curT = Math.round(cm.geometry.index.count / 3); const ng = window.__decimateHero122(window.__heroSkeleton.mesh.geometry, Math.max(4200, Math.round(curT * 0.55))); if (window.__heroCrowdSeeds122) ng.setAttribute('aSeed', new THREE.InstancedBufferAttribute(window.__heroCrowdSeeds122, 1)); if(danceAttr) ng.setAttribute('aDance',danceAttr); const og = cm.geometry; cm.geometry = ng; og.dispose(); } catch (e) {}
+      return;
     };
     const fps = qualityState.fpsEma;
     if (fps < 42) {
@@ -7656,7 +7674,7 @@ function updateClubLights(t) { // патч47: клубный свет в бит 
       updateCityAudio(dt);
       updateBeatAudio(dt); // патч38: анализатор битов в каждый кадр
       updateCrowd();
-      try { const selS122 = window.__crowdSel122, ghS122 = window.__ghostMesh122; if (selS122 && ghS122) { const tgts122 = [window.__heroCrowdMesh122, window.__heroSignCrowdMesh122, window.__heroFlameCrowdMesh122, window.__glowMesh122].filter(Boolean); for (let ti = 0; ti < tgts122.length; ti++) { const tm122 = tgts122[ti]; const dstA122 = tm122.instanceMatrix.array; const srcA122 = (tm122 === window.__glowMesh122) ? dstA122 : ghS122.instanceMatrix.array; for (let k = 0; k < selS122.length; k++) { const so122 = selS122[k] * 16, do122 = k * 16; if (tm122 !== window.__glowMesh122 || so122 !== do122) for (let j = 0; j < 16; j++) dstA122[do122 + j] = srcA122[so122 + j]; if (tm122 === window.__heroSignCrowdMesh122 && window.__crowdSignMask122 && !window.__crowdSignMask122[k]) { dstA122[do122] = 0; dstA122[do122 + 1] = 0; dstA122[do122 + 2] = 0; dstA122[do122 + 4] = 0; dstA122[do122 + 5] = 0; dstA122[do122 + 6] = 0; dstA122[do122 + 8] = 0; dstA122[do122 + 9] = 0; dstA122[do122 + 10] = 0; } if (tm122 === window.__heroCrowdMesh122 || tm122 === window.__heroSignCrowdMesh122 || tm122 === window.__heroFlameCrowdMesh122) { dstA122[do122] *= 1.18; dstA122[do122 + 1] *= 1.18; dstA122[do122 + 2] *= 1.18; dstA122[do122 + 8] *= 1.18; dstA122[do122 + 9] *= 1.18; dstA122[do122 + 10] *= 1.18; } } tm122.instanceMatrix.needsUpdate = true; } } } catch (e) {} // v7.10: матрицы 400 выбранных слотов из ghost-буфера каждый кадр (ходоки/покачивание живут)
+
       renderFrame();
       if (!loop._ldHidden) { loop._ldHidden = true; try { const ld = document.getElementById('gal-loader'); if (ld) ld.classList.add('done'); window.__galReady = true; } catch (e) {} } // патч122 v7.7: лоадер снят после первого кадра
     }
