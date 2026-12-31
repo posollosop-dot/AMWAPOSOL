@@ -631,14 +631,14 @@
       sh.uniforms.uMapLight = { value: surfLight };
       sh.vertexShader = 'attribute float aZone;\nattribute float aCity;\nvarying float vZone;\nvarying float vCity;\nvarying float vWorldY;\n' + sh.vertexShader.replace(
         '#include <begin_vertex>', '#include <begin_vertex>\n vZone = aZone;\n vCity = aCity;\n vWorldY = transformed.y;');
-      sh.fragmentShader = 'uniform sampler2D uMapLight;\nvarying float vZone;\nvarying float vCity;\nvarying float vWorldY;\nfloat gFloorMask = 0.0;\n' + sh.fragmentShader.replace(
+      sh.fragmentShader = 'uniform sampler2D uMapLight;\nvarying float vZone;\nvarying float vCity;\nvarying float vWorldY;\nfloat gFloorMask = 0.0; float wetStone = 0.0;\n' + sh.fragmentShader.replace(
         '#include <map_fragment>',
-        '#ifdef USE_MAP\n vec4 darkS = texture2D( map, vMapUv );\n vec4 lightS = texture2D( uMapLight, vMapUv );\n vec4 baseS = mix( darkS, lightS, vZone );\n float floorMask = 1.0 - smoothstep(0.05, 0.7, vWorldY);\n gFloorMask = floorMask;\n vec3 cityCol = baseS.rgb * vec3(0.40, 0.46, 0.55);\n cityCol = mix(cityCol, vec3(0.05, 0.055, 0.065) * (0.7 + 0.6 * lightS.g), floorMask * 0.85);\n diffuseColor.rgb *= mix(baseS.rgb, cityCol, vCity);\n#endif').replace(
+        '#ifdef USE_MAP\n vec4 darkS = texture2D( map, vMapUv );\n vec4 lightS = texture2D( uMapLight, vMapUv );\n vec4 baseS = mix( darkS, lightS, vZone );\n float floorMask = 1.0 - smoothstep(0.05, 0.7, vWorldY);\n gFloorMask = floorMask;\n vec2 patchUV = mat2(0.8,0.6,-0.6,0.8)*vMapUv;\n float pools = texture2D(map, patchUV*0.43).r + 0.38*texture2D(map,patchUV*1.72).r;\n wetStone = floorMask * smoothstep(0.02,0.22,pools) * max(vCity,1.0-vZone);\n vec3 cityCol = baseS.rgb * vec3(0.40, 0.46, 0.55);\n cityCol = mix(cityCol, vec3(0.05, 0.055, 0.065) * (0.7 + 0.6 * lightS.g), floorMask * 0.85);\n diffuseColor.rgb *= mix(baseS.rgb, cityCol, vCity)*(1.0-0.18*wetStone);\n#endif').replace(
         '#include <roughnessmap_fragment>',
-        '#include <roughnessmap_fragment>\n roughnessFactor = mix(roughnessFactor, mix(0.40, 0.28, gFloorMask), max(vCity, (1.0 - vZone) * 0.9) * gFloorMask); // патч24: мокрый базальт пещеры');
+        '#include <roughnessmap_fragment>\n roughnessFactor = mix(roughnessFactor, mix(0.39, 0.155, wetStone), max(vCity, (1.0 - vZone) * 0.9) * gFloorMask); // патч24: мокрый базальт пещеры');
       m.userData.shader = sh;
     };
-    m.customProgramCacheKey = () => 'surface-zone-city-v2';
+    m.customProgramCacheKey = () => 'surface-zone-city-v3';
     return m;
   }
   function addZoneAttr(geo, val) {
@@ -651,14 +651,14 @@
 
   /* --- геометрия оболочки: параметрические стены/пол/потолок одним непрерывным телом --- */
   function buildShell() {
-    const secs = [];
-    for (let z = -6; z <= 158; z += 1.25) secs.push({ z, s: sectionAt(z) }); // патч28: плотная скала по всей длине
+    const secs = [], detail = mobileLite ? 1 : 2;
+    for (let z = -6; z <= 158; z += 1.25/detail) secs.push({ z, s: sectionAt(z) }); // патч28: плотная скала по всей длине
     // Сглаженное сечение: Catmull-Rom сплайн через контрольные точки профиля —
     // стена плавно перетекает в потолок без фасеток и острых углов.
     const colsOf = sec => {
       const ctrl = sec.s.pts.slice(0, 9).map(p => new THREE.Vector2(p[0], p[1]));
       const spline = new THREE.SplineCurve(ctrl);
-      const wall = spline.getPoints(40);
+      const wall = spline.getPoints(40*detail);
       const cols = wall.slice();
       const last = wall[wall.length - 1], first = wall[0];
       for (let k = 1; k <= 3; k++) {
@@ -685,8 +685,8 @@
         for (let c = 0; c < NC - 1; c++) {
           const a = (r - 1) * NC + c, b = a + 1, d = r * NC + c, e2 = d + 1;
           const cfHere = cityFactor(e.z);
-          const thrC = 0.30 + Math.abs(c - 20) * 0.055; // патч28: центр свода при 40 точках профиля
-          if (cfHere > thrC && c >= 16 && c <= 24) continue; // свод над городом раскрывается в небо
+          const thrC = 0.30 + Math.abs(c/detail - 20) * 0.055; // патч28: центр свода при 40 точках профиля
+          if (cfHere > thrC && c >= 16*detail && c < 25*detail) continue; // свод над городом раскрывается в небо
           idx.push(a, d, b, b, d, e2);
         }
       }
@@ -3688,7 +3688,14 @@ function buildHeroSkeleton122(hp) {
       spot.position.set(0, 8.4, -3.5);
       spot.target.position.set(0, 1.6, -1.0);
       S.add(spot); S.add(spot.target);
-      clubLights.spots.push(spot); spot.userData.base = 105; spot.userData.clubMix = 0.62; // патч47
+      // Static cool cross-light on the artist and front of the stage.
+      if (!mobileLite) {
+        const fill = new THREE.SpotLight(0xb7d9ff,68,17,0.65,0.85,1.65);
+        fill.position.set(-5.4,6.1,-4.1);
+        fill.target.position.set(0,2.1,-1.0);
+        S.add(fill,fill.target);
+      }
+      clubLights.spots.push(spot); spot.userData.base = 118; spot.userData.clubMix = 0.62; // патч47
     })();
     /* --- исполнитель: нейтральный плейсхолдер до получения фотографий пользователя --- */
     (function performer() {
@@ -3697,6 +3704,21 @@ function buildHeroSkeleton122(hp) {
       performerBaseX = axisX;
       performerGrp.rotation.y = Math.PI;
       cityGroup.add(performerGrp);
+      const footCV=makeCanvas(128,128), footCtx=footCV.getContext('2d');
+      const footFade=footCtx.createRadialGradient(64,64,0,64,64,64);
+      footFade.addColorStop(0,'rgba(0,0,0,0.92)');
+      footFade.addColorStop(0.42,'rgba(0,0,0,0.64)');
+      footFade.addColorStop(1,'rgba(0,0,0,0)');
+      footCtx.fillStyle=footFade; footCtx.fillRect(0,0,128,128);
+      const footMap=new THREE.CanvasTexture(footCV);
+      const contactPlane=new THREE.PlaneGeometry(0.42,0.69);
+      performerGrp.userData.contactPads=[0,1].map(()=>{
+        const pad=new THREE.Mesh(contactPlane,new THREE.MeshBasicMaterial({
+          map:footMap,transparent:true,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1
+        }));
+        pad.visible=false; pad.rotation.x=-Math.PI/2;
+        cityGroup.add(pad); return pad;
+      });
       perfRimLight = new THREE.SpotLight(0xff6a30, 170, 46, 0.46, 0.65, 1.6); // патч50: Rim Light артиста (контровой оранжево-красный сзади-сверху)
       perfRimLight.position.set(axisX, 9.6, 173.5);
       cityGroup.add(perfRimLight); cityGroup.add(perfRimLight.target);
@@ -3736,11 +3758,11 @@ function buildHeroSkeleton122(hp) {
             gr2.fillStyle = 'rgb(' + v + ',' + v + ',' + v + ')';
             gr2.fillRect(rndH() * 256, rndH() * 256, 2, 2);
           }
-          const rough = canvasTex(cvR, true, 4); rough.repeat.set(3, 3);
+          const rough = canvasTex(cvR, false, 4); rough.repeat.set(3, 3);
           return { map: map, rough: rough, bump: map };
         } catch (e) { return null; }
       })();
-      const skinMatHero = new THREE.MeshPhysicalMaterial({ color: 0xffffff, map: skinTexHero ? skinTexHero.map : null, bumpMap: skinTexHero ? skinTexHero.bump : null, bumpScale: 0.12, roughnessMap: skinTexHero ? skinTexHero.rough : null, roughness: 1.0, metalness: 0.0, sheen: 0.35, sheenRoughness: 0.55, sheenColor: new THREE.Color(0xff9a6a), envMapIntensity: 0.55 });
+      const skinMatHero = new THREE.MeshPhysicalMaterial({ color: 0xffffff, map: skinTexHero ? skinTexHero.map : null, bumpMap: skinTexHero ? skinTexHero.bump : null, bumpScale: 0.012, roughnessMap: skinTexHero ? skinTexHero.rough : null, roughness: 1.0, metalness: 0.0, sheen: 0.12, sheenRoughness: 0.55, sheenColor: new THREE.Color(0xff9a6a), envMapIntensity: 0.55 });
       const irisTexHero = (() => {
         try {
           const cv = makeCanvas(128, 128); const g2 = cv.getContext('2d');
@@ -3760,7 +3782,7 @@ function buildHeroSkeleton122(hp) {
       })();
       const skinMat = skinMatHero;
       const hairMatP = new THREE.MeshStandardMaterial({ color: 0x241a12, roughness: 0.92, metalness: 0.0 });
-      const skinPlainMat = new THREE.MeshPhysicalMaterial({ color: 0xffffff, map: skinTexHero ? skinTexHero.map : null, bumpMap: skinTexHero ? skinTexHero.bump : null, bumpScale: 0.1, roughness: 0.62, metalness: 0.0, sheen: 0.3, sheenRoughness: 0.55, sheenColor: new THREE.Color(0xff9a6a), envMapIntensity: 0.5 });
+      const skinPlainMat = new THREE.MeshPhysicalMaterial({ color: 0xffffff, map: skinTexHero ? skinTexHero.map : null, bumpMap: skinTexHero ? skinTexHero.bump : null, bumpScale: 0.012, roughness: 0.62, metalness: 0.0, sheen: 0.12, sheenRoughness: 0.55, sheenColor: new THREE.Color(0xff9a6a), envMapIntensity: 0.5 });
       const normalFromHeight71 = (cv71, strength71) => { // патч71: height-canvas -> normal (Sobel, тайлинг по краям)
         const w71 = cv71.width, h71 = cv71.height, g71 = cv71.getContext('2d');
         const src71 = g71.getImageData(0, 0, w71, h71).data, out71 = makeCanvas(w71, h71), og71 = out71.getContext('2d'), img71 = og71.createImageData(w71, h71);
@@ -3807,9 +3829,9 @@ function buildHeroSkeleton122(hp) {
         return { map: canvasTex(alb, true, 8), normalMap: canvasTex(normalFromHeight71(hgt, 2.0), false, 8), roughnessMap: canvasTex(rgh, false, 8) };
       } catch (e71) { return null; } };
       const jacketMaps71 = makeJacketMaps71(false, 1024);
-      const jacketMat = jacketMaps71 ? new THREE.MeshStandardMaterial({ map: jacketMaps71.map, normalMap: jacketMaps71.normalMap, normalScale: new THREE.Vector2(0.85, 0.85), roughnessMap: jacketMaps71.roughnessMap, roughness: 1.0, metalness: 0.05, envMapIntensity: 0.7, side: THREE.DoubleSide }) : new THREE.MeshStandardMaterial({ color: 0x23262b, roughness: 0.38, metalness: 0.05, envMapIntensity: 0.9 }); // патч71: технический нейлон, PBR 1024 (roughness база 0.48 картой)
+      const jacketMat = jacketMaps71 ? new THREE.MeshPhysicalMaterial({ sheen: mobileLite ? 0 : 0.24, sheenColor: new THREE.Color(0x677182), sheenRoughness: 0.78, map: jacketMaps71.map, normalMap: jacketMaps71.normalMap, normalScale: new THREE.Vector2(0.85, 0.85), roughnessMap: jacketMaps71.roughnessMap, roughness: 1.0, metalness: 0.05, envMapIntensity: 0.7, side: THREE.DoubleSide }) : new THREE.MeshStandardMaterial({ color: 0x23262b, roughness: 0.38, metalness: 0.05, envMapIntensity: 0.9 }); // патч71: технический нейлон, PBR 1024 (roughness база 0.48 картой)
       const jacketPlainMaps71 = makeJacketMaps71(true, 512);
-      const jacketPlainMat71 = jacketPlainMaps71 ? new THREE.MeshStandardMaterial({ map: jacketPlainMaps71.map, normalMap: jacketPlainMaps71.normalMap, normalScale: new THREE.Vector2(0.85, 0.85), roughnessMap: jacketPlainMaps71.roughnessMap, roughness: 1.0, metalness: 0.05, envMapIntensity: 0.7 }) : jacketMat; // патч71: рукава/капюшон/воротник — чистый рипстоп без молнии торса
+      const jacketPlainMat71 = jacketPlainMaps71 ? new THREE.MeshPhysicalMaterial({ sheen: mobileLite ? 0 : 0.24, sheenColor: new THREE.Color(0x677182), sheenRoughness: 0.78, map: jacketPlainMaps71.map, normalMap: jacketPlainMaps71.normalMap, normalScale: new THREE.Vector2(0.85, 0.85), roughnessMap: jacketPlainMaps71.roughnessMap, roughness: 1.0, metalness: 0.05, envMapIntensity: 0.7 }) : jacketMat; // патч71: рукава/капюшон/воротник — чистый рипстоп без молнии торса
       const makePantsMaps71 = (withLogo71) => { try { // патч71: PBR штанов 1024; withLogo — логотип на анатомическом левом бедре (u=0.25, верх)
         const S71 = 1024;
         const alb = makeCanvas(S71, S71), ag = alb.getContext('2d');
@@ -3827,9 +3849,9 @@ function buildHeroSkeleton122(hp) {
         return { map: canvasTex(alb, true, 8), normalMap: canvasTex(normalFromHeight71(hgt, 1.4), false, 8), roughnessMap: canvasTex(rgh, false, 8) };
       } catch (e71) { return null; } };
       const pantsMaps71 = makePantsMaps71(false);
-      const pantsMat = pantsMaps71 ? new THREE.MeshStandardMaterial({ map: pantsMaps71.map, normalMap: pantsMaps71.normalMap, normalScale: new THREE.Vector2(0.7, 0.7), roughnessMap: pantsMaps71.roughnessMap, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.5 }) : new THREE.MeshStandardMaterial({ color: 0x17181c, roughness: 0.82 }); // патч71: плотный матовый трикотаж 0.85 картой
+      const pantsMat = pantsMaps71 ? new THREE.MeshPhysicalMaterial({ sheen: mobileLite ? 0 : 0.24, sheenColor: new THREE.Color(0x677182), sheenRoughness: 0.78, map: pantsMaps71.map, normalMap: pantsMaps71.normalMap, normalScale: new THREE.Vector2(0.7, 0.7), roughnessMap: pantsMaps71.roughnessMap, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.5 }) : new THREE.MeshStandardMaterial({ color: 0x17181c, roughness: 0.82 }); // патч71: плотный матовый трикотаж 0.85 картой
       const pantsMapsL71 = makePantsMaps71(true);
-      const pantsMatL71 = pantsMapsL71 ? new THREE.MeshStandardMaterial({ map: pantsMapsL71.map, normalMap: pantsMapsL71.normalMap, normalScale: new THREE.Vector2(0.7, 0.7), roughnessMap: pantsMapsL71.roughnessMap, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.5 }) : pantsMat; // патч71: левое бедро (анатомич.) с логотипом
+      const pantsMatL71 = pantsMapsL71 ? new THREE.MeshPhysicalMaterial({ sheen: mobileLite ? 0 : 0.24, sheenColor: new THREE.Color(0x677182), sheenRoughness: 0.78, map: pantsMapsL71.map, normalMap: pantsMapsL71.normalMap, normalScale: new THREE.Vector2(0.7, 0.7), roughnessMap: pantsMapsL71.roughnessMap, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.5 }) : pantsMat; // патч71: левое бедро (анатомич.) с логотипом
       const shoeMat = new THREE.MeshStandardMaterial({ color: 0x0d0e11, roughness: 0.7, metalness: 0.05 });
       const limb = (r1, r2, len) => { const g = new THREE.CylinderGeometry(r1, r2, len, 10); g.translate(0, -len / 2, 0); return g; };
       performerLegs = [];
@@ -5461,7 +5483,17 @@ function buildHeroSkeleton122(hp) {
         performerGrp.updateWorldMatrix(true, true);
         ud.soleL69.getWorldPosition(ud.tmpV69); let pen69 = 1.1 - ud.tmpV69.y; // патч70: пол подиума y=1.1 (аудит: S@z167, deck top 1.1)
         ud.soleR69.getWorldPosition(ud.tmpV69); pen69 = Math.max(pen69, 1.1 - ud.tmpV69.y);
-        if (pen69 > 0) performerGrp.position.y += Math.min(pen69, 0.14); // патч70+83: коррекция на глубину провала, кап 0.14 — подошва не ниже пола подиума
+        if (pen69 > 0) performerGrp.position.y += Math.min(pen69, 0.14);
+          for(let foot=0;foot<2;foot++){
+            const pad=ud.contactPads[foot];
+            (foot ? ud.soleR69 : ud.soleL69).getWorldPosition(ud.tmpV69);
+            const lift=clamp((ud.tmpV69.y-1.10)/0.28,0,1);
+            pad.position.set(ud.tmpV69.x,1.103,ud.tmpV69.z);
+            pad.rotation.z=performerGrp.rotation.y;
+            pad.scale.setScalar(1+lift*0.6);
+            pad.material.opacity=0.84*(1-lift);
+            pad.visible=lift<0.99 && performerGrp.visible;
+          } // патч70+83: коррекция на глубину провала, кап 0.14 — подошва не ниже пола подиума
       }
     }
     performerGrp.rotation.y = Math.PI + Math.max(-0.45, Math.min(0.45, performerGrp.rotation.y - Math.PI)); // патч71: [9] AudienceOrientationController — MAX_YAW_OFFSET ±0.45 рад после всех слоёв
@@ -6912,7 +6944,7 @@ function updateBeatAudio(dt) {
       col = mix(vec3(lum2), col, satG);
       col = mix(col, col * vec3(0.92, 0.99, 1.09), (1.0 - smoothstep(0.0, 0.45, lum2)) * uCityGrade * 0.55);
       col = mix(col, col * vec3(1.06, 1.0, 0.9), smoothstep(0.55, 1.0, lum2) * 0.35);
-      col = col*col*(3.0 - 2.0*col) * 0.35 + col * 0.65;
+      col = mix(col, col*col*(3.0 - 2.0*col), 0.19);
       col *= 1.0 - uVig * smoothstep(0.18, 0.92, r2 * 1.7);
       col *= uReveal;
       float n = hash(uv * uRes * 0.5 + fract(uTime) * 171.31);
