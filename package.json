@@ -5,7 +5,7 @@
   "scripts": {
     "start": "node server.js",
     "check": "node scripts/check-project.js",
-    "test": "npm run check"
+    "test": "npm run check && node --test tests/*.test.js"
   },
   "engines": {
     "node": ">=18"

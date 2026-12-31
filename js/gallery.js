@@ -1,7 +1,4 @@
-/* AMWAPOSOL — трёхмерная галерея между двумя мирами (Three.js / WebGL2).
-   Один непрерывный маршрут: тень → переход → мир без тени с памятью о ней.
-   Экспонаты — музыкальные релизы; воспроизведение: Apple превью (официальные 30 сек,
-   CORS открыт — доступен честный Web Audio Analyser) и SoundCloud через официальный Widget API. */
+/* AMWAPOSOL — трёхмерная музыкальная галерея между двумя мирами. */
 (function () {
   'use strict';
   const $ = window.RR.$, $$ = window.RR.$$;
@@ -27,35 +24,31 @@
   let mode = 'scroll';
   try { mode = localStorage.getItem('gal_mode') || 'scroll'; } catch (e) { /* ignore */ }
   if (mode !== 'free') mode = 'scroll';
-  function detectQuality() {
-    const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
-    const small = Math.min(window.screen && screen.width || 999, window.screen && screen.height || 999) < 820;
-    if (coarse && small) return 'mobile';
-    if (perfTier122 === 'low') return 'mobile'; // v7.8
-    if (perfTier122 === 'mid') return 'high';
-    return 'ultra'; // v7.18 MAX MODE: авто = всегда ultra
-  }
   let quality = 'auto';
-  try { quality = localStorage.getItem('gal_quality3') || 'auto'; } catch (e) { /* ignore */ }
-  if (['full', 'lite'].indexOf(quality) >= 0) quality = quality === 'lite' ? 'mobile' : 'auto';
-  if (['ultra', 'high', 'mobile', 'auto'].indexOf(quality) < 0) quality = 'auto';
-  const perfTier122 = (() => { // патч122 v7.8: тир железа — слабый ноутбук не должен стартовать на ultra
+  try { quality = window.GalGraphics.normalizePreference(localStorage.getItem('gal_quality3') || 'auto'); } catch (e) { /* ignore */ }
+  const perfTier122 = (() => {
     try {
       const cores = navigator.hardwareConcurrency || 4;
-      const mem = navigator.deviceMemory || 8;
+      const mem = navigator.deviceMemory || 4;
       let gpu = '';
-      try { const gl = document.createElement('canvas').getContext('webgl2') || document.createElement('canvas').getContext('webgl'); if (gl) { const dbg = gl.getExtension('WEBGL_debug_renderer_info'); if (dbg) gpu = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || ''); } } catch (e) {}
-      const weakGpu = /swiftshader|llvmpipe|software|basic render|intel[^)]*hd graphics|intel[^)]*uhd graphics [46]|intel.*iris.*plus|mali-|adreno [34]\d\d|powervr|videocore/i.test(gpu);
+      let probe = null;
+      try {
+        probe = document.createElement('canvas').getContext('webgl2') || document.createElement('canvas').getContext('webgl');
+        if (probe) {
+          const dbg = probe.getExtension('WEBGL_debug_renderer_info');
+          if (dbg) gpu = String(probe.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '');
+          const lose = probe.getExtension('WEBGL_lose_context');
+          if (lose) lose.loseContext();
+        }
+      } catch (e) { /* hardware details are optional */ }
       const coarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
-      let tier = 'high';
-      if (weakGpu || cores <= 4 || mem <= 3) tier = 'low'; else if (cores <= 6 || mem <= 5) tier = 'mid';
-      if (coarse && tier === 'high') tier = 'mid';
-      const detectedTier122 = tier; tier = 'high'; // v7.18 MAX MODE: железо считаем мощным без ограничений; реальный детект сохранён в detected
-      try { window.__perfTier122 = { tier: tier, detected: detectedTier122, gpu: gpu, cores: cores, mem: mem }; } catch (e) {}
+      const tier = window.GalGraphics.classifyDevice({ cores, memory: mem, gpu, coarse });
+      try { window.__perfTier122 = { tier, gpu, cores, mem }; } catch (e) {}
       return tier;
-    } catch (e) { return 'high'; }
+    } catch (e) { return 'medium'; }
   })();
-  let effectiveQuality = perfTier122 === 'low' ? 'mobile' : 'ultra';
+  const detectQuality = () => window.GalGraphics.selectProfile('auto', perfTier122);
+  let effectiveQuality = window.GalGraphics.selectProfile(quality, perfTier122);
   let capDprMoving = false;
   const mobileLite = (() => { try { return !!((window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || window.innerWidth < 820); } catch (e) { return false; } })(); // патч52: облегчённый мобильный профиль // патч33: pixelRatio 1.5 только пока камера едет // патч28: максимум графики по выбору владельца; адаптивная защита в adaptiveStep сохранена
   let running = false, raf = null, lastT = 0, elapsed = 0;
@@ -68,10 +61,10 @@
   const pointers = new Map();
   let pinchDist = 0;
   let audioLevelSm = 0;
-  let qualityState = { dynScale: perfTier122 === 'low' ? 0.7 : 1, dynPost: perfTier122 === 'low' ? false : true, dynShadows: true, dynRefl: perfTier122 !== 'low', fpsEma: 60, adaptTimer: 0 }; // v7.8: dynRefl — плановое отражение сцены (вторая отрисовка)
+  let qualityState = { dynScale: perfTier122 === 'low' ? 0.7 : 1, dynPost: true, dynShadows: true, dynRefl: perfTier122 !== 'low', fpsEma: 60, adaptTimer: 0, lowFpsWindows: 0, highFpsWindows: 0 };
   const PerfManager122 = { // v7.16 (аудит-2027 §13): формальный PerformanceManager-фасад над тирами perfTier122 и адаптером adaptiveStep
     tier: () => perfTier122,
-    snapshot: () => ({ tier: perfTier122, gpu: (window.__perfTier122 || {}).gpu || '', cores: (window.__perfTier122 || {}).cores || 0, mem: (window.__perfTier122 || {}).mem || 0, quality: effectiveQuality, dynScale: +qualityState.dynScale.toFixed(2), dynPost: qualityState.dynPost, dynShadows: qualityState.dynShadows, dynRefl: qualityState.dynRefl, fpsEma: Math.round(qualityState.fpsEma), crowd: window.__heroCrowd122 || null, maxAniso: (renderer && renderer.capabilities) ? renderer.capabilities.getMaxAnisotropy() : 0 })
+    snapshot: () => ({ tier: perfTier122, gpu: (window.__perfTier122 || {}).gpu || '', cores: (window.__perfTier122 || {}).cores || 0, mem: (window.__perfTier122 || {}).mem || 0, quality: effectiveQuality, dynScale: +qualityState.dynScale.toFixed(2), dynPost: postPass, dynShadows: !!(renderer && renderer.shadowMap.enabled), dynRefl: qualityState.dynRefl, fpsEma: qualityState.fpsEma > 0.1 ? Math.round(qualityState.fpsEma) : null, frameTimeMs: qualityState.fpsEma > 0.1 ? +(1000 / qualityState.fpsEma).toFixed(1) : null, crowd: window.__heroCrowd122 || null, maxAniso: (renderer && renderer.capabilities) ? renderer.capabilities.getMaxAnisotropy() : 0 })
   };
   try { window.__galPerf122 = PerfManager122; } catch (e) {}
   /* ================= экспонаты ================= */
@@ -463,11 +456,7 @@
   let _v1 = null, _v2 = null, _v3 = null, _q1 = null, _e1 = null, _c1 = null, _c2 = null;
   const DARK_FOG = null; // инициализируются в initThree (нужен THREE.Color)
   let fogDark = null, fogLight = null;
-  const PRESETS = {
-    ultra: { dpr: 2.5, shadows: true, shadowSize: 4096, post: true, samples: 8, particles: 20000 }, // v7.18 MAX MODE (particles клампится построенным числом)
-    high: { dpr: 1.75, shadows: true, shadowSize: 1024, post: true, samples: 2, particles: 5200 },
-    mobile: { dpr: 1.4, shadows: false, shadowSize: 0, post: false, samples: 0, particles: 2600 },
-  };
+  const PRESETS = window.GalGraphics.presets;
 
   /* --- параметрическое сечение зала: центр, ширина, высота и глубина ниш меняются по маршруту --- */
   function sectionAt(z) {
@@ -1639,7 +1628,7 @@
       if (c.w > distMaxInfl) distMaxInfl = c.w;
     }
     if (distGeo) {
-      const frac = effectiveQuality === 'mobile' ? 0.38 : (effectiveQuality === 'ultra' ? 1.0 : 0.72);
+      const frac = effectiveQuality === 'low' ? 0.38 : (effectiveQuality === 'ultra' ? 1.0 : 0.72);
       distGeo.setDrawRange(0, Math.floor(distTotal * frac));
     }
   }
@@ -5862,7 +5851,7 @@ function updateCrowd() {
     if (qualityState.dynRefl === false) { if (waterMat.uniforms.uUseRefl) waterMat.uniforms.uUseRefl.value = 0; return; } // v7.8
     try {
       const nearWater = camera.position.z > 116 && camera.position.z < 174 && Math.abs(camera.position.y) < 9;
-      if (effectiveQuality === 'mobile' || !nearWater || cityFactor(camera.position.z) < 0.15) {
+      if (effectiveQuality === 'low' || !nearWater || cityFactor(camera.position.z) < 0.15) {
         waterMat.uniforms.uUseRefl.value = 0;
         return;
       }
@@ -6897,7 +6886,7 @@ function updateBeatAudio(dt) {
     const preset = PRESETS[effectiveQuality];
     let dpr = Math.min(window.devicePixelRatio || 1, preset.dpr);
     if (capDprMoving) dpr = Math.min(dpr, 1.5); // патч33: при движении режем разрешение
-    if (effectiveQuality === 'mobile' && w < 760) dpr = Math.min(dpr, 1.35);
+    if (effectiveQuality === 'low' && w < 760) dpr = Math.min(dpr, 1.35);
     if (mobileLite) dpr = Math.min(dpr, 1.25); // патч52: главный рычаг FPS на мобильных
     dpr *= qualityState.dynScale;
     renderer.setPixelRatio(dpr);
@@ -6923,13 +6912,16 @@ function updateBeatAudio(dt) {
     needsRt = true;
   }
   function applyQuality(q) {
-    effectiveQuality = q;
+    effectiveQuality = window.GalGraphics.normalizePreference(q);
+    if (effectiveQuality === 'auto') effectiveQuality = detectQuality();
+    qualityState.lowFpsWindows = 0;
+    qualityState.highFpsWindows = 0;
     if (!renderer) return;
-    const P = PRESETS[q];
+    const P = PRESETS[effectiveQuality];
     qualityState.dynScale = 1;
     qualityState.dynPost = true;
     qualityState.dynShadows = true;
-    qualityState.dynRefl = perfTier122 !== 'low'; // v7.8 (mid/low стартуют без отражения — см. initThree override)
+    qualityState.dynRefl = perfTier122 !== 'low';
     const wantShadow = !mobileLite && P.shadows && qualityState.dynShadows; // патч52: на мобильных shadowmap выключен (контактные пятна и AO остаются)
     if (renderer.shadowMap.enabled !== wantShadow) {
       renderer.shadowMap.enabled = wantShadow;
@@ -6955,18 +6947,19 @@ function updateBeatAudio(dt) {
   }
   function adaptiveStep() {
     qualityState.adaptTimer = 0;
-    return; // v7.18 MAX MODE: адаптивная деградация отключена — качество не режем никогда
-    const degradeCrowd = () => { // v7.9: одноразовая урезка геометрии толпы, если FPS не поднялся ничем
-      if (!window.__heroCrowdMesh122 || !window.__decimateHero122 || !window.__heroSkeleton || qualityState._crowdDegraded) return;
-      qualityState._crowdDegraded = true;
-      try { const cm = window.__heroCrowdMesh122; const curT = Math.round(cm.geometry.index.count / 3); const ng = window.__decimateHero122(window.__heroSkeleton.mesh.geometry, Math.max(4200, Math.round(curT * 0.55))); if (window.__heroCrowdSeeds122) ng.setAttribute('aSeed', new THREE.InstancedBufferAttribute(window.__heroCrowdSeeds122, 1)); const og = cm.geometry; cm.geometry = ng; og.dispose(); } catch (e) {}
-    };
     const fps = qualityState.fpsEma;
-    if (fps < 42) {
-      if (effectiveQuality === 'mobile') { // v7.9: раньше mobile полностью пропускал адаптив — на слабых ноутах толпа не урезалась никогда
-        if (qualityState.dynScale > 0.52) { qualityState.dynScale = Math.max(0.5, qualityState.dynScale * 0.85); resize(); }
-        else degradeCrowd();
-      } else if (qualityState.dynScale > 0.62) { qualityState.dynScale = Math.max(0.6, qualityState.dynScale * 0.85); resize(); }
+    if (fps < 45) {
+      qualityState.lowFpsWindows++;
+      qualityState.highFpsWindows = 0;
+      if (quality === 'auto' && effectiveQuality !== 'low' && qualityState.lowFpsWindows >= 2) {
+        applyQuality(window.GalGraphics.stepProfile(effectiveQuality, 1));
+        return;
+      }
+      const floor = effectiveQuality === 'low' ? 0.5 : 0.62;
+      if (qualityState.dynScale > floor) {
+        qualityState.dynScale = Math.max(floor, qualityState.dynScale * 0.85);
+        resize();
+      }
       else if (qualityState.dynShadows) {
         qualityState.dynShadows = false;
         renderer.shadowMap.enabled = false;
@@ -6974,23 +6967,100 @@ function updateBeatAudio(dt) {
         scene.traverse(o => { if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => { m.needsUpdate = true; }); });
       } else if (qualityState.dynRefl !== false) { qualityState.dynRefl = false; } // v7.8: отражение — целый второй рендер сцены
       else if (qualityState.dynPost) { qualityState.dynPost = false; applyRenderMode(); resize(); }
-      else degradeCrowd();
-    } else if (fps > 57 && qualityState.dynScale < 1 && effectiveQuality !== 'mobile') {
-      qualityState.dynScale = Math.min(1, qualityState.dynScale * 1.08);
-      resize();
+    } else if (fps > 58) {
+      qualityState.highFpsWindows++;
+      qualityState.lowFpsWindows = 0;
+      if (quality === 'auto' && effectiveQuality !== 'ultra' && qualityState.highFpsWindows >= 6) {
+        applyQuality(window.GalGraphics.stepProfile(effectiveQuality, -1));
+        return;
+      }
+      if (qualityState.dynScale < 1 && effectiveQuality !== 'low') {
+        qualityState.dynScale = Math.min(1, qualityState.dynScale * 1.08);
+        resize();
+      }
+    } else {
+      qualityState.lowFpsWindows = 0;
+      qualityState.highFpsWindows = 0;
     }
+  }
+
+  function showGraphicsFallback(message) {
+    const panel = document.getElementById('gal-nogl');
+    const messageEl = document.getElementById('gal-fallback-message');
+    const list = document.getElementById('gal-fallback-exhibits');
+    if (!panel || !list) return;
+    if (messageEl && message) messageEl.textContent = message;
+    list.replaceChildren();
+    const safeLocalUrl = value => {
+      if (!value) return '';
+      try {
+        const url = new URL(value, location.href);
+        return url.origin === location.origin && (url.protocol === 'https:' || url.protocol === 'http:') ? url.href : '';
+      } catch (e) { return ''; }
+    };
+    const releases = ((window.RR.state && window.RR.state.releases) || [])
+      .filter(release => release.isPublished !== false)
+      .slice()
+      .sort((a, b) => (a.sortOrder || 999) - (b.sortOrder || 999) || String(a.title || '').localeCompare(String(b.title || '')));
+    for (const release of releases) {
+      const card = document.createElement('article');
+      card.className = 'gal-fallback-card';
+      const imageUrl = safeLocalUrl(release.coverUrl);
+      if (imageUrl) {
+        const image = document.createElement('img');
+        image.src = imageUrl;
+        image.alt = '';
+        image.loading = 'lazy';
+        card.appendChild(image);
+      }
+      const meta = document.createElement('div');
+      const title = document.createElement('h2');
+      title.textContent = release.title || 'Без названия';
+      const artist = document.createElement('p');
+      artist.textContent = release.artist || release.world || '';
+      meta.append(title, artist);
+      card.appendChild(meta);
+      const track = (release.tracks || []).find(item => safeLocalUrl(item.audioUrl));
+      if (track) {
+        const audio = document.createElement('audio');
+        audio.controls = true;
+        audio.preload = 'none';
+        audio.src = safeLocalUrl(track.audioUrl);
+        audio.setAttribute('aria-label', 'Слушать: ' + (release.title || track.title || 'релиз'));
+        card.appendChild(audio);
+      }
+      list.appendChild(card);
+    }
+    if (!releases.length) {
+      const empty = document.createElement('p');
+      empty.className = 'gal-fallback-empty';
+      empty.textContent = 'Загружаем каталог. Если он не появился, обновите страницу или откройте раздел «Музыка».';
+      list.appendChild(empty);
+    }
+    panel.hidden = false;
   }
 
   function initThree() {
     renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, powerPreference: 'high-performance', stencil: false });
     if (!renderer) throw new Error('renderer failed');
+    if (!renderer.capabilities.isWebGL2) throw new Error('WebGL 2 is unavailable');
     canvas.addEventListener('webglcontextlost', e => {
       e.preventDefault(); threeReady = false;
-      const n = document.getElementById('gal-nogl'); if (n) n.hidden = false;
+      showGraphicsFallback('Графический контекст временно потерян. Музыку можно слушать ниже; при восстановлении сцены обновите страницу.');
     });
     canvas.addEventListener('webglcontextrestored', () => {
-      threeReady = true;
-      const n = document.getElementById('gal-nogl'); if (n) n.hidden = true;
+      try {
+        renderer.resetState();
+        needsRt = true;
+        applyRenderMode();
+        resize();
+        threeReady = true;
+        const n = document.getElementById('gal-nogl'); if (n) n.hidden = true;
+      } catch (err) {
+        threeReady = false;
+        console.error('Не удалось восстановить графическую сцену:', err);
+        showGraphicsFallback('Не удалось восстановить 3D-сцену. Музыка и работы доступны ниже.');
+      }
     });
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -7073,7 +7143,7 @@ function updateBeatAudio(dt) {
     }
     applyQuality(effectiveQuality);
     if (perfTier122 === 'low') { qualityState.dynScale = 0.7; qualityState.dynPost = false; qualityState.dynRefl = false; applyRenderMode(); resize(); } // v7.8 слабый GPU/ЦП
-    else if (perfTier122 === 'mid') { qualityState.dynRefl = false; } // v7.8 средний: без второй отрисовки сцены в отражение
+    else if (perfTier122 === 'medium') { qualityState.dynRefl = false; }
     const pp0 = pathPoseAt(scrollS);
     camera.position.copy(pp0.pos);
     camera.quaternion.setFromEuler(_e1.set(cam.pitch + (mode === 'scroll' ? pp0.pitch : 0), Math.PI + (mode === 'scroll' ? pp0.yaw + cam.yaw : cam.yaw), 0, 'YXZ'));
@@ -7289,7 +7359,7 @@ function updateBeatAudio(dt) {
       }
       if (!ex.texRequested && ex.requestTexture && ex.group && camera) {
         const dNow = ex.group.position.distanceTo(camera.position);
-        if (dNow < (effectiveQuality === 'mobile' ? 30 : 48)) ex.requestTexture();
+        if (dNow < (effectiveQuality === 'low' ? 30 : 48)) ex.requestTexture();
       }
       if (ex.material) {
         const un = ex.material.uniforms;
@@ -7443,10 +7513,11 @@ function updateClubLights(t) { // патч47: клубный свет в бит 
   function loop(t) {
     if (!running) return;
     raf = requestAnimationFrame(loop);
-    const dt = clamp((t - lastT) / 1000 || 0.016, 0.001, 0.05);
+    const measuredDt = Math.max(0.001, (t - lastT) / 1000 || 0.016);
+    const dt = clamp(measuredDt, 0.001, 0.05);
     lastT = t;
     elapsed += dt;
-    if (dt > 0) qualityState.fpsEma += (1 / dt - qualityState.fpsEma) * 0.04;
+    qualityState.fpsEma += (1 / measuredDt - qualityState.fpsEma) * (1 - Math.exp(-measuredDt / 1.5));
     qualityState.adaptTimer += dt;
     if (qualityState.adaptTimer > 2.5 && threeReady) adaptiveStep();
     if (threeReady && !introDone) { threeElapsed += dt; if (threeElapsed >= 3.2) { introDone = true; introActive = false; } }
@@ -7619,7 +7690,15 @@ function updateClubLights(t) { // патч47: клубный свет в бит 
     });
     window.addEventListener('keyup', e => { keys[(e.key || '').toLowerCase()] = false; keys['shift'] = e.shiftKey; });
     window.addEventListener('resize', () => { if (threeReady) resize(); });
-    document.addEventListener('visibilitychange', () => { if (!document.hidden && running && !raf) { lastT = performance.now(); raf = requestAnimationFrame(loop); } });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        if (raf) cancelAnimationFrame(raf);
+        raf = null;
+      } else if (running && !raf) {
+        lastT = performance.now();
+        raf = requestAnimationFrame(loop);
+      }
+    });
     const ev = document.getElementById('exhibit-view');
     if (ev) ev.addEventListener('pointermove', e => {
       const img = document.getElementById('ex-img');
@@ -7644,8 +7723,9 @@ function updateClubLights(t) { // патч47: клубный свет в бит 
         '<button class="btn sm" data-q="auto" type="button">Авто</button>' +
         '<button class="btn sm" data-q="ultra" type="button">Ultra</button>' +
         '<button class="btn sm" data-q="high" type="button">High</button>' +
-        '<button class="btn sm" data-q="mobile" type="button">Mobile</button></div>' +
-        '<div class="f-hint">Ultra — тени 2048, HDR-постобработка и максимум частиц; High — сбалансировано; Mobile — облегчённая сцена для телефонов. При просадке FPS качество само снизится по шагам.</div></div>' +
+        '<button class="btn sm" data-q="medium" type="button">Medium</button>' +
+        '<button class="btn sm" data-q="low" type="button">Low</button></div>' +
+        '<div class="f-hint">Авто выбирает профиль по возможностям устройства и меняет его по измеренной частоте кадров. Ultra, High, Medium и Low можно выбрать вручную; старый профиль Mobile считается Low.</div></div>' +
         '</div>',
       footer: '<button class="btn ghost sm" id="gs-close" type="button">Готово</button>',
     });
@@ -7664,7 +7744,7 @@ function updateClubLights(t) { // патч47: клубный свет в бит 
     $$('[data-q]', win.bodyEl).forEach(b => b.addEventListener('click', () => {
       quality = b.getAttribute('data-q');
       try { localStorage.setItem('gal_quality3', quality); } catch (e) { /* ignore */ }
-      effectiveQuality = quality === 'auto' ? 'ultra' : quality; // патч28
+      effectiveQuality = window.GalGraphics.selectProfile(quality, perfTier122);
       if (threeReady) applyQuality(effectiveQuality);
       mark();
     }));
@@ -7715,8 +7795,7 @@ function updateClubLights(t) { // патч47: клубный свет в бит 
     }).catch(err => {
       threeReady = false;
       console.error('WebGL/Three.js недоступен, показан fallback:', err);
-      const n = document.getElementById('gal-nogl');
-      if (n) n.hidden = false;
+      showGraphicsFallback('3D-сцена недоступна в этом браузере. Музыку и работы можно открыть ниже.');
       const ld2 = document.getElementById('gal-loader'); if (ld2) ld2.classList.add('done');
     });
   }
@@ -7779,8 +7858,8 @@ function updateClubLights(t) { // патч47: клубный свет в бит 
       return { status: GalPlayer.status, kind: c ? c.kind : null, title: c ? c.title : null, ready: GalPlayer.scReady, dur: c && c.kind === 'sc' ? GalPlayer.scDuration : (GalPlayer.audio ? GalPlayer.audio.duration : 0) };
     },
     setQuality(q) {
-      quality = q;
-      effectiveQuality = q === 'auto' ? detectQuality() : q;
+      quality = window.GalGraphics.normalizePreference(q);
+      effectiveQuality = window.GalGraphics.selectProfile(quality, perfTier122);
       if (threeReady) applyQuality(effectiveQuality);
     },
     isOpen: () => running,

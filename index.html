@@ -54,7 +54,13 @@
     <button type="button" class="gal-dpad-btn gal-dpad-down" data-dir="down" aria-label="Назад">▼</button>
   </div>
   <div id="gal-player" hidden></div>
-  <div id="gal-nogl" hidden>Ваш браузер не поддерживает WebGL — галерея недоступна на этом устройстве. Музыка и информация о проекте — в разделах выше.</div>
+  <div id="gal-nogl" hidden role="region" aria-labelledby="gal-fallback-title">
+    <div class="gal-fallback">
+      <h1 id="gal-fallback-title">Музыкальная галерея</h1>
+      <p id="gal-fallback-message">3D-сцена недоступна, но музыка и работы проекта доступны ниже.</p>
+      <div id="gal-fallback-exhibits" class="gal-fallback-exhibits"></div>
+    </div>
+  </div>
   <div id="gal-sc-host" aria-hidden="true"></div>
 </section>
 
@@ -90,6 +96,7 @@
 <script src="js/seed-data.js"></script>
 <script src="js/core.js"></script>
 <script src="js/site.js"></script>
+<script src="js/graphics-config.js"></script>
 <script src="js/gallery.js"></script>
 <script>setTimeout(function(){var t=document.getElementById('gal-loader-text');var l=document.getElementById('gal-loader');if(t&&l&&!l.classList.contains('done')){t.textContent='Почти готово — сцена тяжёлая, подожди ещё немного…';}},7000);</script>
 <script src="js/admin.js"></script>
