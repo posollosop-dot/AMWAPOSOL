@@ -33,8 +33,7 @@
     if (coarse && small) return 'mobile';
     if (perfTier122 === 'low') return 'mobile'; // v7.8
     if (perfTier122 === 'mid') return 'high';
-    if ((navigator.hardwareConcurrency || 4) >= 8) return 'ultra';
-    return 'high';
+    return 'ultra'; // v7.18 MAX MODE: авто = всегда ultra
   }
   let quality = 'auto';
   try { quality = localStorage.getItem('gal_quality3') || 'auto'; } catch (e) { /* ignore */ }
@@ -51,7 +50,8 @@
       let tier = 'high';
       if (weakGpu || cores <= 4 || mem <= 3) tier = 'low'; else if (cores <= 6 || mem <= 5) tier = 'mid';
       if (coarse && tier === 'high') tier = 'mid';
-      try { window.__perfTier122 = { tier: tier, gpu: gpu, cores: cores, mem: mem }; } catch (e) {}
+      const detectedTier122 = tier; tier = 'high'; // v7.18 MAX MODE: железо считаем мощным без ограничений; реальный детект сохранён в detected
+      try { window.__perfTier122 = { tier: tier, detected: detectedTier122, gpu: gpu, cores: cores, mem: mem }; } catch (e) {}
       return tier;
     } catch (e) { return 'high'; }
   })();
@@ -69,6 +69,11 @@
   let pinchDist = 0;
   let audioLevelSm = 0;
   let qualityState = { dynScale: perfTier122 === 'low' ? 0.7 : 1, dynPost: perfTier122 === 'low' ? false : true, dynShadows: true, dynRefl: perfTier122 !== 'low', fpsEma: 60, adaptTimer: 0 }; // v7.8: dynRefl — плановое отражение сцены (вторая отрисовка)
+  const PerfManager122 = { // v7.16 (аудит-2027 §13): формальный PerformanceManager-фасад над тирами perfTier122 и адаптером adaptiveStep
+    tier: () => perfTier122,
+    snapshot: () => ({ tier: perfTier122, gpu: (window.__perfTier122 || {}).gpu || '', cores: (window.__perfTier122 || {}).cores || 0, mem: (window.__perfTier122 || {}).mem || 0, quality: effectiveQuality, dynScale: +qualityState.dynScale.toFixed(2), dynPost: qualityState.dynPost, dynShadows: qualityState.dynShadows, dynRefl: qualityState.dynRefl, fpsEma: Math.round(qualityState.fpsEma), crowd: window.__heroCrowd122 || null, maxAniso: (renderer && renderer.capabilities) ? renderer.capabilities.getMaxAnisotropy() : 0 })
+  };
+  try { window.__galPerf122 = PerfManager122; } catch (e) {}
   /* ================= экспонаты ================= */
   function playsOf(r) { const m = /(\d+)\s+прослуш/.exec(r.desc || ''); return m ? Number(m[1]) : 0; }
   // Слоты стен пещеры и городских билбордов: та же сетка зашита в кабинете владельца (placement экспоната).
@@ -459,7 +464,7 @@
   const DARK_FOG = null; // инициализируются в initThree (нужен THREE.Color)
   let fogDark = null, fogLight = null;
   const PRESETS = {
-    ultra: { dpr: 2, shadows: true, shadowSize: 2048, post: true, samples: 4, particles: 7600 },
+    ultra: { dpr: 2.5, shadows: true, shadowSize: 4096, post: true, samples: 8, particles: 20000 }, // v7.18 MAX MODE (particles клампится построенным числом)
     high: { dpr: 1.75, shadows: true, shadowSize: 1024, post: true, samples: 2, particles: 5200 },
     mobile: { dpr: 1.4, shadows: false, shadowSize: 0, post: false, samples: 0, particles: 2600 },
   };
@@ -2608,7 +2613,7 @@ function buildHeroSkeleton122(hp) {
   function makeHeroBoneMaps122() {
     if (!mkCanvas || !mkTex) return null;
     try {
-      const S6 = 1024;
+      const S6 = 1024; // v7.20: 2048 отклонены — CPU-генерация нормали вешает загрузку (проверено CDP, таймаут)
       // детерминированный RNG (стабильность билда/превью)
       let sd6 = 987654321;
       const rnd6 = () => { sd6 = (sd6 * 16807) % 2147483647; return sd6 / 2147483647; };
@@ -2745,7 +2750,7 @@ function buildHeroSkeleton122(hp) {
         aoG.fillStyle = gr; aoG.beginPath(); aoG.arc(x, y, r, 0, 6.283); aoG.fill();
       }
       function tex6(cv, srgb, rep) {
-        const t = mkTex(cv, !!srgb, 8);
+        const t = mkTex(cv, !!srgb, 16); // v7.16: анизотропия карт героя 8->16 (аудит-2027 §6)
         t.wrapS = t.wrapT = THREE.RepeatWrapping;
         if (rep) t.repeat.set(rep[0], rep[1]);
         return t;
@@ -2764,11 +2769,11 @@ function buildHeroSkeleton122(hp) {
     color: heroBoneMaps122 ? 0xffffff : new THREE.Color(0x8c8884), // v7: палитра §12 живёт в albedo, мультипликатор белый
     map: heroBoneMaps122 ? heroBoneMaps122.map : null,
     normalMap: heroBoneMaps122 ? heroBoneMaps122.normalMap : null,
-    normalScale: new THREE.Vector2(0.7, 0.7), // v6.1 мягче нормаль на плоских рёбрах
+    normalScale: new THREE.Vector2(0.9, 0.9), // v7.20: деталь 2048-карт читается сильнее; v6.1 была 0.7
     bumpMap: heroBoneMaps122 ? heroBoneMaps122.bumpMap : null,
-    bumpScale: 0.016,
+    bumpScale: 0.02, // v7.20
     roughnessMap: heroBoneMaps122 ? heroBoneMaps122.roughnessMap : null,
-    roughness: 0.85, metalness: 0.0, vertexColors: true, flatShading: false, side: THREE.DoubleSide, envMapIntensity: 0.38,
+    roughness: 0.85, metalness: 0.0, vertexColors: true, flatShading: false, side: THREE.DoubleSide, envMapIntensity: 0.55, // v7.20 MAX++: богаче IBL-отражения кости
     aoMap: heroBoneMaps122 ? heroBoneMaps122.aoMap : null,
     aoMapIntensity: 0.7
   });
@@ -3149,10 +3154,10 @@ function buildHeroSkeleton122(hp) {
       };
       const g = new THREE.PlaneGeometry(96, 84);
       const uv = g.attributes.uv;
-      if (uv && uv.setXY) for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 30, uv.getY(i) * 26);
+      if (uv && uv.setXY) for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 46, uv.getY(i) * 40); // v7.17: мельче тексель площади — резче камень
       const ground = new THREE.Mesh(g, new THREE.MeshStandardMaterial({
         map: stoneMaps.map, normalMap: stoneMaps.normalMap, roughnessMap: stoneMaps.roughnessMap,
-        color: 0x4c4a45, roughness: 0.75, metalness: 0.0, envMapIntensity: 0.85,
+        color: 0x4c4a45, roughness: 0.82, metalness: 0.0, envMapIntensity: 0.5, // v7.17: площадь не выбивается в розово-белое
         aoMap: cityNoiseTexture(), aoMapIntensity: 0.35, bumpMap: cityNoiseTexture(), bumpScale: 0.15,
       }));
       ground.rotation.x = -Math.PI / 2;
@@ -3518,7 +3523,7 @@ function buildHeroSkeleton122(hp) {
       d.castShadow = true;
       const screenTex = new THREE.TextureLoader().load('media/posolosop/posoloson_backdrop.png', t93 => { try { console.log('LED_ARTWORK_LOADED:', t93.image.width, t93.image.height); } catch (e93l) {} }); // патч96: арт экрана, лог загрузки по ТЗ
       screenTex.colorSpace = THREE.SRGBColorSpace;
-      screenTex.anisotropy = 8; // патч96: ТЗ — anisotropy 8
+      screenTex.anisotropy = 16; // v7.17 // патч96: ТЗ — anisotropy 8
       screenTex.minFilter = THREE.LinearMipmapLinearFilter; // патч96: ТЗ — мип-фильтр
       const fascia = new THREE.Mesh(new THREE.PlaneGeometry(16.6, 0.85),
         new THREE.MeshBasicMaterial({ map: screenTex, color: 0x777777 }));
@@ -3629,11 +3634,11 @@ function buildHeroSkeleton122(hp) {
         fbox(S, 1.3, 0.85, 0.65, ap[0], 1.52, 3.4, deckMat);
       });
       // патч91: статичная пара конусов удалена — лучи теперь у 8 moving-heads выше
-      const spot = new THREE.SpotLight(0xffe6c0, 150, 44, 0.34, 0.6, 1.6);
+      const spot = new THREE.SpotLight(0xffe6c0, 105, 48, 0.42, 0.9, 1.4) // v7.17: мягче/шире/без горячего пятна;
       spot.position.set(0, 8.4, -3.5);
       spot.target.position.set(0, 1.6, -1.0);
       S.add(spot); S.add(spot.target);
-      clubLights.spots.push(spot); spot.userData.base = 150; spot.userData.clubMix = 0.62; // патч47
+      clubLights.spots.push(spot); spot.userData.base = 105; spot.userData.clubMix = 0.62; // патч47
     })();
     /* --- исполнитель: нейтральный плейсхолдер до получения фотографий пользователя --- */
     (function performer() {
@@ -4276,16 +4281,15 @@ function buildHeroSkeleton122(hp) {
       })();
       const isMob = window.innerWidth < 760 || (navigator.userAgent && /Mobi|Android/i.test(navigator.userAgent));
       const persons = [];
-      { // v7.11: толпа только перед сценой — ровно 200 слотов равномерной сеткой; ряды вдоль дорожки (фаны у ковра) и городские ходоки убраны по заказу владельца
+      { // v7.11: толпа только перед сценой — ровно 120 слотов равномерной сеткой, центр без прохода; ряды вдоль дорожки (фаны у ковра) и городские ходоки убраны по заказу владельца
         const frontSlots111 = [];
         for (let z = 84.8; z < 89.9; z += 0.5) { // v7.12: перед новой позицией сцены
           for (let xo = -9; xo <= 9; xo += 0.5) {
-            if (Math.abs(xo) < 1.15) continue; // центральный проход камеры к сцене
             frontSlots111.push({ xo: xo, z: z });
           }
         }
-        const frontStep111 = frontSlots111.length / 200;
-        for (let k = 0; k < 200; k++) {
+        const frontStep111 = frontSlots111.length / 120; // v7.19: всего 120 скелетов
+        for (let k = 0; k < 120; k++) {
           const sl111 = frontSlots111[Math.min(frontSlots111.length - 1, Math.floor(k * frontStep111))];
           const s111 = sectionAt(sl111.z);
           persons.push({
@@ -4983,7 +4987,7 @@ function buildHeroSkeleton122(hp) {
         grd32.addColorStop(1, 'rgba(120,20,40,0)');
         gg32.fillStyle = grd32; gg32.fillRect(0, 0, 128, 128);
         const glowGeo = mergeParts([{ geo: new THREE.CircleGeometry(0.62, 20), rx: -Math.PI / 2 }]);
-        glowMesh = new THREE.InstancedMesh(glowGeo, new THREE.MeshBasicMaterial({ map: canvasTex(glowCv, true, 4), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.30 }), persons.length); // патч48: пятна под ногами приглушены
+        glowMesh = new THREE.InstancedMesh(glowGeo, new THREE.MeshBasicMaterial({ map: canvasTex(glowCv, true, 4), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.13 }), persons.length) // v7.17: свечение ног тише — пол не розовеет; // патч48: пятна под ногами приглушены
         glowMesh.renderOrder = 2; glowMesh.frustumCulled = false;
         cityGroup.add(glowMesh);
         persons.forEach((p, i) => { p.glowIdx = i; });
@@ -5045,7 +5049,7 @@ function buildHeroSkeleton122(hp) {
         ag2.fillRect(0, 0, 64, 64);
         const aoTexC = canvasTex(aoCv2, false, 4);
         const aoMeshC = new THREE.InstancedMesh(new THREE.CircleGeometry(0.44, 14),
-          new THREE.MeshBasicMaterial({ map: aoTexC, transparent: true, depthWrite: false }), Math.max(1, persons.length));
+          new THREE.MeshBasicMaterial({ map: aoTexC, transparent: true, depthWrite: false, opacity: 0.5 }), Math.max(1, persons.length));
         const dAO = new THREE.Object3D();
         crowdAO = aoMeshC;
         persons.forEach((p, i) => {
@@ -5057,7 +5061,7 @@ function buildHeroSkeleton122(hp) {
         });
         aoMeshC.instanceMatrix.needsUpdate = true;
         aoMeshC.renderOrder = 1;
-        cityGroup.add(aoMeshC); aoMeshC.visible = false; // патч32: AO-пятна скрыты в пользу световых пятен
+        cityGroup.add(aoMeshC); aoMeshC.visible = true; // v7.17: контактные AO-тени толпы включены // патч32: AO-пятна скрыты в пользу световых пятен
       }
     })();
     try { // патч122 v3: heroSkeleton на фронт-ряду у красной дорожки — инспекционная точка перед батч-инстансингом в толпу
@@ -5174,10 +5178,10 @@ function buildHeroSkeleton122(hp) {
     }
     try { // патч122 v7.0: герой v7 на ВСЕ слоты толпы — InstancedMesh на матрицах ghostMesh (общий instanceMatrix: ходоки двигаются синхронно)
       if (heroSkeleton122 && ghostMesh && crowdPersons && crowdPersons.length) { // v7.13: persons вне области видимости — был ReferenceError, работала ghost-толпа
-        const lodGeo122 = decimateHero122(heroSkeleton122.mesh.geometry, 4200 /* v7.15: таргеты 750/1800 ломали децимацию (фрагменты вместо тел); толпа теперь 200 — 4200 всем */); // v7.1 crowd LOD: защищённые фичи (фактически ~3986 tris, замер в Node/браузере)
+        const lodGeo122 = decimateHero122(heroSkeleton122.mesh.geometry, 18000 /* v7.20 MAX++; v7.18 MAX MODE; v7.15: таргеты 750/1800 ломали децимацию (фрагменты вместо тел); толпа теперь 200 — 4200 всем */); // v7.1 crowd LOD: защищённые фичи (фактически ~3986 tris, замер в Node/браузере)
         const seedArr122 = new Float32Array(crowdPersons.length);
         for (let i = 0; i < crowdPersons.length; i++) { const sv = (i + 1) * 0.61803398875; seedArr122[i] = sv - Math.floor(sv); }
-        const CROWD_KEEP122 = 200; // v7.11: ровно 200 скелетов перед сценой; persons теперь только фронт (выборка = все)
+        const CROWD_KEEP122 = 120; // v7.19: 120 скелетов перед сценой, центр заполнен (без прохода)
         const sel122 = []; const selSeed122 = new Float32Array(Math.min(CROWD_KEEP122, crowdPersons.length));
         if (crowdPersons.length > CROWD_KEEP122) { const step122 = crowdPersons.length / CROWD_KEEP122; for (let k = 0; k < CROWD_KEEP122; k++) { const si122 = Math.min(crowdPersons.length - 1, Math.floor(k * step122)); sel122.push(si122); selSeed122[k] = seedArr122[si122]; } }
         else { for (let i = 0; i < crowdPersons.length; i++) { sel122.push(i); selSeed122[i] = seedArr122[i]; } }
@@ -5208,7 +5212,7 @@ function buildHeroSkeleton122(hp) {
             for (let _zi2122 = 0; _zi2122 < _zf122.length; _zi2122++) shader.fragmentShader = shader.fragmentShader.split(_zf122[_zi2122][0]).join(_zf122[_zi2122][1]);
           };
           crowdMat122.customProgramCacheKey = () => 'heroCrowdClean122';
-          try { const bm122 = heroSkeleton122.boneMaps; if (bm122 && bm122.map) { crowdMat122.emissiveMap = bm122.map; crowdMat122.emissive.setRGB(0.20, 0.185, 0.165); } crowdMat122.envMapIntensity = 1.15; } catch (e) {} // v7.13: кость читается и в темноте
+          try { const bm122 = heroSkeleton122.boneMaps; if (bm122 && bm122.map) { crowdMat122.emissiveMap = bm122.map; crowdMat122.emissive.setRGB(0.13, 0.12, 0.108); } crowdMat122.envMapIntensity = 0.9; } catch (e) {} // v7.13: кость читается и в темноте
         } catch (e) {}
         const heroCrowd122 = new THREE.InstancedMesh(lodGeo122, crowdMat122, sel122.length);
         heroCrowd122.frustumCulled = false; heroCrowd122.castShadow = false; heroCrowd122.receiveShadow = false;
@@ -5829,7 +5833,7 @@ function updateCrowd() {
     /* плановое отражение воды набережной: зеркальная камера + oblique clipping + проективная текстура */
   function setupPlanarReflection() {
     try {
-      reflRT = new THREE.WebGLRenderTarget(512, 512);
+      reflRT = new THREE.WebGLRenderTarget(1024, 1024); // v7.20 MAX++: плановое отражение 1024 (было 512)
       reflCam = new THREE.PerspectiveCamera(55, 1, 0.1, 280);
       reflTexMat = new THREE.Matrix4();
       if (waterMat && reflRT && reflRT.texture) waterMat.uniforms.uTex.value = reflRT.texture;
@@ -6818,12 +6822,14 @@ function updateBeatAudio(dt) {
         vec2 dirT = vec2(cos(ang), sin(ang));
         bloom += texture2D(tDiffuse, uv + dirT * px * 2.0).rgb;
         bloom += texture2D(tDiffuse, uv + dirT * px * 7.0).rgb;
+        bloom += texture2D(tDiffuse, uv + dirT * px * 16.0).rgb;
       }
-      bloom *= 0.125;
+      bloom *= 0.0833; // v7.20: 12 тэпов
       float lumB = dot(bloom, vec3(0.2126, 0.7152, 0.0722));
       float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
       col += bloom * smoothstep(1.15, 2.6, lumB) * uBloom; // патч48: порог селективного блума поднят (anti-clipping)
       col += bloom * smoothstep(1.1, 2.0, lum) * uHalation * 0.35; // патч48: гала-ореол приглушён
+      { vec3 blS = (texture2D(tDiffuse, uv + vec2(px.x * 2.0, 0.0)).rgb + texture2D(tDiffuse, uv - vec2(px.x * 2.0, 0.0)).rgb + texture2D(tDiffuse, uv + vec2(0.0, px.y * 2.0)).rgb + texture2D(tDiffuse, uv - vec2(0.0, px.y * 2.0)).rgb) * 0.25; col = max(col + (col - blS) * 0.42, vec3(0.0)); } // v7.17: unsharp-маска после блума, до ACES (только post-путь ultra/high)
       col = aces(col * uExposure);
       // колоргрейд: город холоднее и приглушённее, тени — сине-серые, света — тёплые, мягкая S-кривая
       float lum2 = dot(col, vec3(0.2126, 0.7152, 0.0722));
@@ -6927,9 +6933,11 @@ function updateBeatAudio(dt) {
     }
     applyRenderMode();
     resize();
+    if (q === 'ultra' && scene) { try { const ma122 = renderer.capabilities.getMaxAnisotropy(); scene.traverse(o => { const m = o.material; if (!m) return; (Array.isArray(m) ? m : [m]).forEach(mm => { ['map', 'bumpMap', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap'].forEach(k => { const t = mm[k]; if (t && t.anisotropy < ma122) { t.anisotropy = ma122; t.needsUpdate = true; } }); }); }); } catch (e) {} } // v7.20 MAX++: анизотропия всех карт на максимум GPU
   }
   function adaptiveStep() {
     qualityState.adaptTimer = 0;
+    return; // v7.18 MAX MODE: адаптивная деградация отключена — качество не режем никогда
     const degradeCrowd = () => { // v7.9: одноразовая урезка геометрии толпы, если FPS не поднялся ничем
       if (!window.__heroCrowdMesh122 || !window.__decimateHero122 || !window.__heroSkeleton || qualityState._crowdDegraded) return;
       qualityState._crowdDegraded = true;
@@ -7003,8 +7011,8 @@ function updateBeatAudio(dt) {
     keyLight.shadow.camera.left = -16; keyLight.shadow.camera.right = 16;
     keyLight.shadow.camera.top = 16; keyLight.shadow.camera.bottom = -16;
     keyLight.shadow.camera.near = 1; keyLight.shadow.camera.far = 60;
-    keyLight.shadow.bias = -0.0004;
-    keyLight.shadow.normalBias = 0.03;
+    keyLight.shadow.bias = -0.00015; // v7.20: острее контакт теней
+    keyLight.shadow.normalBias = 0.015; // v7.20
     keyLight.shadow.radius = 4;
     scene.add(keyLight); scene.add(keyLight.target);
     headLight = new THREE.SpotLight(0xffc4a3, 55, 46, 0.52, 0.55, 1.5);
