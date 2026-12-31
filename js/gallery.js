@@ -3240,22 +3240,22 @@ function buildHeroSkeleton122(hp) {
     /* --- Исаакиевский собор (главная визуальная ось финала) --- */
     (function cathedral() {
       cathedralGroup = new THREE.Group();
-      cathedralGroup.position.set(axisX, 0, 194); // v7.21: собор ближе и крупнее — купола видны над сценой
-      cathedralGroup.scale.set(1.18, 1.18, 1.18);
+      cathedralGroup.position.set(axisX, 0, 202); // v7.22: позиция/масштаб собора возвращены — колонны больше не закрывают LED-экран; увеличены только купола
+      cathedralGroup.scale.set(1.08, 1.08, 1.08);
       cityGroup.add(cathedralGroup);
       const cathSpot = new THREE.SpotLight(0xffd9a8, 210, 170, 0.34, 0.5, 1.4);
       cathSpot.position.set(axisX - 18, 4, 168);
-      cathSpot.target.position.set(axisX, 62, 194);
+      cathSpot.target.position.set(axisX, 62, 202);
       cityGroup.add(cathSpot); cityGroup.add(cathSpot.target);
       clubLights.spots.push(cathSpot); cathSpot.userData.base = 210; cathSpot.userData.clubMix = 0.38; // патч47
       const cathSpot2 = new THREE.SpotLight(0xffe2b8, 170, 170, 0.34, 0.55, 1.4);
       cathSpot2.position.set(axisX + 18, 4, 168);
-      cathSpot2.target.position.set(axisX, 62, 194);
+      cathSpot2.target.position.set(axisX, 62, 202);
       cityGroup.add(cathSpot2); cityGroup.add(cathSpot2.target);
       clubLights.spots.push(cathSpot2); cathSpot2.userData.base = 170; cathSpot2.userData.clubMix = 0.38; // патч47
       const cathRim = new THREE.SpotLight(0xcfe0ff, 260, 220, 0.42, 0.6, 1.3);
       cathRim.position.set(axisX + 34, 64, 232);
-      cathRim.target.position.set(axisX, 58, 194);
+      cathRim.target.position.set(axisX, 58, 202);
       cityGroup.add(cathRim); cityGroup.add(cathRim.target);
       clubLights.spots.push(cathRim); cathRim.userData.base = 260; cathRim.userData.clubMix = 0.5; // патч47
       [-11, 0, 11].forEach(ux => {
@@ -5194,6 +5194,7 @@ function buildHeroSkeleton122(hp) {
     try { // патч122 v7.0: герой v7 на ВСЕ слоты толпы — InstancedMesh на матрицах ghostMesh (общий instanceMatrix: ходоки двигаются синхронно)
       if (heroSkeleton122 && ghostMesh && crowdPersons && crowdPersons.length) { // v7.13: persons вне области видимости — был ReferenceError, работала ghost-толпа
         const lodGeo122 = decimateHero122(heroSkeleton122.mesh.geometry, 18000 /* v7.20 MAX++; v7.18 MAX MODE; v7.15: таргеты 750/1800 ломали децимацию (фрагменты вместо тел); толпа теперь 200 — 4200 всем */); // v7.1 crowd LOD: защищённые фичи (фактически ~3986 tris, замер в Node/браузере)
+        try { const lp122 = lodGeo122.attributes.position, ln122 = lodGeo122.attributes.normal; if (lp122 && ln122) { for (let vi122 = 0; vi122 < lp122.count; vi122++) { lp122.setXYZ(vi122, lp122.getX(vi122) + ln122.getX(vi122) * 0.007, lp122.getY(vi122) + ln122.getY(vi122) * 0.007, lp122.getZ(vi122) + ln122.getZ(vi122) * 0.007); } lp122.needsUpdate = true; } } catch (e) {} // v7.22: объём костям толпы — надув по нормалям +7мм, скелеты больше не ниточки
         const seedArr122 = new Float32Array(crowdPersons.length);
         for (let i = 0; i < crowdPersons.length; i++) { const sv = (i + 1) * 0.61803398875; seedArr122[i] = sv - Math.floor(sv); }
         const CROWD_KEEP122 = 270; // v7.21: 270 = 120 передних + 150 позади, центр заполнен
@@ -5227,7 +5228,7 @@ function buildHeroSkeleton122(hp) {
             for (let _zi2122 = 0; _zi2122 < _zf122.length; _zi2122++) shader.fragmentShader = shader.fragmentShader.split(_zf122[_zi2122][0]).join(_zf122[_zi2122][1]);
           };
           crowdMat122.customProgramCacheKey = () => 'heroCrowdClean122';
-          try { const bm122 = heroSkeleton122.boneMaps; if (bm122 && bm122.map) { crowdMat122.emissiveMap = bm122.map; crowdMat122.emissive.setRGB(0.13, 0.12, 0.108); } crowdMat122.envMapIntensity = 0.9; } catch (e) {} // v7.13: кость читается и в темноте
+          try { const bm122 = heroSkeleton122.boneMaps; if (bm122 && bm122.map) { crowdMat122.emissiveMap = bm122.map; crowdMat122.emissive.setRGB(0.16, 0.148, 0.132); } crowdMat122.envMapIntensity = 0.9; } catch (e) {} // v7.13: кость читается и в темноте
         } catch (e) {}
         const heroCrowd122 = new THREE.InstancedMesh(lodGeo122, crowdMat122, sel122.length);
         heroCrowd122.frustumCulled = false; heroCrowd122.castShadow = false; heroCrowd122.receiveShadow = false;
@@ -7467,7 +7468,7 @@ function updateClubLights(t) { // патч47: клубный свет в бит 
       updateCityAudio(dt);
       updateBeatAudio(dt); // патч38: анализатор битов в каждый кадр
       updateCrowd();
-      try { const selS122 = window.__crowdSel122, ghS122 = window.__ghostMesh122; if (selS122 && ghS122) { const tgts122 = [window.__heroCrowdMesh122, window.__heroSignCrowdMesh122, window.__heroFlameCrowdMesh122, window.__glowMesh122].filter(Boolean); for (let ti = 0; ti < tgts122.length; ti++) { const tm122 = tgts122[ti]; const dstA122 = tm122.instanceMatrix.array; const srcA122 = (tm122 === window.__glowMesh122) ? dstA122 : ghS122.instanceMatrix.array; for (let k = 0; k < selS122.length; k++) { const so122 = selS122[k] * 16, do122 = k * 16; if (tm122 !== window.__glowMesh122 || so122 !== do122) for (let j = 0; j < 16; j++) dstA122[do122 + j] = srcA122[so122 + j]; if (tm122 === window.__heroSignCrowdMesh122 && window.__crowdSignMask122 && !window.__crowdSignMask122[k]) { dstA122[do122] = 0; dstA122[do122 + 1] = 0; dstA122[do122 + 2] = 0; dstA122[do122 + 4] = 0; dstA122[do122 + 5] = 0; dstA122[do122 + 6] = 0; dstA122[do122 + 8] = 0; dstA122[do122 + 9] = 0; dstA122[do122 + 10] = 0; } } tm122.instanceMatrix.needsUpdate = true; } } } catch (e) {} // v7.10: матрицы 400 выбранных слотов из ghost-буфера каждый кадр (ходоки/покачивание живут)
+      try { const selS122 = window.__crowdSel122, ghS122 = window.__ghostMesh122; if (selS122 && ghS122) { const tgts122 = [window.__heroCrowdMesh122, window.__heroSignCrowdMesh122, window.__heroFlameCrowdMesh122, window.__glowMesh122].filter(Boolean); for (let ti = 0; ti < tgts122.length; ti++) { const tm122 = tgts122[ti]; const dstA122 = tm122.instanceMatrix.array; const srcA122 = (tm122 === window.__glowMesh122) ? dstA122 : ghS122.instanceMatrix.array; for (let k = 0; k < selS122.length; k++) { const so122 = selS122[k] * 16, do122 = k * 16; if (tm122 !== window.__glowMesh122 || so122 !== do122) for (let j = 0; j < 16; j++) dstA122[do122 + j] = srcA122[so122 + j]; if (tm122 === window.__heroSignCrowdMesh122 && window.__crowdSignMask122 && !window.__crowdSignMask122[k]) { dstA122[do122] = 0; dstA122[do122 + 1] = 0; dstA122[do122 + 2] = 0; dstA122[do122 + 4] = 0; dstA122[do122 + 5] = 0; dstA122[do122 + 6] = 0; dstA122[do122 + 8] = 0; dstA122[do122 + 9] = 0; dstA122[do122 + 10] = 0; } if (tm122 === window.__heroCrowdMesh122) { dstA122[do122] *= 1.18; dstA122[do122 + 1] *= 1.18; dstA122[do122 + 2] *= 1.18; dstA122[do122 + 8] *= 1.18; dstA122[do122 + 9] *= 1.18; dstA122[do122 + 10] *= 1.18; } } tm122.instanceMatrix.needsUpdate = true; } } } catch (e) {} // v7.10: матрицы 400 выбранных слотов из ghost-буфера каждый кадр (ходоки/покачивание живут)
       renderFrame();
       if (!loop._ldHidden) { loop._ldHidden = true; try { const ld = document.getElementById('gal-loader'); if (ld) ld.classList.add('done'); window.__galReady = true; } catch (e) {} } // патч122 v7.7: лоадер снят после первого кадра
     }
