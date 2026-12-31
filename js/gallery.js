@@ -740,7 +740,7 @@
     runnerMatRef = runnerMat; // патч49: факелы подсвечивают ковёр через emissive
     const runner = new THREE.Mesh(rgeo, runnerMat);
     runner.receiveShadow = true;
-    scene.add(runner);
+    runner.visible = false; // v7.11: красная дорожка убрана по заказу владельца — полотно не добавляем в сцену
     // продолжение ковра от конца оболочки (z=158) прямо до подиума сцены (z=162,8)
     {
       const epos = [], ecol = [], euv = [], eidx = [];
@@ -762,7 +762,7 @@
       egeo.computeVertexNormals();
       const extRunner = new THREE.Mesh(egeo, runnerMat);
       extRunner.receiveShadow = true;
-      scene.add(extRunner);
+      extRunner.visible = false; // v7.11: продолжение ковра к подиуму тоже убрано
     { // патч48: контактная тень вдоль краёв ковра и линии стоек ограждения (пик затемнения по краю полотна ±1.7 м от оси, уходит под стойки)
       try {
         const shCv = makeCanvas(128, 16); const shg = shCv.getContext('2d');
@@ -787,7 +787,7 @@
           sgeo2.setIndex(sidx2);
           const strip2 = new THREE.Mesh(sgeo2, shMat);
           strip2.renderOrder = 2;
-          scene.add(strip2);
+          strip2.visible = false; // v7.11: контактные тени краёв ковра убраны вместе с ковром
         });
       } catch (e) { /* контактные тени не критичны */ }
     }
@@ -4275,60 +4275,27 @@ function buildHeroSkeleton122(hp) {
       })();
       const isMob = window.innerWidth < 760 || (navigator.userAgent && /Mobi|Android/i.test(navigator.userAgent));
       const persons = [];
-      for (let z = 156.8; z < 161.9; z += isMob ? 0.62 : 0.5) { // патч89: толпа не заходит на подиум (фронт z=162.75) — раньше цикл лез до 164.6 внутрь сцены
-        const s = sectionAt(z);
-        for (let xo = -11; xo <= 11; xo += isMob ? 0.6 : 0.5) {
-          if (srand() < (isMob ? 0.36 : 0.30)) continue;
-          if (Math.abs(xo) < 1.15) continue; // центральный проход камеры к сцене
-          const px = s.cx + xo + (srand() - 0.5) * 0.4;
-          const pz = z + (srand() - 0.5) * 0.45;
+      { // v7.11: толпа только перед сценой — ровно 200 слотов равномерной сеткой; ряды вдоль дорожки (фаны у ковра) и городские ходоки убраны по заказу владельца
+        const frontSlots111 = [];
+        for (let z = 156.8; z < 161.9; z += 0.5) {
+          for (let xo = -11; xo <= 11; xo += 0.5) {
+            if (Math.abs(xo) < 1.15) continue; // центральный проход камеры к сцене
+            frontSlots111.push({ xo: xo, z: z });
+          }
+        }
+        const frontStep111 = frontSlots111.length / 200;
+        for (let k = 0; k < 200; k++) {
+          const sl111 = frontSlots111[Math.min(frontSlots111.length - 1, Math.floor(k * frontStep111))];
+          const s111 = sectionAt(sl111.z);
           persons.push({
             v: (() => { const rv = srand(); return rv < 0.45 ? 0 : (rv < 0.70 ? 1 : (rv < 0.85 ? 2 : 3)); })(),
-            x: px, z: pz,
+            x: s111.cx + sl111.xo + (srand() - 0.5) * 0.4,
+            z: sl111.z + (srand() - 0.5) * 0.45,
             ry: srand() < 0.12 ? (srand() < 0.5 ? -1 : 1) * (0.9 + srand() * 0.7) : (srand() - 0.5) * 0.7,
             sY: 0.87 + srand() * 0.19, sXZ: 0.86 + srand() * 0.26,
             ph: srand() * 6.28, sp: 0.8 + srand() * 0.7,
           });
         }
-      }
-      for (let z = 86; z < 156; z += isMob ? 2.8 : 2.2) {
-        const s = sectionAt(z);
-        [-1, 1].forEach(side => {
-          if (srand() < 0.28) return;
-          const walking = srand() < 0.45;
-          const dirZ = srand() < 0.5 ? -1 : 1;
-          persons.push({
-            v: Math.floor(srand() * 4),
-            x: s.cx + side * (3.4 + srand() * 1.8), // тротуар у дорожки, не вплотную к фасадам
-            z: z + (srand() - 0.5) * 1.4,
-            ry: walking ? (dirZ > 0 ? 0 : Math.PI) + (srand() - 0.5) * 0.3 : (side < 0 ? Math.PI / 2 : -Math.PI / 2) + (srand() - 0.5) * 0.9,
-            sY: 0.87 + srand() * 0.19, sXZ: 0.86 + srand() * 0.26,
-            ph: srand() * 6.28, sp: 0.85 + srand() * 0.65,
-            city: true, walk: walking ? dirZ * (0.55 + srand() * 0.5) : 0, zMin: z - 6, zMax: z + 6, headYaw: 0, baseY: (side > 0 && z >= 132 && z <= 154) ? 0.05 : 0.14, // тротуар 0,14; набережная — асфальт
-          });
-        });
-      }
-      // --- фанаты вдоль красной дорожки: стоят вплотную, ликуют, головы следят за камерой на дорожке ---
-      for (let z = 70; z < 157; z += isMob ? 0.7 : 0.55) { // от самого выхода из пещеры до сцены, вся улица заполнена людьми
-        const s = sectionAt(z);
-        [-1, 1].forEach(side => {
-          if (srand() < 0.16) return;
-          const rows = isMob ? 8 : 10; // на мобильной плотность почти десктопная // плотная толпа от канатов до самих фасадов
-          for (let r2 = 0; r2 < rows; r2++) {
-            if (srand() < 0.24) continue;
-            const fxz = z + (srand() - 0.5) * 0.5 + r2 * 0.29;
-            const cheer = srand() < (r2 < 2 ? 0.62 : 0.38);
-            persons.push({
-              v: cheer ? (srand() < 0.5 ? 2 : 3) : (srand() < 0.5 ? 0 : 1),
-              x: s.cx + side * Math.min(2.32 + r2 * 0.62 + (srand() - 0.5) * 0.3, Math.max(2.3, s.hw - 1.0)),
-              z: fxz,
-              ry: (side < 0 ? Math.PI / 2 : -Math.PI / 2) + (srand() - 0.5) * 0.55,
-              sY: 0.87 + srand() * 0.19, sXZ: 0.86 + srand() * 0.26,
-              ph: srand() * 6.28, sp: 0.95 + srand() * 0.8,
-              city: true, walk: 0, zMin: fxz, zMax: fxz, headYaw: 0, baseY: z < 84 ? 0.02 : 0.045, cheer: true, fan: true, row: r2, // вся толпа объёмная 3D (фото-вырезы убраны по требованию)
-            });
-          }
-        });
       }
       // патч90: stageExclusionBox по ТЗ — вся сцена (подиум+боковые крылья/динамики+фермы+экранный блок), expand 1.2 м; толпа внутри — за барьер
       const stageBox90 = { minX: axisX - 13.1, maxX: axisX + 13.1, minZ: 160.6, maxZ: 172.9 }; // union деки(±8.5, 162.75..171.25) + экранного блока + боковых ящиков (z от 161.8) + динамиков (±11.9) + ферм, expandByScalar(1.2) вручную — без union(): в jsdom-стабе THREE его нет
@@ -5209,7 +5176,7 @@ function buildHeroSkeleton122(hp) {
         const lodGeo122 = decimateHero122(heroSkeleton122.mesh.geometry, perfTier122 === 'low' ? 750 : perfTier122 === 'mid' ? 1800 : 4200); // v7.1 crowd LOD: защищённые фичи (фактически ~3986 tris, замер в Node/браузере)
         const seedArr122 = new Float32Array(persons.length);
         for (let i = 0; i < persons.length; i++) { const sv = (i + 1) * 0.61803398875; seedArr122[i] = sv - Math.floor(sv); }
-        const CROWD_KEEP122 = 400; // v7.10: оставляем 400 скелетов из 2500 — равномерная выборка по всем зонам зала
+        const CROWD_KEEP122 = 200; // v7.11: ровно 200 скелетов перед сценой; persons теперь только фронт (выборка = все)
         const sel122 = []; const selSeed122 = new Float32Array(Math.min(CROWD_KEEP122, persons.length));
         if (persons.length > CROWD_KEEP122) { const step122 = persons.length / CROWD_KEEP122; for (let k = 0; k < CROWD_KEEP122; k++) { const si122 = Math.min(persons.length - 1, Math.floor(k * step122)); sel122.push(si122); selSeed122[k] = seedArr122[si122]; } }
         else { for (let i = 0; i < persons.length; i++) { sel122.push(i); selSeed122[i] = seedArr122[i]; } }
@@ -5241,7 +5208,7 @@ function buildHeroSkeleton122(hp) {
           }
         } catch (e) {}
         ghostMesh.visible = false;
-        window.__heroCrowd122 = { count: sel122.length, totalPersons: persons.length, lodTris: Math.round(lodGeo122.index.count / 3), lodVerts: lodGeo122.attributes.position.count }; // v7.10: 400 из 2500
+        window.__heroCrowd122 = { count: sel122.length, totalPersons: persons.length, lodTris: Math.round(lodGeo122.index.count / 3), lodVerts: lodGeo122.attributes.position.count }; // v7.11: 200 перед сценой
         window.__heroCrowdMesh122 = heroCrowd122;
         window.__decimateHero122 = decimateHero122; window.__heroCrowdSeeds122 = selSeed122; // v7.8 доступ для авто-деградации по FPS
         window.__crowdSel122 = sel122; window.__ghostMesh122 = ghostMesh; window.__glowMesh122 = glowMesh; try { glowMesh.count = sel122.length; } catch (e) {} // v7.10: свечение тоже только у оставленных 400
@@ -5740,10 +5707,10 @@ function updateCrowd() {
             pz += Math.sin(t * 0.5 * Math.abs(p.walk) + p.ph * 2.7) * ((p.zMax - p.zMin) / 2) * Math.sign(p.walk || 1);
             py += Math.abs(Math.sin(t * 2.4 * p.sp + p.ph)) * 0.035;
           }
-          py += Math.sin(t * 1.5 * p.sp + p.ph * 3.1) * 0.004;
+          py += Math.sin(t * 1.5 * p.sp + p.ph * 3.1) * 0.018 + Math.abs(Math.sin(t * 2.2 * p.sp + p.ph)) * 0.022; // v7.11: кач перед сценой заметнее
           if (ghostMesh && p.glowIdx !== undefined) {
             dS.position.set(p.x, py, pz);
-            dS.rotation.set((p.leanX || 0) + Math.sin(t * p.sp * 0.9 + p.ph) * 0.025, p.ry, (p.leanZ || 0) + Math.sin(t * p.sp + p.ph) * 0.03);
+            dS.rotation.set((p.leanX || 0) + Math.sin(t * p.sp * 0.9 + p.ph) * 0.045, p.ry, (p.leanZ || 0) + Math.sin(t * p.sp + p.ph) * 0.06); // v7.11: sway усилен
             dS.scale.set(p.sXZ, p.sY, p.sXZ);
             dS.updateMatrix();
             ghostMesh.setMatrixAt(p.glowIdx, dS.matrix);
@@ -5768,7 +5735,7 @@ function updateCrowd() {
       crowdPersons.forEach(p => {
         if (p.posterIdx === undefined) return;
         const side = p.posterSide || 1;
-        let pz = p.z, py = (p.baseY || 0) + Math.sin(t * 1.5 * p.sp + p.ph * 3.1) * 0.004 * p.sY + 2.30 * p.sY - beatBass * 0.20 * p.sY + beatSnare * 0.14 * p.sY; // патч40: плакат приседает с киком и взлетает на снейр
+        let pz = p.z, py = (p.baseY || 0) + Math.sin(t * 1.5 * p.sp + p.ph * 3.1) * 0.018 * p.sY + Math.abs(Math.sin(t * 2.2 * p.sp + p.ph)) * 0.022 * p.sY + 2.30 * p.sY - beatBass * 0.20 * p.sY + beatSnare * 0.14 * p.sY; // патч40: плакат приседает с киком и взлетает на снейр
         if (p.walk) {
           pz += Math.sin(t * 0.5 * Math.abs(p.walk) + p.ph * 2.7) * ((p.zMax - p.zMin) / 2) * Math.sign(p.walk || 1);
           py += Math.abs(Math.sin(t * 2.4 * p.sp + p.ph)) * 0.035;
@@ -5790,7 +5757,7 @@ function updateCrowd() {
       for (let fi93 = 0; fi93 < flagHosts93.length; fi93++) {
         const p = flagHosts93[fi93];
         const side = p.flagSide93 || 1;
-        let pz = p.z, py = (p.baseY || 0) + Math.sin(t * 1.5 * p.sp + p.ph * 3.1) * 0.004 * p.sY + 2.30 * p.sY - beatBass * 0.20 * p.sY + beatSnare * 0.14 * p.sY; // патч93: якорь = рука плаката (uKick/uSnare bounce хоста)
+        let pz = p.z, py = (p.baseY || 0) + Math.sin(t * 1.5 * p.sp + p.ph * 3.1) * 0.018 * p.sY + Math.abs(Math.sin(t * 2.2 * p.sp + p.ph)) * 0.022 * p.sY + 2.30 * p.sY - beatBass * 0.20 * p.sY + beatSnare * 0.14 * p.sY; // патч93: якорь = рука плаката (uKick/uSnare bounce хоста)
         if (p.walk) { pz += Math.sin(t * 0.5 * Math.abs(p.walk) + p.ph * 2.7) * ((p.zMax - p.zMin) / 2) * Math.sign(p.walk || 1); py += Math.abs(Math.sin(t * 2.4 * p.sp + p.ph)) * 0.035; }
         const lx93 = side * 0.44 * p.sXZ, lz93 = 0.19 * p.sXZ;
         const cyF93 = Math.cos(p.ry), syF93 = Math.sin(p.ry);
@@ -6521,6 +6488,7 @@ function updateCrowd() {
   }
   /* ворс ковра + единственная подпись волокном у входа в пещеру */
   function buildCarpetPile() {
+    return; // v7.11: ковёр убран — ворс (120k инстансов) не строим; вернуть = убрать этот return
     const verts = new Float32Array([
       -0.5, 0, 0, 0.5, 0, 0, -0.28, 0.55, 0.12,
       0.5, 0, 0, 0.28, 0.55, 0.12, -0.28, 0.55, 0.12,
