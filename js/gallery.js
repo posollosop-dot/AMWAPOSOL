@@ -465,7 +465,7 @@
   let fogDark = null, fogLight = null;
   const PRESETS = {
     ultra: { dpr: 2.5, shadows: true, shadowSize: 4096, post: true, samples: 8, particles: 20000 }, // v7.18 MAX MODE (particles клампится построенным числом)
-    high: { dpr: 1.75, shadows: true, shadowSize: 1024, post: true, samples: 2, particles: 5200 },
+    high: { dpr: 1.75, shadows: true, shadowSize: 2048, post: true, samples: 2, particles: 5200 },
     mobile: { dpr: 1.4, shadows: false, shadowSize: 0, post: false, samples: 0, particles: 2600 },
   };
 
@@ -3195,8 +3195,39 @@ function buildHeroSkeleton122(hp) {
     const roofMat = new THREE.MeshStandardMaterial({ color: 0x39423e, roughness: 0.82, metalness: 0.08, envMapIntensity: 0.4, fog: false });
     const glassMat = new THREE.MeshStandardMaterial({ color: 0x11161d, roughness: 0.12, metalness: 0.1, envMapIntensity: 1.4 });
     const glassList = [], litList = [];
+    // Rounded bevels with continuous normals and planar UVs. Reuse identical parts.
+    const bevelCache = new Map();
+    function bevelBox(w,h,d) {
+      const key = [w,h,d].join('/');
+      if (bevelCache.has(key)) return bevelCache.get(key);
+      const n = mobileLite ? 3 : 7;
+      const g = new THREE.BoxGeometry(w,h,d,n,n,n);
+      const half = [w/2,h/2,d/2], r = Math.min(0.095, Math.min(w,h,d)*0.115);
+      const {position,normal,uv} = g.attributes;
+      const v = new THREE.Vector3(), core = v.clone(), dir = v.clone();
+      for (let i=0; i<position.count; i++) {
+        v.fromBufferAttribute(position,i);
+        for (let j=0;j<3;j++) {
+          const t = v.getComponent(j), s = Math.sign(t);
+          const k = Math.round((1-Math.abs(t)/half[j])*n/2);
+          const edge = s*(half[j]-r);
+          core.setComponent(j, edge);
+          dir.setComponent(j, s*(1-2*k/(n-1)));
+        }
+        dir.normalize();
+        v.copy(core).addScaledVector(dir,r);
+        position.setXYZ(i,v.x,v.y,v.z);
+        const face = Math.floor(i/((n+1)*(n+1)));
+        const a = face<2 ? 2 : 0, b = face===2 || face===3 ? 2 : 1;
+        uv.setXY(i,0.5+[ -1,1,1,1,1,-1 ][face]*v.getComponent(a)/(2*half[a]),
+          0.5+(face===2?-1:1)*v.getComponent(b)/(2*half[b]));
+        normal.setXYZ(i,dir.x,dir.y,dir.z);
+      }
+      bevelCache.set(key,g);
+      return g;
+    }
     function fbox(parent, w, h, d, x, y, z, mat) {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      const m = new THREE.Mesh(bevelBox(w, h, d), mat);
       m.position.set(x, y, z);
       m.receiveShadow = true; m.castShadow = true;
       parent.add(m);
@@ -3314,22 +3345,23 @@ function buildHeroSkeleton122(hp) {
       const drumBase = new THREE.Mesh(new THREE.CylinderGeometry(9.6, 9.9, 3, 8), cathStoneMat);
       drumBase.position.set(0, 20.5, 0); drumBase.rotation.y = Math.PI / 8; drumBase.scale.set(1.22, 1, 1.22); // v7.21 шире барабан
       drumBase.castShadow = true; G.add(drumBase);
-      const drum = new THREE.Mesh(new THREE.CylinderGeometry(8.2, 8.6, 8.5, 28), cathStoneMat);
+      const drum = new THREE.Mesh(new THREE.CylinderGeometry(8.2, 8.6, 8.5, 64), cathStoneMat);
       drum.position.set(0, 26.5, 0); drum.scale.set(1.3, 1.12, 1.3); drum.castShadow = true; G.add(drum); // v7.21 барабан шире под увеличенный купол
-      const domeProfile = [[8.6, 0], [8.75, 1.0], [8.55, 2.6], [8.0, 4.6], [7.0, 6.8], [5.7, 8.8], [4.3, 10.6], [3.0, 12.0], [2.35, 13.0]]
+      const domeControl = [[8.6, 0], [8.75, 1.0], [8.55, 2.6], [8.0, 4.6], [7.0, 6.8], [5.7, 8.8], [4.3, 10.6], [3.0, 12.0], [2.35, 13.0]]
         .map(p => new THREE.Vector2(p[0], p[1]));
-      const dome = new THREE.Mesh(new THREE.LatheGeometry(domeProfile, 36), goldMat);
+      const domeProfile = new THREE.SplineCurve(domeControl).getPoints(mobileLite ? 16 : 36);
+      const dome = new THREE.Mesh(new THREE.LatheGeometry(domeProfile, mobileLite ? 48 : 96), goldMat);
       dome.position.set(0, 31.5, 0); dome.scale.set(1.38, 1.38, 1.38); dome.castShadow = true; G.add(dome); // v7.21 главный купол x1.38 — виден после колон и треугольника
       const lantern = new THREE.Mesh(new THREE.CylinderGeometry(2.5, 2.7, 2.2, 16), marbleMat);
       lantern.position.set(0, 50.4, 0); lantern.scale.set(1.3, 1.15, 1.3); G.add(lantern); // v7.21 фонарь на выросшем куполе
-      const lantDome = new THREE.Mesh(new THREE.SphereGeometry(2.5, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2), goldMat);
+      const lantDome = new THREE.Mesh(new THREE.SphereGeometry(2.5, 48, 20, 0, Math.PI * 2, 0, Math.PI / 2), goldMat);
       lantDome.position.set(0, 51.5, 0); lantDome.scale.set(1.3, 1.55, 1.3); G.add(lantDome); // v7.21
       fbox(G, 0.2, 4.2, 0.2, 0, 56.9, 0, goldMat); // v7.23
       fbox(G, 2.2, 0.2, 0.2, 0, 57.5, 0, goldMat); // v7.23
       [[-14.3, -11.3], [14.3, -11.3], [-14.3, 11.3], [14.3, 11.3]].forEach(cn => {
         const d = new THREE.Mesh(new THREE.CylinderGeometry(3.3, 3.6, 3.6, 18), cathStoneMat);
         d.position.set(cn[0], 20.8, cn[1]); d.castShadow = true; G.add(d);
-        const sd = new THREE.Mesh(new THREE.LatheGeometry(domeProfile.map(p => new THREE.Vector2(p.x * 0.52, p.y * 0.52)), 24), goldMat);
+        const sd = new THREE.Mesh(new THREE.LatheGeometry(domeProfile.map(p => new THREE.Vector2(p.x * 0.52, p.y * 0.52)), mobileLite ? 32 : 56), goldMat);
         sd.position.set(cn[0], 22.6, cn[1]); sd.castShadow = true; G.add(sd);
         fbox(G, 0.12, 2.0, 0.12, cn[0], 30.6, cn[1], goldMat); // v7.23
         fbox(G, 1.1, 0.12, 0.12, cn[0], 31.1, cn[1], goldMat); // v7.23
@@ -3587,7 +3619,7 @@ function buildHeroSkeleton122(hp) {
         const bx = -7.4 + i * 1.35;
         stageParts.push({ x: bx, y: 8.07, z: -3.8, sx: 0.12, sy: 0.12, sz: 0.12, rz: (i % 2 ? 1 : -1) * 0.82, len: 1.7, diag: true });
       }
-      const trussMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.12, 1, 0.12), steel, Math.max(1, stageParts.length));
+      const trussMesh = new THREE.InstancedMesh(bevelBox(0.12,1,0.12), steel, Math.max(1, stageParts.length));
       const dummy = new THREE.Object3D();
       stageParts.forEach((p, i) => {
         dummy.position.set(p.x, p.y, p.z);
@@ -3619,13 +3651,31 @@ function buildHeroSkeleton122(hp) {
         movingHeads91.push(headG91); // патч91: 8 голов, анимация пан/тилт в updateCrowd
       }
       const spkMat91 = (() => { try { const gcv91 = makeCanvas(256, 256), gg91 = gcv91.getContext('2d'); gg91.fillStyle = '#808080'; gg91.fillRect(0, 0, 256, 256); gg91.fillStyle = '#2a2a2a'; for (let gy91 = 0; gy91 < 16; gy91++) for (let gx91 = 0; gx91 < 16; gx91++) { gg91.beginPath(); gg91.arc(8 + gx91 * 16 + (gy91 % 2 ? 4 : 0), 8 + gy91 * 16, 3.2, 0, 6.3); gg91.fill(); } const gt91 = canvasTex(gcv91, false, 4); gt91.wrapS = THREE.RepeatWrapping; gt91.wrapT = THREE.RepeatWrapping; gt91.repeat.set(3, 2); return new THREE.MeshStandardMaterial({ color: 0x17181a, roughness: 0.4, metalness: 0.55, bumpMap: gt91, bumpScale: 0.4 }); } catch (e) { return new THREE.MeshStandardMaterial({ color: 0x17181a, roughness: 0.4, metalness: 0.55 }); } })(); // патч91: перфорированная решётка (bump) + rough0.4
+      // Shared coaxial drivers, facing the audience along local -Z.
+      const drivers = [];
+      function registerCabinet(mesh,w,h,d){
+        mesh.updateMatrix();
+        for(const side of [-1,1]){
+          const local = new THREE.Matrix4().makeTranslation(side*w*0.25,0,-d*0.5-0.002);
+          drivers.push(mesh.matrix.clone().multiply(local).multiply(new THREE.Matrix4().makeScale(h,h,h)));
+        }
+      }
       [-10.6, 10.6].forEach(sx => {
         for (let i = 0; i < 3; i++) {
           const spk = fbox(S, 2.1, 1.05, 1.5, sx, 0.55 + i * 1.08, -2.6, spkMat91);
-          spk.rotation.y = sx < 0 ? 0.3 : -0.3;
+          spk.rotation.y = sx < 0 ? 0.3 : -0.3; registerCabinet(spk,2.1,1.05,1.5);
         }
-        fbox(S, 2.4, 1.0, 1.8, sx * 0.74, 0.5, -4.3, spkMat91);
+        registerCabinet(fbox(S, 2.4, 1.0, 1.8, sx * 0.74, 0.5, -4.3, spkMat91),2.4,1,1.8);
       });
+      {
+        const profile = [[0,0.055],[0.06,0.045],[0.105,0.014],[0.12,0.01],[0.295,0.043],[0.315,0.058],[0.332,0.06],[0.353,0.046],[0.365,0.018],[0.39,0.018],[0.39,0]];
+        const cone = new THREE.LatheGeometry(profile.slice().reverse().map(q=>new THREE.Vector2(...q)),mobileLite?24:48);
+        cone.rotateX(-Math.PI/2);
+        const cones = new THREE.InstancedMesh(cone,new THREE.MeshStandardMaterial({color:0x202126,roughness:0.54,metalness:0.18,side:THREE.DoubleSide}),drivers.length);
+        const rings = new THREE.InstancedMesh(new THREE.TorusGeometry(0.38,0.012,6,mobileLite?24:48).translate(0,0,-0.021),steel,drivers.length);
+        drivers.forEach((m,i)=>{cones.setMatrixAt(i,m);rings.setMatrixAt(i,m);});
+        S.add(cones,rings);
+      }
       [-5.95, -2.1, 2.1, 5.95].forEach(mx => { // патч91: 4 wedge-монитора между соплами по фронту
         const mon = fbox(S, 0.75, 0.42, 0.55, mx, 1.32, -3.4, spkMat91);
         mon.rotation.x = -0.5;
@@ -6830,24 +6880,31 @@ function updateBeatAudio(dt) {
         mcol += texture2D(tDiffuse, uv - stepUv*2.0).rgb;
         mcol += texture2D(tDiffuse, uv + stepUv*3.2).rgb;
         mcol += texture2D(tDiffuse, uv - stepUv*3.2).rgb;
-        col = mix(col, mcol / 7.0, clamp(blurAmt / 0.014, 0.0, 1.0) * 0.75);
+        col = mix(col, mcol / 7.0, clamp(blurAmt / 0.014, 0.0, 1.0) * 0.32);
       }
-      // селективный блум: яркое (AMWA, кнопки, купол, лучи) мягко светится до ACES, остальное не трогаем
+      // Spiral HDR highlight filter. Soft threshold per tap avoids cross-shaped ghosts.
+      vec2 px = 1.0 / max(uRes,vec2(1.0));
       vec3 bloom = vec3(0.0);
-      vec2 px = vec2(1.0) / max(uRes, vec2(1.0));
-      for (int i = 0; i < 4; i++) {
-        float ang = 1.5707963 * float(i);
-        vec2 dirT = vec2(cos(ang), sin(ang));
-        bloom += texture2D(tDiffuse, uv + dirT * px * 2.0).rgb;
-        bloom += texture2D(tDiffuse, uv + dirT * px * 7.0).rgb;
-        bloom += texture2D(tDiffuse, uv + dirT * px * 16.0).rgb;
+      vec2 axis = vec2(1.0,0.0);
+      float weightSum = 0.0;
+      for(int i=0;i<12;i++){
+        float t = (float(i)+0.5)/12.0;
+        float w = 1.0-0.65*t;
+        vec3 tap = texture2D(tDiffuse,uv+axis*px*(1.25+13.0*t*t)).rgb;
+        float peak = max(tap.r,max(tap.g,tap.b));
+        bloom += tap*(w*smoothstep(0.95,2.4,peak)/(1.0+0.16*peak));
+        weightSum += w;
+        axis = mat2(-0.73737,0.67549,-0.67549,-0.73737)*axis;
       }
-      bloom *= 0.0833; // v7.20: 12 тэпов
-      float lumB = dot(bloom, vec3(0.2126, 0.7152, 0.0722));
-      float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      col += bloom * smoothstep(1.15, 2.6, lumB) * uBloom; // патч48: порог селективного блума поднят (anti-clipping)
-      col += bloom * smoothstep(1.1, 2.0, lum) * uHalation * 0.35; // патч48: гала-ореол приглушён
-      { vec3 blS = (texture2D(tDiffuse, uv + vec2(px.x * 2.0, 0.0)).rgb + texture2D(tDiffuse, uv - vec2(px.x * 2.0, 0.0)).rgb + texture2D(tDiffuse, uv + vec2(0.0, px.y * 2.0)).rgb + texture2D(tDiffuse, uv - vec2(0.0, px.y * 2.0)).rgb) * 0.25; col = max(col + (col - blS) * 0.42, vec3(0.0)); } // v7.17: unsharp-маска после блума, до ACES (только post-путь ultra/high)
+      // Preserve silhouettes and thin lines while keeping texture contrast.
+      vec3 avg = 0.25*(texture2D(tDiffuse,uv+px*vec2(1.,0.)).rgb+
+                       texture2D(tDiffuse,uv-px*vec2(1.,0.)).rgb+
+                       texture2D(tDiffuse,uv+px*vec2(0.,1.)).rgb+
+                       texture2D(tDiffuse,uv-px*vec2(0.,1.)).rgb);
+      vec3 detail = col-avg;
+      float edge = length(detail)/(0.08+length(avg)+length(col));
+      col = max(vec3(0.), col + detail*mix(0.18,-0.14,smoothstep(0.08,0.38,edge)));
+      col += (bloom/weightSum)*(uBloom*0.52+vec3(0.28,0.13,0.06)*uHalation);
       col = aces(col * uExposure);
       // колоргрейд: город холоднее и приглушённее, тени — сине-серые, света — тёплые, мягкая S-кривая
       float lum2 = dot(col, vec3(0.2126, 0.7152, 0.0722));
@@ -6870,7 +6927,7 @@ function updateBeatAudio(dt) {
       uniforms: {
         tDiffuse: { value: null }, uRes: { value: new THREE.Vector2(1, 1) },
         uTime: { value: 0 }, uExposure: { value: 1.05 }, uGrain: { value: 0 }, uReveal: { value: 0 },
-        uVig: { value: 0.48 }, uCA: { value: 0.0009 }, uHalation: { value: 0.12 }, uBloom: { value: 0.55 },
+        uVig: { value: 0.48 }, uCA: { value: 0.00024 }, uHalation: { value: 0.12 }, uBloom: { value: 0.55 },
         uCityGrade: { value: 0 }, uVel: { value: new THREE.Vector2(0, 0) },
         depthTest: false, depthWrite: false,
       },
@@ -6896,6 +6953,7 @@ function updateBeatAudio(dt) {
     const w = window.innerWidth, h = window.innerHeight;
     const preset = PRESETS[effectiveQuality];
     let dpr = Math.min(window.devicePixelRatio || 1, preset.dpr);
+    if (effectiveQuality === 'ultra' && !mobileLite) dpr = Math.max(dpr, Math.min(1.35, Math.sqrt(3200000 / Math.max(1,w*h))));
     if (capDprMoving) dpr = Math.min(dpr, 1.5); // патч33: при движении режем разрешение
     if (effectiveQuality === 'mobile' && w < 760) dpr = Math.min(dpr, 1.35);
     if (mobileLite) dpr = Math.min(dpr, 1.25); // патч52: главный рычаг FPS на мобильных
