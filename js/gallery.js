@@ -645,7 +645,7 @@
   }
   function surfaceMaterial(roughness, metalness, envInt) {
     const m = new THREE.MeshStandardMaterial({
-      map: surfDark, normalMap: surfNormal, normalScale: new THREE.Vector2(1.25, 1.25),
+      map: surfDark, normalMap: surfNormal, normalScale: new THREE.Vector2(0.68, 0.68),
       bumpMap: surfHeight, bumpScale: 0.6, roughnessMap: surfRough,
       roughness: roughness, metalness: metalness, envMapIntensity: envInt, side: THREE.DoubleSide,
     });
@@ -655,12 +655,12 @@
         '#include <begin_vertex>', '#include <begin_vertex>\n vZone = aZone;\n vCity = aCity;\n vWorldY = transformed.y;');
       sh.fragmentShader = 'uniform sampler2D uMapLight;\nvarying float vZone;\nvarying float vCity;\nvarying float vWorldY;\nfloat gFloorMask = 0.0; float wetStone = 0.0;\n' + sh.fragmentShader.replace(
         '#include <map_fragment>',
-        '#ifdef USE_MAP\n vec4 darkS = texture2D( map, vMapUv );\n vec4 lightS = texture2D( uMapLight, vMapUv );\n vec4 baseS = mix( darkS, lightS, vZone );\n float floorMask = 1.0 - smoothstep(0.05, 0.7, vWorldY);\n gFloorMask = floorMask;\n vec2 patchUV = mat2(0.8,0.6,-0.6,0.8)*vMapUv;\n float pools = texture2D(map, patchUV*0.43).r + 0.38*texture2D(map,patchUV*1.72).r;\n wetStone = floorMask * smoothstep(0.02,0.22,pools) * max(vCity,1.0-vZone);\n vec3 cityCol = baseS.rgb * vec3(0.40, 0.46, 0.55);\n cityCol = mix(cityCol, vec3(0.05, 0.055, 0.065) * (0.7 + 0.6 * lightS.g), floorMask * 0.85);\n diffuseColor.rgb *= mix(baseS.rgb, cityCol, vCity)*(1.0-0.18*wetStone);\n#endif').replace(
+        "#ifdef USE_MAP\n vec3 textureBase=texture2D(map,vMapUv).rgb;\n vec3 mineral=texture2D(uMapLight,vMapUv*1.7).rgb;\n gFloorMask=1.0-smoothstep(0.055,0.65,vWorldY);\n float aggregate=clamp(dot(textureBase,vec3(.35,.47,.18))*2.2+mineral.g*.41,0.,1.);\n vec3 graphite=mix(vec3(.009,.011,.016),vec3(.030,.034,.045),aggregate);\n vec3 slate=mix(vec3(.009,.011,.016),vec3(.043,.047,.058),aggregate);\n wetStone=gFloorMask*smoothstep(.15,.55,texture2D(map,vMapUv*.41).r+mineral.r*.18);\n diffuseColor.rgb*=mix(slate,graphite,gFloorMask);\n#endif").replace(
         '#include <roughnessmap_fragment>',
-        '#include <roughnessmap_fragment>\n roughnessFactor = mix(roughnessFactor, mix(0.39, 0.155, wetStone), max(vCity, (1.0 - vZone) * 0.9) * gFloorMask); // патч24: мокрый базальт пещеры');
+        "#include <roughnessmap_fragment>\n roughnessFactor=mix(.88,.70-.105*wetStone,gFloorMask);").replace('#include <opaque_fragment>',"float hallPeak=max(max(outgoingLight.r,outgoingLight.g),outgoingLight.b);\n outgoingLight*=0.80/(1.0+hallPeak*12.0);\n#include <opaque_fragment>");
       m.userData.shader = sh;
     };
-    m.customProgramCacheKey = () => 'surface-zone-city-v3';
+    m.customProgramCacheKey = () => 'graphite-hall-1';
     return m;
   }
   function addZoneAttr(geo, val) {
@@ -698,7 +698,10 @@
     secs.forEach((e, r) => {
       const { cols, cum } = rows[r];
       for (let c = 0; c < NC; c++) {
-        pos.push(cols[c].x, cols[c].y, e.z);
+        // Widen only the shell at the screen wings; keep the path and exhibit positions.
+        const bay=sstep(81,90,e.z)*(1-sstep(103,117,e.z));
+        const x=cols[c].x+(cols[c].x-e.s.cx)*bay*.23;
+        pos.push(x,cols[c].y,e.z);
         uv.push(e.z * 0.16, cum[c] * 0.16);
         zone.push(zoneFactor(e.z));
         cityA.push(cityFactor(e.z));
@@ -720,7 +723,7 @@
     geo.setAttribute('aCity', new THREE.Float32BufferAttribute(cityA, 1));
     geo.setIndex(idx);
     geo.computeVertexNormals();
-    const mat = surfaceMaterial(0.82, 0.08, 0.8);
+    const mat = surfaceMaterial(0.91, 0.015, 0.14);
     shellMesh = new THREE.Mesh(geo, mat);
     shellMesh.receiveShadow = true;
     scene.add(shellMesh);
@@ -3491,6 +3494,9 @@ function buildHeroSkeleton122(hp) {
   let crowdMistTexs = []; // патч35: текстуры красного тумана у ног толпы // патч32: призрачная Fresnel-оболочка + свет под ногами
   function buildFinale(maxAniso) {
     const axisX = sectionAt(160).cx;
+    const columnSpan=27.3, columnRadius=.95, facadeScale=1.08;
+    const screenWidth=(columnSpan+2*columnRadius)*facadeScale;
+    const screenEdge=screenWidth/2+.24;
     cityEnvTex = buildCityEnvironmentTex();
     /* --- земля площади (гранитные плиты под асфальтовой текстурой) --- */
     {
@@ -3504,7 +3510,7 @@ function buildHeroSkeleton122(hp) {
       if (uv && uv.setXY) for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 46, uv.getY(i) * 40); // v7.17: мельче тексель площади — резче камень
       const ground = new THREE.Mesh(g, new THREE.MeshStandardMaterial({
         map: stoneMaps.map, normalMap: stoneMaps.normalMap, roughnessMap: stoneMaps.roughnessMap,
-        color: 0x4c4a45, roughness: 0.82, metalness: 0.0, envMapIntensity: 0.5, // v7.17: площадь не выбивается в розово-белое
+        color: 0x141820, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.085,
         aoMap: cityNoiseTexture(), aoMapIntensity: 0.35, bumpMap: cityNoiseTexture(), bumpScale: 0.15,
       }));
       ground.rotation.x = -Math.PI / 2;
@@ -3524,20 +3530,62 @@ function buildHeroSkeleton122(hp) {
     };
     const wallMat = new THREE.MeshStandardMaterial({
       map: plasterMaps.map, normalMap: plasterMaps.normalMap, roughnessMap: plasterMaps.roughnessMap,
-      color: 0xb6a892, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.45,
+      color: 0x1c202a, roughness: 1.0, metalness: 0, envMapIntensity: 0.12,
       aoMap: cityNoiseTexture(), aoMapIntensity: 0.4, bumpMap: cityNoiseTexture(), bumpScale: 0.2, fog: false,
     });
-    const marbleMat = new THREE.MeshStandardMaterial({
-      map: plasterMaps.map, normalMap: plasterMaps.normalMap, roughnessMap: plasterMaps.roughnessMap,
-      color: 0xe0d9c8, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.55,
-      aoMap: cityNoiseTexture(), aoMapIntensity: 0.35, bumpMap: cityNoiseTexture(), bumpScale: 0.12, fog: false,
-    });
-    const graniteMat = new THREE.MeshStandardMaterial({
-      map: stoneMaps2.map, normalMap: stoneMaps2.normalMap, roughnessMap: stoneMaps2.roughnessMap,
-      color: 0x8a857c, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.4,
-      aoMap: cityNoiseTexture(), aoMapIntensity: 0.45, bumpMap: cityNoiseTexture(), bumpScale: 0.25, fog: false,
-    });
-    const goldMat = new THREE.MeshStandardMaterial({ color: 0xd4a238, metalness: 0.92, roughness: 0.24, envMapIntensity: 1.8, fog: false }); // патч91: золото куполов по ТЗ
+    // Tileable mineral grain, metal leaf and mortar. Keep colour and surface data separate.
+    function monumentFinish(kind,repeatX,repeatY){
+      const size=mobileLite?256:512, total=size*size;
+      let seed=kind==='gold'?117:kind==='granite'?273:351;
+      const rand=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296};
+      const grain=new Float32Array(total);
+      for(const count of [4,8,16,32,64,128]){
+        const cells=Float32Array.from({length:count*count},rand);
+        const at=(x,y)=>cells[(y%count)*count+x%count];
+        for(let y=0;y<size;y++){
+          const v=y/size*count,j=Math.floor(v),fy=sstep(0,1,v-j);
+          for(let x=0;x<size;x++){
+            const u=x/size*count,i=Math.floor(u),fx=sstep(0,1,u-i);
+            grain[y*size+x]+=lerp(lerp(at(i,j),at(i+1,j),fx),lerp(at(i,j+1),at(i+1,j+1),fx),fy)-.5;
+          }
+        }
+      }
+      const panels=Array.from({length:3},()=>{const cv=makeCanvas(size,size),ctx=cv.getContext('2d');return {cv,ctx,img:ctx.createImageData(size,size)}});
+      const paint=panels[0].img.data, rough=panels[1].img.data, height=panels[2].img.data;
+      const edge=n=>Math.abs(n-Math.round(n));
+      for(let y=0;y<size;y++)for(let x=0;x<size;x++){
+        const i=y*size+x,j=i*4,g=grain[i],fleck=rand(),u=x/size,v=y/size;
+        let red,green,blue,h,r;
+        if(kind==='gold'){
+          const seam=1-sstep(0,.026,Math.min(edge(u*4),edge(v*6)));
+          const weather=18*g+9*fleck-31*seam;
+          red=222+weather*.72;green=171+weather*.78;blue=77+weather*.65;
+          h=126+6*g+6*fleck-27*seam;r=106+18*g+20*seam+11*fleck;
+        }else if(kind==='granite'){
+          const pigment=g*22+(fleck-.5)*53+(fleck>.94?66:fleck<.11?-36:0);
+          red=108+pigment*.83;green=68+pigment*.77;blue=61+pigment*.7;
+          h=129+g*6+fleck*12;r=102+g*17+fleck*31;
+        }else{
+          const seam=1-sstep(0,.022,Math.min(edge(u*3+Math.floor(v*6)*.5),edge(v*6)));
+          const vein=1-sstep(.01,.12,Math.abs(g-.35));
+          const value=166+g*18+fleck*15-8*vein-29*seam;
+          red=value+8;green=value;blue=value-12;
+          h=130+g*9+fleck*12-34*seam;r=201+g*15+14*seam;
+        }
+        paint[j]=red;paint[j+1]=green;paint[j+2]=blue;paint[j+3]=255;
+        height[j]=height[j+1]=height[j+2]=h;height[j+3]=255;
+        rough[j]=rough[j+1]=rough[j+2]=r;rough[j+3]=255;
+      }
+      for(const p of panels)p.ctx.putImageData(p.img,0,0);
+      const tex=(i,color)=>{const t=canvasTex(panels[i].cv,color,maxAniso);t.wrapS=t.wrapT=THREE.RepeatWrapping;t.repeat.set(repeatX,repeatY);return t;};
+      return {map:tex(0,true),roughnessMap:tex(1,false),bumpMap:tex(2,false)};
+    }
+    const masonry=monumentFinish('stone',3,2);
+    const marbleMat=new THREE.MeshStandardMaterial({...masonry,bumpScale:.043,roughness:1,metalness:.015,envMapIntensity:.35,fog:false});
+    const graniteMat=new THREE.MeshStandardMaterial({...stoneMaps2,color:0x796858,roughness:.92,metalness:.03,envMapIntensity:.28,fog:false});
+    const goldMat=new THREE.MeshStandardMaterial({...monumentFinish('gold',8,3),color:0xfff1de,bumpScale:.045,metalness:.83,roughness:1,envMapIntensity:1.04,fog:false});
+    goldMat.emissiveMap=goldMat.map;goldMat.emissive.setHex(0xfaa443);goldMat.emissiveIntensity=.085;
+
     const bronzeMat = new THREE.MeshStandardMaterial({ color: 0x9a7a34, metalness: 0.95, roughness: 0.48, envMapIntensity: 1.2, fog: false });
     const roofMat = new THREE.MeshStandardMaterial({ color: 0x39423e, roughness: 0.82, metalness: 0.08, envMapIntensity: 0.4, fog: false });
     const glassMat = new THREE.MeshStandardMaterial({ color: 0x11161d, roughness: 0.12, metalness: 0.1, envMapIntensity: 1.4 });
@@ -3585,17 +3633,17 @@ function buildHeroSkeleton122(hp) {
       const g = new THREE.BoxGeometry(7, 17, 14);
       scaleBoxUV(g, 7, 17, 14, 2.6);
       const b = new THREE.Mesh(g, new THREE.MeshStandardMaterial({
-        map: plasterMaps.map, normalMap: plasterMaps.normalMap, roughnessMap: plasterMaps.roughnessMap,
-        color: 0x8a8172, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.4,
-        aoMap: cityNoiseTexture(), aoMapIntensity: 0.4, bumpMap: cityNoiseTexture(), bumpScale: 0.2,
+        map: plasterMaps.map, normalMap: plasterMaps.normalMap, normalScale:new THREE.Vector2(.26,.26),
+        color: 0x222631, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.09,
+        aoMap: cityNoiseTexture(), aoMapIntensity:.12,
       }));
-      b.position.set(axisX + side * 15.8, 8.5, 165);
+      b.position.set(axisX + side * (screenEdge+3.85), 8.5, 165);
       b.castShadow = true; b.receiveShadow = true;
       cityGroup.add(b);
       for (let fy = 2.6; fy < 15.5; fy += 3.05) {
         for (let wz = 159.5; wz < 171; wz += 2.1) {
           if (srand() < 0.25) continue;
-          (srand() < 0.2 ? litList : glassList).push({ x: axisX + side * 12.24, y: fy, z: wz, ry: side < 0 ? Math.PI / 2 : -Math.PI / 2, sx: 1, sy: 1 });
+          (srand() < 0.2 ? litList : glassList).push({ x: axisX + side * (screenEdge+.3), y: fy, z: wz, ry: side < 0 ? Math.PI / 2 : -Math.PI / 2, sx: 1, sy: 1 });
         }
       }
     });
@@ -3619,28 +3667,31 @@ function buildHeroSkeleton122(hp) {
     (function cathedral() {
       cathedralGroup = new THREE.Group();
       cathedralGroup.position.set(axisX, 0, 202); // v7.22: позиция/масштаб собора возвращены — колонны больше не закрывают LED-экран; увеличены только купола
-      cathedralGroup.scale.set(1.08, 1.08, 1.08);
+      cathedralGroup.scale.set(facadeScale,facadeScale,facadeScale);
       cityGroup.add(cathedralGroup);
       const cathSpot = new THREE.SpotLight(0xffd9a8, 210, 170, 0.34, 0.5, 1.4);
       cathSpot.position.set(axisX - 18, 4, 168);
       cathSpot.target.position.set(axisX, 42, 202);
       cityGroup.add(cathSpot); cityGroup.add(cathSpot.target);
-      clubLights.spots.push(cathSpot); cathSpot.userData.base = 210; cathSpot.userData.clubMix = 0.38; // патч47
+      cathSpot.intensity=395; cathSpot.angle=.43; cathSpot.penumbra=.86;
       const cathSpot2 = new THREE.SpotLight(0xffe2b8, 170, 170, 0.34, 0.55, 1.4);
       cathSpot2.position.set(axisX + 18, 4, 168);
       cathSpot2.target.position.set(axisX, 42, 202);
-      cityGroup.add(cathSpot2); cityGroup.add(cathSpot2.target);
+      cathSpot2.color.setHex(0x9dbfee); cathSpot2.intensity=245; cathSpot2.angle=.46; cathSpot2.penumbra=.82;
       clubLights.spots.push(cathSpot2); cathSpot2.userData.base = 170; cathSpot2.userData.clubMix = 0.38; // патч47
       const cathRim = new THREE.SpotLight(0xcfe0ff, 260, 220, 0.42, 0.6, 1.3);
       cathRim.position.set(axisX + 34, 64, 232);
       cathRim.target.position.set(axisX, 38, 202);
       cityGroup.add(cathRim); cityGroup.add(cathRim.target);
-      clubLights.spots.push(cathRim); cathRim.userData.base = 260; cathRim.userData.clubMix = 0.5; // патч47
-      [-11, 0, 11].forEach(ux => {
-        const up = new THREE.PointLight(0xffbe78, 55, 42, 1.8);
-        up.position.set(axisX + ux, 2.5, 178);
-        cityGroup.add(up); clubLights.points.push(up); up.userData.base = 55; // патч47
-      }); // патч30: мягкая тёплая подсветка колоннады снизу // патч29: холодный контур купола и колоннады на фоне неба
+      cathRim.intensity=410;
+      const facadeLights=[];
+      for(const x of [-10.5,0,10.5]){
+        const up=new THREE.SpotLight(0xffd5a5,117,35,.58,.84,1.44);
+        up.position.set(axisX+x,5.2,170);
+        up.target.position.set(axisX+x*.79,17.4,179);
+        cityGroup.add(up,up.target);facadeLights.push(up);
+      }
+      cathedralGroup.userData.facadeLights=facadeLights;
       // патч27: лучи прожекторов в небо над собором
       const beamMat = makeVolumetricMat58(0xdceaff, 0.065); // патч58: Fresnel + fade вместо плоского basic
       clubLights.mats.push({ mat: beamMat, base: 0.065, mix: 0.5 }); // патч47
@@ -3654,32 +3705,9 @@ function buildHeroSkeleton122(hp) {
       });
       const G = cathedralGroup;
       // патч25: светлый известняк без «кирпичной» текстуры, красный полированный гранит, тёмная бронза рельефа
-      const cathStoneMat = new THREE.MeshStandardMaterial({ color: 0x6f6459, roughness: 0.92, metalness: 0.0, envMapIntensity: 0.35, bumpMap: cityNoiseTexture(), bumpScale: 0.06, fog: false });
-      const cathGraniteMat = (() => { try { // патч91: гранит #242022 rough0.65 — процедурные albedo/normal/roughness барабана и колоннады
-        const S93 = 512;
-        const alb = makeCanvas(S93, S93), ag = alb.getContext('2d');
-        ag.fillStyle = '#242022'; ag.fillRect(0, 0, S93, S93);
-        for (let i93 = 0; i93 < 9000; i93++) { ag.fillStyle = Math.random() < 0.5 ? 'rgba(255,235,225,0.07)' : 'rgba(0,0,0,0.16)'; ag.fillRect(Math.random() * S93, Math.random() * S93, 2, 2); }
-        ag.strokeStyle = 'rgba(0,0,0,0.35)'; ag.lineWidth = 3;
-        for (let bx93 = 0; bx93 <= S93; bx93 += 128) { ag.beginPath(); ag.moveTo(bx93, 0); ag.lineTo(bx93, S93); ag.stroke(); }
-        for (let by93 = 0; by93 <= S93; by93 += 64) { ag.beginPath(); ag.moveTo(0, by93); ag.lineTo(S93, by93); ag.stroke(); }
-        const hgt = makeCanvas(S93, S93), hg = hgt.getContext('2d');
-        hg.fillStyle = '#8a8a8a'; hg.fillRect(0, 0, S93, S93);
-        hg.strokeStyle = 'rgba(0,0,0,0.8)'; hg.lineWidth = 4;
-        for (let bx93 = 0; bx93 <= S93; bx93 += 128) { hg.beginPath(); hg.moveTo(bx93, 0); hg.lineTo(bx93, S93); hg.stroke(); }
-        for (let by93 = 0; by93 <= S93; by93 += 64) { hg.beginPath(); hg.moveTo(0, by93); hg.lineTo(S93, by93); hg.stroke(); }
-        const src93 = hg.getImageData(0, 0, S93, S93).data;
-        const ncv = makeCanvas(S93, S93), ng = ncv.getContext('2d'), img93 = ng.createImageData(S93, S93);
-        const H93 = (x, y) => src93[(((y + S93) % S93) * S93 + ((x + S93) % S93)) * 4] / 255;
-        for (let y93 = 0; y93 < S93; y93++) for (let x93 = 0; x93 < S93; x93++) { const dx93 = (H93(x93 - 1, y93) - H93(x93 + 1, y93)) * 2.0, dy93 = (H93(x93, y93 - 1) - H93(x93, y93 + 1)) * 2.0; const il93 = 1 / Math.hypot(dx93, dy93, 1), i93 = (y93 * S93 + x93) * 4; img93.data[i93] = (-dx93 * il93 * 0.5 + 0.5) * 255; img93.data[i93 + 1] = (-dy93 * il93 * 0.5 + 0.5) * 255; img93.data[i93 + 2] = (il93 * 0.5 + 0.5) * 255; img93.data[i93 + 3] = 255; }
-        ng.putImageData(img93, 0, 0);
-        const rgh = makeCanvas(S93, S93), rg = rgh.getContext('2d');
-        rg.fillStyle = 'rgb(166,166,166)'; rg.fillRect(0, 0, S93, S93);
-        for (let i93 = 0; i93 < 2600; i93++) { rg.fillStyle = Math.random() < 0.5 ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.10)'; rg.fillRect(Math.random() * S93, Math.random() * S93, 3, 3); }
-        const rep93 = (t93) => { t93.wrapS = THREE.RepeatWrapping; t93.wrapT = THREE.RepeatWrapping; t93.repeat.set(3, 3); return t93; };
-        return new THREE.MeshPhysicalMaterial({ map: rep93(canvasTex(alb, true, 8)), normalMap: rep93(canvasTex(ncv, false, 8)), normalScale: new THREE.Vector2(0.7, 0.7), roughnessMap: rep93(canvasTex(rgh, false, 8)), roughness: 1.0, metalness: 0.05, envMapIntensity: 0.9, clearcoat: 0.25, clearcoatRoughness: 0.5, fog: false });
-      } catch (e) { return new THREE.MeshPhysicalMaterial({ color: 0x242022, roughness: 0.65, metalness: 0.05, envMapIntensity: 0.9, fog: false }); } })(); // патч91: тёмный полированный гранит вместо плоского бежа
-      const cathReliefMat = new THREE.MeshStandardMaterial({ color: 0x4d3b26, roughness: 0.52, metalness: 0.85, envMapIntensity: 0.9, fog: false });
+      const cathStoneMat=new THREE.MeshStandardMaterial({...masonry,color:0xafa79b,roughness:1,bumpScale:.06,metalness:.025,envMapIntensity:.38,fog:false});
+      const cathGraniteMat=new THREE.MeshPhysicalMaterial({...monumentFinish('granite',2,5),roughness:1,bumpScale:.022,metalness:.05,clearcoat:.22,clearcoatRoughness:.35,envMapIntensity:.6,fog:false});
+      const cathReliefMat=new THREE.MeshStandardMaterial({color:0x75634a,metalness:.61,roughness:.53,envMapIntensity:.62,bumpMap:masonry.bumpMap,bumpScale:.025,fog:false});
       const cathDarkGlassMat = new THREE.MeshStandardMaterial({ color: 0x1a2733, roughness: 0.18, metalness: 0.2, envMapIntensity: 1.5, fog: false });
       fbox(G, 54, 1.0, 46, 0, 0.5, 0, graniteMat);
       fbox(G, 50, 1.0, 42, 0, 1.5, 0, graniteMat);
@@ -3724,7 +3752,7 @@ function buildHeroSkeleton122(hp) {
       function portico(dir, axis) {
         const isSide = axis === 'x';
         const n = isSide ? 6 : 8;
-        const spread = isSide ? 19.5 : 27.3;
+        const spread = isSide ? 19.5 : columnSpan;
         const colR = isSide ? 0.75 : 0.85;
         const colH = isSide ? 10 : 11.5;
         const distOut = isSide ? 23.2 : 20.5;
@@ -3741,7 +3769,7 @@ function buildHeroSkeleton122(hp) {
         const pedShape = new THREE.Shape();
         const pw = (isSide ? 24 : 31) / 2, ph = isSide ? 3.4 : 4.0;
         pedShape.moveTo(-pw, 0); pedShape.lineTo(pw, 0); pedShape.lineTo(0, ph); pedShape.lineTo(-pw, 0);
-        const ped = new THREE.Mesh(new THREE.ExtrudeGeometry(pedShape, { depth: 3.0, bevelEnabled: false }), marbleMat);
+        const ped = new THREE.Mesh(new THREE.ExtrudeGeometry(pedShape, { depth: 3.0, bevelEnabled:true,bevelSize:.075,bevelThickness:.075,bevelSegments:3 }), marbleMat);
         const py = 3.4 + colH + 1.7;
         if (axis === 'z') {
           ped.position.set(0, py, dir * (distOut + 1.7));
@@ -3825,11 +3853,75 @@ function buildHeroSkeleton122(hp) {
           const armS = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 1.05, 8), cathReliefMat); armS.position.set(0.36, 1.98, 0.06); armS.rotation.z = -0.85; st.add(armS);
           G.add(st);
         }
-        const relShape = new THREE.Shape();
-        relShape.moveTo(-11, 0); relShape.lineTo(11, 0); relShape.lineTo(0, 2.5); relShape.lineTo(-11, 0);
-        const rel = new THREE.Mesh(new THREE.ExtrudeGeometry(relShape, { depth: 0.22, bevelEnabled: false }), cathReliefMat);
-        rel.position.set(0, 16.78, -22.28); rel.rotation.y = Math.PI;
-        G.add(rel);
+        // Recessed tympanum, fluted perimeter and a cast bronze relief.
+        const panel=new THREE.Shape();
+        panel.moveTo(-14.35,0);panel.lineTo(14.35,0);panel.lineTo(0,3.54);panel.closePath();
+        const reliefBack=new THREE.Mesh(new THREE.ExtrudeGeometry(panel,{depth:.09,bevelEnabled:false}),
+          new THREE.MeshStandardMaterial({color:0x34362f,metalness:.43,roughness:.7,envMapIntensity:.35,fog:false}));
+        reliefBack.position.set(0,16.76,-22.33);G.add(reliefBack);
+        const gilt=new THREE.MeshStandardMaterial({color:0xb98a49,metalness:.65,roughness:.45,envMapIntensity:.8,fog:false});
+        const darkMoulding=new THREE.MeshStandardMaterial({color:0x40382e,roughness:.65,fog:false});
+        const details=new Map();
+        function piece(geo,mat,x,y,z,w,h,d,angle=0,tilt=0){
+          let byMaterial=details.get(geo);
+          if(!byMaterial){byMaterial=new Map();details.set(geo,byMaterial);}
+          if(!byMaterial.has(mat))byMaterial.set(mat,[]);
+          dummy.position.set(x,y,z);dummy.scale.set(w,h,d);dummy.rotation.set(tilt,0,angle);
+          dummy.updateMatrix();byMaterial.get(mat).push(dummy.matrix.clone());
+        }
+        const round=new THREE.SphereGeometry(1,12,9),block=new THREE.BoxGeometry(),robeGeo=new THREE.CylinderGeometry(.56,1,1,12);
+        const angle=Math.atan2(4,15.5);
+        for(const s of [-1,1]){
+          for(const [dy,width,depth,mat] of [[-.19,.19,.3,darkMoulding],[0,.24,.50,marbleMat],[.19,.075,.36,gilt]])
+            piece(block,mat,s*7.75,18.6+dy,-22.46,16.07,width,depth,-s*angle);
+          for(let j=0;j<31;j++){
+            const x=.25+j*.5;
+            piece(block,marbleMat,s*x,20.23-x*4/15.5,-22.48,.24,.21,.33,-s*angle);
+          }
+        }
+        for(const [y,h,d,mat] of [[14.99,.19,.48,darkMoulding],[15.18,.15,.65,marbleMat],[15.51,.06,.48,gilt],[16.02,.16,.54,darkMoulding],[16.32,.19,.68,marbleMat],[16.58,.15,.82,marbleMat]])
+          piece(block,mat,0,y,-22.37,31.42,h,d);
+        for(let i=0;i<64;i++)piece(block,marbleMat,-15.1+i*.48,16.14,-22.54,.22,.21,.39);
+        // Groups of robed figures taper towards each end of the pediment.
+        for(let j=-10;j<=10;j++){
+          const x=j*1.23,h=(3.06-.237*Math.abs(x))*(j===0?1:.76+.16*Math.cos(j*2.23)),lean=Math.sin(j*1.71)*.14;
+          const base=16.78,mat=j===0?gilt:cathReliefMat;
+          piece(robeGeo,mat,x,base+.30*h,-22.47,.38,.59*h,.18,lean);
+          piece(round,mat,x+.03,base+.63*h,-22.5,.32,.20*h,.17,-lean);
+          piece(round,mat,x-.09,base+.86*h,-22.53,.125*h*.55,.104*h,.132*h*.59);
+          for(const s of [-1,1]){
+            piece(round,mat,x+s*.38,base+.63*h,-22.54,.078,.20*h,.09,s*(.78+.52*Math.sin(j*3.1+s)));
+            piece(round,mat,x+s*.12,base+.29*h,-22.63,.045,.27*h,.046,s*.12+lean);
+          }
+        }
+        for(let k=0;k<8;k++){
+          const x=-13.65+k*3.9;
+          for(let j=-4;j<=4;j++){
+            const a=j*.34;
+            piece(round,gilt,x+Math.sin(a)*.99,14.27,-20.5-Math.cos(a)*.99,.11,.31,.095,.23*Math.sin(a),-.2);
+          }
+          piece(block,marbleMat,x,14.89,-20.5,2.38,.22,2.38);
+        }
+        // Bronze doors and reveals behind the front colonnade.
+        for(let i=-3;i<=3;i++){
+          const x=i*3.9;
+          piece(block,darkMoulding,x,10.05,-17.29,2.77,8.07,.27);
+          piece(block,cathReliefMat,x,14.24,-17.44,3.04,.22,.52);
+          piece(block,marbleMat,x,14.48,-17.44,3.34,.17,.59);
+          for(const s of [-1,1]){
+            piece(block,gilt,x+s*1.22,10.2,-17.47,.07,7.77,.12);
+            for(let k=0;k<4;k++){
+              const y=7.6+1.79*k;
+              piece(block,cathReliefMat,x+s*.59,y,-17.46,1.08,1.58,.12);
+              piece(block,darkMoulding,x+s*.59,y,-17.55,.88,1.35,.1);
+              piece(round,gilt,x+s*.59,y,-17.63,.18,.23,.09);
+            }
+          }
+        }
+        for(const [geometry,byMat] of details)for(const [mat,matrices] of byMat){
+          const inst=new THREE.InstancedMesh(geometry,mat,matrices.length);
+          matrices.forEach((mx,i)=>inst.setMatrixAt(i,mx));G.add(inst);
+        }
       }
       /* окна собора (локальные инстансы) */
       const winL = [];
@@ -3838,7 +3930,7 @@ function buildHeroSkeleton122(hp) {
         winL.push({ x: Math.sin(a) * 10.94, y: 27.3, z: Math.cos(a) * 10.94, ry: a, sx: 1.1, sy: 3.2, lit: i % 7 === 0 }); // v7.23
       }
       for (let wx = -14; wx <= 14.01; wx += 4) {
-        winL.push({ x: wx, y: 13, z: -17.06, ry: Math.PI, sx: 1.6, sy: 5, lit: wx === -2 });
+        winL.push({ x: wx, y: 12, z: -16.84, ry: Math.PI, sx: 1.6, sy: 5, lit: wx === -2 });
         winL.push({ x: wx, y: 13, z: 17.06, ry: 0, sx: 1.6, sy: 5, lit: false });
         // v7.23: верхний ряд окон убран вместе со стеной
       }
@@ -3847,7 +3939,7 @@ function buildHeroSkeleton122(hp) {
         winL.push({ x: 20.06, y: 13, z: wz, ry: Math.PI / 2, sx: 1.6, sy: 5, lit: wz === 0 });
       }
       const cGlass = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color: 0xffffff }), Math.max(1, winL.length));
-      const cFrame = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshStandardMaterial({ color: 0xe8dfca, roughness: 0.85, metalness: 0.0, fog: false }), Math.max(1, winL.length));
+      const cFrame = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshStandardMaterial({ color: 0x807467, roughness: 0.85, metalness: 0.0, fog: false }), Math.max(1, winL.length));
       const cCol = new THREE.Color();
       winL.forEach((w, i) => {
         const nwx = Math.sin(w.ry), nwz = Math.cos(w.ry);
@@ -3859,7 +3951,7 @@ function buildHeroSkeleton122(hp) {
         dummy.rotation.set(0, w.ry, 0);
         dummy.scale.set(w.sx, w.sy, 1);
         dummy.updateMatrix(); cGlass.setMatrixAt(i, dummy.matrix);
-        if (w.lit) cCol.setHex(0xffb45e); else cCol.setHex(0x1a222d);
+        if(w.lit || (i<16 && i%3===1)) cCol.setHex(0xffba70); else cCol.setHex(i<16 ? 0x4c3a2a:0x151b26);
         cGlass.setColorAt(i, cCol);
       });
       if (cGlass.instanceColor) cGlass.instanceColor.needsUpdate = true;
@@ -3951,6 +4043,12 @@ function buildHeroSkeleton122(hp) {
       } catch (e) { return null; } })();
       const deckMat = deckMaps91 ? new THREE.MeshStandardMaterial({ map: deckMaps91.map, normalMap: deckMaps91.normalMap, normalScale: new THREE.Vector2(0.9, 0.9), roughnessMap: deckMaps91.roughnessMap, roughness: 1.0, metalness: 0.08, envMapIntensity: 0.7 }) : new THREE.MeshStandardMaterial({ color: 0x121417, roughness: 0.92, metalness: 0.05 }); // патч91: PBR подиума по ТЗ
       const steel = new THREE.MeshStandardMaterial({ color: 0x23262b, roughness: 0.3, metalness: 0.85, envMapIntensity: 0.8 }); // патч91: gunmetal ферм по ТЗ
+      deckMat.envMapIntensity=0.11;
+      deckMat.metalness=0.015;
+      deckMat.onBeforeCompile=shader=>{
+        shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',
+          'outgoingLight *= 0.76/(1.0+9.0*max(outgoingLight.r,max(outgoingLight.g,outgoingLight.b)));\n#include <opaque_fragment>');
+      };
       const d = fbox(S, 17, 1.1, 8.5, 0, 0.55, 0, deckMat);
       d.castShadow = true;
       const screenTex = new THREE.TextureLoader().load('media/posolosop/posoloson_backdrop.png', t93 => { try { console.log('LED_ARTWORK_LOADED:', t93.image.width, t93.image.height); } catch (e93l) {} }); // патч96: арт экрана, лог загрузки по ТЗ
@@ -3977,7 +4075,10 @@ function buildHeroSkeleton122(hp) {
           vec2 curlN(vec2 p){ float e = 0.12; float ny1 = fbm92(p + vec2(0.0, e)); float ny0 = fbm92(p - vec2(0.0, e)); float nx1 = fbm92(p + vec2(e, 0.0)); float nx0 = fbm92(p - vec2(e, 0.0)); return vec2(ny1 - ny0, nx0 - nx1) / e * 0.22; }
           float lum92(vec3 c){ return dot(c, vec3(0.299, 0.587, 0.114)); }
           void main(){
-            vec2 zuv = (vUv - 0.5) * 0.60 + 0.5; // патч97: зум арта x1.67 — эмблема крупнее в кадре экрана (все зоны считаются в пространстве картинки)
+            // The centre keeps the native aspect ratio of the 1672 x 941 artwork.
+            vec2 zuv=(vUv-0.5)*vec2(1.48,0.60)+0.5;
+            float wing=smoothstep(.35,.5,abs(vUv.x-.5));
+            zuv.x=1.0-abs(1.0-mod(zuv.x,2.0));
             float centerMask = 1.0 - smoothstep(0.14, 0.34, length((zuv - 0.5) * vec2(1.3, 1.0)));
             float luma0 = lum92(texture2D(uArtworkMap, zuv).rgb);
             float isBlackLiquid = (1.0 - smoothstep(0.05, 0.22, luma0)) * (1.0 - centerMask);
@@ -3985,7 +4086,7 @@ function buildHeroSkeleton122(hp) {
             float snrGate = smoothstep(0.45, 0.62, uSnare);
             logoUv.x += sin(floor(vUv.y * 28.0) + uTime * 40.0) * 0.004 * uSnare * snrGate * centerMask;
             vec2 fluidOffset = curlN(zuv * 5.0 + vec2(uTime * 0.4, -uTime * 0.3)) * (0.012 + uKick * 0.022) * isBlackLiquid; // патч97
-            vec3 tex = texture2D(uArtworkMap, logoUv + fluidOffset).rgb;
+            vec3 tex = texture2D(uArtworkMap, logoUv + fluidOffset).rgb * (1.0-0.38*wing);
             float lumW = lum92(tex);
             float edge = smoothstep(0.06,0.65,fwidth(lumW)) * centerMask;
             vec3 col = tex;
@@ -3994,7 +4095,7 @@ function buildHeroSkeleton122(hp) {
             col *= mix(1.0, redWave, redMask);
             col += vec3(1.0,0.25,0.035)*edge*(0.12+uKick*0.52);
             col = min(col, vec3(1.45));
-            vec2 grid = vUv * vec2(520.0,228.0);
+            vec2 grid = vUv * vec2(1000.0,228.0);
             vec2 footprint=fwidth(grid);
             float resolved=1.0-smoothstep(0.22,0.64,max(footprint.x,footprint.y));
             float diode=1.0-smoothstep(0.22,0.49,length(fract(grid)-0.5));
@@ -4005,16 +4106,18 @@ function buildHeroSkeleton122(hp) {
           }`,
         extensions: { derivatives: true }
       });
-      const scr = new THREE.Mesh(new THREE.PlaneGeometry(16.4, 7.2), ledScreenMat91); // v7.23: LED-экран во всю ширину колоннады (между стойками ферм)
+      const scr = new THREE.Mesh(new THREE.PlaneGeometry(screenWidth, 7.2), ledScreenMat91); // v7.23: LED-экран во всю ширину колоннады (между стойками ферм)
       scr.position.set(0, 4.95, 4.35); scr.rotation.y = Math.PI;
       S.add(scr);
-      fbox(S, 16.9, 7.6, 0.3, 0, 4.95, 4.55, steel); // v7.23 корпус под большой экран
-      [[-8, -3.8], [8, -3.8], [-8, 3.8], [8, 3.8]].forEach(cn => {
+      fbox(S, screenWidth+.36, 7.6, 0.3, 0, 4.95, 4.55, steel); // v7.23 корпус под большой экран
+      [[-screenEdge,-3.8],[screenEdge,-3.8],[-screenEdge,3.8],[screenEdge,3.8]].forEach(cn=>{
         fbox(S, 0.38, 8.6, 0.38, cn[0], 4.3, cn[1], steel);
       });
+      const skirt=new THREE.MeshStandardMaterial({color:0x101119,roughness:.88,envMapIntensity:.12});
+      fbox(S,screenWidth+.36,1.14,.55,0,.57,4.53,skirt);
       // Keep the entire front and top of the LED clear. Rear header behind the casing.
-      fbox(S,17,0.28,0.32,0,8.52,4.84,steel);
-      for(const x of [-8,8]) fbox(S,0.26,0.28,8.65,x,8.64,0.45,steel);
+      fbox(S,screenWidth+.72,0.28,0.32,0,8.52,4.84,steel);
+      for(const x of [-screenEdge,screenEdge]) fbox(S,0.26,0.28,8.65,x,8.64,0.45,steel);
       const canMat = new THREE.MeshStandardMaterial({ color: 0x1c1e22, roughness: 0.35, metalness: 0.85 });
       const lensMat = new THREE.MeshBasicMaterial({ color: 0xfff0c0 });
       const coneMat = makeVolumetricMat58(0xffd9a0, 0.045); // патч58+91: Fresnel-конусы moving-heads, пульс — clubLights по биту
@@ -4023,7 +4126,7 @@ function buildHeroSkeleton122(hp) {
       for (let i = 0; i < 8; i++) {
         const cxp = -7.35 + i * 2.1;
         const headG91 = new THREE.Group();
-        headG91.position.set((i<4?-1:1)*7.94,8.34,-3.45+(i%4)*2.12);
+        headG91.position.set((i<4?-1:1)*(screenEdge-.1),8.34,-3.45+(i%4)*2.12);
         headG91.rotation.order = 'YXZ';
         const can = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.19, 0.42, 10), canMat);
         can.rotation.x = 0.9; headG91.add(can);
@@ -5258,8 +5361,8 @@ function buildHeroSkeleton122(hp) {
           return t;
         };
         const mistTexH35 = mkMistTexH(), mistTexV35 = mkMistTexV();
-        const mistMatH35 = new THREE.MeshBasicMaterial({ color: 0x7a1622, map: mistTexH35, transparent: true, opacity: 0.32, depthWrite: false, side: THREE.DoubleSide });
-        const mistMatV35 = new THREE.MeshBasicMaterial({ color: 0x8a1a26, map: mistTexV35, transparent: true, opacity: 0.30, depthWrite: false, side: THREE.DoubleSide });
+        const mistMatH35 = new THREE.MeshBasicMaterial({ color: 0x7a1622, map: mistTexH35, transparent: true, opacity: 0.07, depthWrite: false, side: THREE.DoubleSide });
+        const mistMatV35 = new THREE.MeshBasicMaterial({ color: 0x8a1a26, map: mistTexV35, transparent: true, opacity: 0.09, depthWrite: false, side: THREE.DoubleSide });
         [-1, 1].forEach(sd => {
           const cxM = axisX + sd * 3.6;
           const hp = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 96), mistMatH35);
@@ -6180,7 +6283,7 @@ function updateCrowd() {
       aoMap: cityNoiseTexture(), aoMapIntensity: 0.45, bumpMap: cityNoiseTexture(), bumpScale: 0.25,
     }));
     const stoneDarkMat = new THREE.MeshStandardMaterial(Object.assign({}, stoneMapsC, {
-      color: 0x6f6a61, roughness: 1.0, metalness: 0.02, envMapIntensity: 0.45,
+      color: 0x181b24, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.10,
       aoMap: cityNoiseTexture(), aoMapIntensity: 0.5, bumpMap: cityNoiseTexture(), bumpScale: 0.3,
     }));
     /* мокрый асфальт улицы настоящей PBR-текстурой поверх оболочки (z 80→166, тайл 3 м) */
@@ -7595,6 +7698,11 @@ function updateClubLights(t) { // патч47: клубный свет в бит 
       postMat.uniforms.uCityGrade.value = cf;
     } else if (renderer) {
       renderer.toneMappingExposure = lerp(1.05, 1.18, f);
+    }
+    if(cathedralGroup && cathedralGroup.userData.facadeLights){
+      cathedralGroup.userData.facadeLights.forEach((lamp,i)=>{
+        lamp.intensity=117+11*Math.sin(elapsed*.39+i*.8)+groove.kick*8;
+      });
     }
     // ключевой свет следует впереди камеры — архитектура получает тени именно здесь
     const ahead = camera.getWorldDirection(_v1);
