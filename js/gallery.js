@@ -645,22 +645,22 @@
   }
   function surfaceMaterial(roughness, metalness, envInt) {
     const m = new THREE.MeshStandardMaterial({
-      map: surfDark, normalMap: surfNormal, normalScale: new THREE.Vector2(0.68, 0.68),
+      map: surfDark, normalMap: surfNormal, normalScale: new THREE.Vector2(1.25, 1.25),
       bumpMap: surfHeight, bumpScale: 0.6, roughnessMap: surfRough,
       roughness: roughness, metalness: metalness, envMapIntensity: envInt, side: THREE.DoubleSide,
     });
     m.onBeforeCompile = sh => {
       sh.uniforms.uMapLight = { value: surfLight };
-      sh.vertexShader = 'attribute float aZone;\nattribute float aCity;\nvarying float vZone;\nvarying float vCity;\nvarying float vWorldY;\n' + sh.vertexShader.replace(
-        '#include <begin_vertex>', '#include <begin_vertex>\n vZone = aZone;\n vCity = aCity;\n vWorldY = transformed.y;');
-      sh.fragmentShader = 'uniform sampler2D uMapLight;\nvarying float vZone;\nvarying float vCity;\nvarying float vWorldY;\nfloat gFloorMask = 0.0; float wetStone = 0.0;\n' + sh.fragmentShader.replace(
+      sh.vertexShader = 'varying vec3 vStonePos; attribute float aZone;\nattribute float aCity;\nvarying float vZone;\nvarying float vCity;\nvarying float vWorldY;\n' + sh.vertexShader.replace(
+        '#include <begin_vertex>', '#include <begin_vertex>\n vStonePos=transformed; vZone = aZone;\n vCity = aCity;\n vWorldY = transformed.y;');
+      sh.fragmentShader = 'varying vec3 vStonePos; float hallBlend=0.,hallRough=0.; uniform sampler2D uMapLight;\nvarying float vZone;\nvarying float vCity;\nvarying float vWorldY;\nfloat gFloorMask = 0.0; float wetStone = 0.0;\n' + sh.fragmentShader.replace(
         '#include <map_fragment>',
-        "#ifdef USE_MAP\n vec3 textureBase=texture2D(map,vMapUv).rgb;\n vec3 mineral=texture2D(uMapLight,vMapUv*1.7).rgb;\n gFloorMask=1.0-smoothstep(0.055,0.65,vWorldY);\n float aggregate=clamp(dot(textureBase,vec3(.35,.47,.18))*2.2+mineral.g*.41,0.,1.);\n vec3 graphite=mix(vec3(.009,.011,.016),vec3(.030,.034,.045),aggregate);\n vec3 slate=mix(vec3(.009,.011,.016),vec3(.043,.047,.058),aggregate);\n wetStone=gFloorMask*smoothstep(.15,.55,texture2D(map,vMapUv*.41).r+mineral.r*.18);\n diffuseColor.rgb*=mix(slate,graphite,gFloorMask);\n#endif").replace(
+        "#ifdef USE_MAP\n vec4 darkS = texture2D( map, vMapUv );\n vec4 lightS = texture2D( uMapLight, vMapUv );\n vec4 baseS = mix( darkS, lightS, vZone );\n float floorMask = 1.0 - smoothstep(0.05, 0.7, vWorldY);\n gFloorMask = floorMask;\n vec2 patchUV = mat2(0.8,0.6,-0.6,0.8)*vMapUv;\n float pools = texture2D(map, patchUV*0.43).r + 0.38*texture2D(map,patchUV*1.72).r;\n wetStone = floorMask * smoothstep(0.02,0.22,pools) * max(vCity,1.0-vZone);\n vec3 cityCol = baseS.rgb * vec3(0.40, 0.46, 0.55);\n cityCol = mix(cityCol, vec3(0.05, 0.055, 0.065) * (0.7 + 0.6 * lightS.g), floorMask * 0.85);\n vec3 caveStone=mix(baseS.rgb,cityCol,vCity)*(1.0-.18*wetStone);\n hallBlend=smoothstep(.002,.13,vCity);\n vec2 tile=vStonePos.xz*vec2(.64,.95);\n tile.x+=.5*mod(floor(tile.y),2.);\n vec2 edgeDist=abs(fract(tile)-.5);\n float border=.5-max(edgeDist.x,edgeDist.y);\n float aa=max(.001,fwidth(border));\n float grout=1.-smoothstep(.002-aa,.007+aa,border);\n float block=fract(sin(dot(floor(tile),vec2(57.13,71.79)))*2173.26);\n vec3 fine=texture2D(uMapLight,vMapUv*4.8).rgb;\n float grain=clamp(.45+(fine.r-.42)*1.1+(lightS.g-.4)*.68+darkS.r*.81,.04,1.);\n vec3 graphite=mix(vec3(.006,.008,.012),vec3(.051,.059,.071),grain);\n graphite*=.72+.44*block;\n graphite*=1.-.72*grout;\n graphite+=vec3(.013)*exp(-border*64.)*(1.-grout);\n vec3 wall=mix(vec3(.007,.009,.014),vec3(.048,.055,.068),grain);\n diffuseColor.rgb*=mix(caveStone,mix(wall,graphite,floorMask),hallBlend);\n hallRough=mix(.88,.81-.31*grain+.15*grout,floorMask);\n#endif").replace(
         '#include <roughnessmap_fragment>',
-        "#include <roughnessmap_fragment>\n roughnessFactor=mix(.88,.70-.105*wetStone,gFloorMask);").replace('#include <opaque_fragment>',"float hallPeak=max(max(outgoingLight.r,outgoingLight.g),outgoingLight.b);\n outgoingLight*=0.80/(1.0+hallPeak*12.0);\n#include <opaque_fragment>");
+        "#include <roughnessmap_fragment>\n roughnessFactor=mix(roughnessFactor,mix(.39,.155,wetStone),max(vCity,(1.-vZone)*.9)*gFloorMask); roughnessFactor=mix(roughnessFactor,hallRough,hallBlend);").replace("#include <opaque_fragment>","float hallPeak=max(max(outgoingLight.r,outgoingLight.g),outgoingLight.b); outgoingLight*=mix(1.,.84/(1.+5.6*hallPeak),hallBlend);\n#include <opaque_fragment>");
       m.userData.shader = sh;
     };
-    m.customProgramCacheKey = () => 'graphite-hall-1';
+    m.customProgramCacheKey = () => 'basalt-tiles-v2';
     return m;
   }
   function addZoneAttr(geo, val) {
@@ -3336,8 +3336,8 @@ function buildHeroSkeleton122(hp) {
       ctx.lineWidth=.5+random();ctx.strokeStyle='rgba(43,38,0,0.42)';ctx.stroke();
     }
     const map=new THREE.CanvasTexture(cv);map.wrapS=map.wrapT=THREE.RepeatWrapping;
-    const material=new THREE.ShaderMaterial({uniforms:{patina:{value:map},pulse:{value:0},fire:{value:0}},side:THREE.DoubleSide,
-      vertexShader:"attribute float mineral;\nvarying vec3 vLocal,vSurface,vNormalW,vPoint;\nvarying float vBone;\nvoid main(){\n  vec4 wp=modelMatrix*instanceMatrix*vec4(position,1.);\n  vPoint=wp.xyz;\n  vLocal=position;vSurface=normal;\n  vNormalW=normalize(mat3(modelMatrix)*mat3(instanceMatrix)*normal);\n  vBone=mineral;\n  gl_Position=projectionMatrix*viewMatrix*wp;\n}",fragmentShader:"uniform sampler2D patina;\nuniform float pulse, fire;\nvarying vec3 vLocal,vSurface,vNormalW,vPoint;\nvarying float vBone;\nvoid main(){\n  vec3 n=normalize(vNormalW)*(gl_FrontFacing?1.:-1.);\n  vec3 viewDir=normalize(cameraPosition-vPoint);\n  vec3 weights=pow(abs(vSurface),vec3(3.));\n  weights/=max(dot(weights,vec3(1.)),.001);\n  vec3 q=vLocal*5.2;\n  vec3 detail=texture2D(patina,q.xy).rgb*weights.z+texture2D(patina,q.yz).rgb*weights.x+texture2D(patina,q.zx).rgb*weights.y;\n  vec3 alabaster=mix(vec3(.255,.205,.152),vec3(.80,.78,.70),detail.r);\n  alabaster*=mix(.48,1.05,detail.g);\n  float occlusion=clamp(vBone,0.,1.15);\n  float facing=max(dot(n,viewDir),0.);\n  float rim=pow(1.-facing,3.);\n  vec3 key=normalize(vec3(-.48,.88,-.36));\n  vec3 back=normalize(vec3(.32,.54,.91));\n  float a=max(dot(n,key),0.),b=max(dot(n,back),0.);\n  vec3 cold=vec3(.48,.66,1.);\n  vec3 hot=vec3(1.,.21,.055);\n  float stage=.55+.47*pulse+.24*fire;\n  vec3 indirect=mix(vec3(.045,.033,.036),vec3(.225,.247,.305),clamp(.5+.5*n.y,0.,1.));\n  vec3 c=alabaster*occlusion*(indirect+cold*a*.91+hot*b*stage*.80);\n  c+=occlusion*(.22*cold*pow(max(dot(n,normalize(key+viewDir)),0.),20.)+rim*(.21*cold+.67*hot*b*stage));\n  if(vBone<0.)c=vec3(1.,.14,.012)*(1.6+pulse*1.35)+vec3(1.,.65,.21)*pow(facing,4.);\n  float dist=length(cameraPosition-vPoint);\n  c=mix(c,vec3(.035,.025,.032),.42*smoothstep(9.,31.,dist));\n  gl_FragColor=vec4(c,1.);\n  #include <tonemapping_fragment>\n  #include <colorspace_fragment>\n}"});
+    const material=new THREE.ShaderMaterial({uniforms:{filmTime:{value:0},patina:{value:map},pulse:{value:0},fire:{value:0}},side:THREE.DoubleSide,
+      vertexShader:"attribute float mineral;\nvarying vec3 vLocal,vSurface,vNormalW,vPoint;\nvarying float vBone;\nvoid main(){\n  vec4 wp=modelMatrix*instanceMatrix*vec4(position,1.);\n  vPoint=wp.xyz;\n  vLocal=position;vSurface=normal;\n  vNormalW=normalize(mat3(modelMatrix)*mat3(instanceMatrix)*normal);\n  vBone=mineral;\n  gl_Position=projectionMatrix*viewMatrix*wp;\n}",fragmentShader:"uniform sampler2D patina;\nuniform float pulse, fire, filmTime;\nvarying vec3 vLocal,vSurface,vNormalW,vPoint;\nvarying float vBone;\nvoid main(){\n  vec3 n=normalize(vNormalW)*(gl_FrontFacing?1.:-1.);\n  vec3 viewDir=normalize(cameraPosition-vPoint);\n  vec3 weights=pow(abs(vSurface),vec3(3.));\n  weights/=max(dot(weights,vec3(1.)),.001);\n  vec3 q=vLocal*5.2;\n  vec3 detail=texture2D(patina,q.xy).rgb*weights.z+texture2D(patina,q.yz).rgb*weights.x+texture2D(patina,q.zx).rgb*weights.y;\n  vec3 alabaster=mix(vec3(.255,.205,.152),vec3(.80,.78,.70),detail.r);\n  alabaster*=mix(.48,1.05,detail.g);\n  float occlusion=clamp(vBone,0.,1.15);\n  float facing=max(dot(n,viewDir),0.);\n  float rim=pow(1.-facing,3.);\n  vec3 key=normalize(vec3(-.48,.88,-.36));\n  vec3 back=normalize(vec3(.32,.54,.91));\n  float a=max(dot(n,key),0.),b=max(dot(n,back),0.);\n  vec3 cold=vec3(.48,.66,1.);\n  vec3 hot=vec3(1.,.21,.055);\n  float stage=.55+.47*pulse+.24*fire;\n  vec3 indirect=mix(vec3(.045,.033,.036),vec3(.225,.247,.305),clamp(.5+.5*n.y,0.,1.));\n  alabaster*=.88+.20*detail.g;vec3 c=alabaster*occlusion*(indirect+cold*a*.91+hot*b*stage*.80);\n  c+=occlusion*(.22*cold*pow(max(dot(n,normalize(key+viewDir)),0.),20.)+rim*(.30*cold+.76*hot*b*stage));\n  if(vBone<0.)c=vec3(1.,.14,.012)*(1.6+pulse*1.35)+vec3(1.,.65,.21)*pow(facing,4.);\n  float dist=length(cameraPosition-vPoint);\n  c=mix(c,vec3(.035,.025,.032),.42*smoothstep(9.,31.,dist));\n  gl_FragColor=vec4(c,1.);\n  #include <tonemapping_fragment>\n  #include <colorspace_fragment>\n float dust=fract(52.982*fract(dot(gl_FragCoord.xy+floor(filmTime*22.)*vec2(3.1,7.7),vec2(.06711056,.00583715))))-.5;\n gl_FragColor.rgb+=vec3(dust*.046)*smoothstep(.012,.19,max(gl_FragColor.r,gl_FragColor.b));\n}"});
     const levels=[];
     for(let level=0;level<3;level++){
       const meshes={};
@@ -3367,6 +3367,7 @@ function buildHeroSkeleton122(hp) {
     const [hip,ankle,knee,mid,bend,grip,axis]=state.v;
     const {local,q,e,dir}=state;
     for(const tier of levels)for(const m of Object.values(tier))m.count=0;
+    material.uniforms.filmTime.value=t;
     material.uniforms.pulse.value=g.kick*.74+g.clap*.26;
     material.uniforms.fire.value=flameEnvGlobal||0;
     const wave=flagClothMesh?.geometry.attributes.aWave;
@@ -3393,8 +3394,8 @@ function buildHeroSkeleton122(hp) {
       const visible=alongView>-1.2 && sideView<1.6+Math.max(0,alongView+1.25)*fovScale;
       const carrier=p.flagIdx93!==undefined, poster=p.posterIdx!==undefined;
       if(!visible&&!carrier&&!poster)continue;
-      let level=dist<(mobileLite?1.7:3.4)?2:dist<(mobileLite?5:8.5)?1:0;
-      if(p.rigLevel!==undefined&&Math.abs(dist-(level===2||p.rigLevel===2?(mobileLite?1.7:3.4):(mobileLite?5:8.5)))<.24)level=p.rigLevel;
+      let level=dist<(mobileLite?2.1:4.7)?2:dist<(mobileLite?6:11)?1:0;
+      if(p.rigLevel!==undefined&&Math.abs(dist-(level===2||p.rigLevel===2?(mobileLite?2.1:4.7):(mobileLite?6:11)))<.24)level=p.rigLevel;
       p.rigLevel=level; group=levels[level];
       const ph=clock-(.035*(88-p.z)+.28*s),beat=ph*2;
       const waveLR=Math.sin(ph), peak=.5+.5*Math.cos(beat-.25);
@@ -3457,6 +3458,7 @@ function buildHeroSkeleton122(hp) {
           lift=.34+.78*(1-peak);forward=.22+.24*peak;flex=.36+.58*(1-peak);
         }
         // All segments pivot rigidly at the end of their parent bone.
+        lift=Math.min(1.05,lift);
         joint(upper,chest,side*.201,.373,0,forward,0,-side*lift);put('upper',upper);
         joint(lower,upper,0,.298,0,-flex*.50,0,side*flex*.87);put('lower',lower);
         joint(hand,lower,0,.259,0,.19*Math.sin(beat-.35),side*.16,side*.1*counter);
@@ -3465,7 +3467,7 @@ function buildHeroSkeleton122(hp) {
         grip.set(0,.058,.022).applyMatrix4(hand);
         if(!p.grip)p.grip=new THREE.Vector3();p.grip.copy(grip);
         const sideFlag=p.flagSide93||1;
-        const tilt=carrier?sideFlag*.16+music*(.46*Math.sin(ph-.38)+.13*Math.sin(beat-.62)):music*.23*waveLR;
+        const tilt=carrier?sideFlag*.16+music*(.27*Math.sin(ph-.38)+.13*Math.sin(beat-.62)):music*.23*waveLR;
         prop.makeRotationFromEuler(e.set(.08+.18*music*Math.sin(ph+.7),yaw+.10*counter,tilt,'YXZ'));
         prop.scale(axis.set(p.sXZ,p.sY,p.sXZ)).setPosition(grip);
         if(carrier&&flagPoleMesh&&flagClothMesh){
@@ -4347,14 +4349,15 @@ function buildHeroSkeleton122(hp) {
       performerLegs = [];
       [-1, 1].forEach(sd => {
         const hipG = new THREE.Group(); hipG.position.set(sd * 0.075, 0.95, 0); performerGrp.add(hipG); // патч73: посадка бёдер уже — под полой куртки
-        const thighProfP = [[0.037, -0.45], [0.043, -0.36], [0.048, -0.20], [0.050, -0.08], [0.039, 0.05]].map(p => new THREE.Vector2(p[0], p[1])); // патч66+74: бедро отдельно, уже по всему диаметру; верх заходит в таз
+        const thighProfP = [[.041,-.458],[.044,-.432],[.045,-.408],[.041,-.395],[.047,-.371],[.046,-.34],[.051,-.25],[.055,-.15],[.056,-.08],[.048,.05]].map(p => new THREE.Vector2(p[0], p[1])); // патч66+74: бедро отдельно, уже по всему диаметру; верх заходит в таз
         const thigh = new THREE.Mesh(sculptGeo(new THREE.LatheGeometry(thighProfP, 22), v => { if (v.z > 0) v.z += 0.004 * Math.exp(-Math.pow((v.y + 0.22) / 0.12, 2)); const gk71 = Math.exp(-Math.pow((v.y + 0.43) / 0.025, 2)); const rk71 = Math.hypot(v.x, v.z); if (rk71 > 1e-4) { const sk71 = 1 - 0.02 * gk71; v.x *= sk71; v.z *= sk71; if (v.z > 0 && Math.abs(v.x) < 0.014) v.z += 0.0035 * (1 - Math.abs(v.x) / 0.014); } }), sd > 0 ? pantsMatL71 : pantsMat); // патч71+78: бедро уже, стрелка штанов спереди; sd>0 = анатомически левая нога
-        thigh.position.set(sd * 0.005, 0, 0); thigh.castShadow = true; hipG.add(thigh); // патч73
+        thigh.scale.set(1.48,1,1.67); thigh.position.set(sd * 0.005, 0, 0); thigh.castShadow = true; hipG.add(thigh); // патч73
         const kneeG = new THREE.Group(); kneeG.position.set(sd * 0.02, -0.45, 0); kneeG.rotation.z = sd * 0.035; hipG.add(kneeG); hipG.userData.knee = kneeG; // патч66+73: коленный шарнир, стойка ровнее
-        // патч78: шарики на коленях убраны полностью — колено это просто ткань штанов в месте сгиба
-        const shinProfP = [[0.042, -0.47], [0.046, -0.38], [0.047, -0.22], [0.044, -0.08], [0.043, 0.0]].map(p => new THREE.Vector2(p[0], p[1]));
+        const kneeCover=new THREE.Mesh(new THREE.SphereGeometry(.061,24,16),pantsMat);
+        kneeCover.scale.set(1,1.34,1.08);kneeG.add(kneeCover);
+        const shinProfP = [[.042,-.47],[.046,-.423],[.054,-.394],[.048,-.381],[.053,-.36],[.05,-.348],[.051,-.28],[.054,-.19],[.054,-.11],[.047,-.087],[.052,-.066],[.047,-.044],[.049,0]].map(p => new THREE.Vector2(p[0], p[1]));
         const shin = new THREE.Mesh(sculptGeo(new THREE.LatheGeometry(shinProfP, 22), v => { if (v.z < 0) v.z -= 0.007 * Math.exp(-Math.pow((v.y + 0.17) / 0.11, 2)); const st71 = Math.sin((v.y + 0.47) * 68) * Math.exp(-Math.pow((v.y + 0.435) / 0.035, 2)); const rs71 = Math.hypot(v.x, v.z); if (rs71 > 1e-4) { const ss71 = 1 + 0.022 * st71; v.x *= ss71; v.z *= ss71; if (v.z > 0 && Math.abs(v.x) < 0.014) v.z += 0.0035 * (1 - Math.abs(v.x) / 0.014); } }), pantsMat); // патч71+78: икра, стрелка штанов спереди голени
-        shin.castShadow = true; kneeG.add(shin);
+        shin.scale.set(1.23,1,1.36); shin.castShadow = true; kneeG.add(shin);
         const ankleCuff72 = new THREE.Mesh(new THREE.CylinderGeometry(0.050, 0.056, 0.06, 14), pantsMat); // патч75+78: манжет штанины поверх кроссовка
         ankleCuff72.position.set(0, -0.448, 0.002); ankleCuff72.castShadow = true; kneeG.add(ankleCuff72);
         const shoeG68 = new THREE.Group(); shoeG68.position.set(sd * 0.008, -0.49, 0.018); shoeG68.rotation.y = -sd * 0.06; kneeG.add(shoeG68); kneeG.userData.shoe = shoeG68; // патч68+75: группа кроссовка под центром голени на голеностопе
@@ -4392,7 +4395,7 @@ function buildHeroSkeleton122(hp) {
         performerLegs.push(hipG);
       });
       const pelvisP = new THREE.Mesh(new THREE.CylinderGeometry(0.10, 0.098, 0.15, 16), pantsMat); // патч72+74: поясной блок таза уже — внутри куртки с запасом, без мяча между ног
-      pelvisP.position.set(0, 0.875, 0); pelvisP.scale.set(1, 1, 1); pelvisP.castShadow = true;
+      pelvisP.position.set(0, 0.875, 0); pelvisP.scale.set(1.42, 1, 1.14); pelvisP.castShadow = true;
       performerGrp.add(pelvisP); performerGrp.userData.pelvisP = pelvisP; // патч68: доступ к тазу из updatePerformer (проседание на uKick)
       const upperG = new THREE.Group(); upperG.position.set(0, 0.82, 0); performerGrp.add(upperG); performerGrp.userData.upperG = upperG; // патч68: пивот талии — торс/руки/голова качаются вместе, микрофон следует за ртом
       const makeTorsoGeo71 = (yBot71, yTop71, radAdd71) => { // патч71: параметрический торс: сечения (y, полуширина, глубина, смещение центра) + направленные складки ткани (детерминированно)
@@ -4400,11 +4403,11 @@ function buildHeroSkeleton122(hp) {
           [-0.380, 0.208, 0.210, 0.000], [-0.360, 0.208, 0.210, 0.000], [-0.300, 0.208, 0.209, 0.000], [-0.220, 0.208, 0.208, 0.001],
           [-0.150, 0.208, 0.205, 0.001], [-0.098, 0.208, 0.205, 0.000], [-0.090, 0.208, 0.203, 0.000], [-0.045, 0.208, 0.200, 0.001],
           [0.000, 0.206, 0.190, 0.001], [0.040, 0.206, 0.184, 0.001], [0.120, 0.208, 0.174, 0.002],
-          [0.220, 0.194, 0.158, 0.002], [0.340, 0.203, 0.161, 0.004], [0.520, 0.211, 0.167, 0.004], // патч77+81: цельный профиль; пола ниже колен ПРЯМАЯ — ширина подола равна ширине у бёдер, без расширения
-          [0.640, 0.216, 0.160, 0.000], [0.720, 0.212, 0.148, -0.004], [0.780, 0.148, 0.112, -0.004], // патч72: плечевой пояс шире, линия плеча ровнее
+          [0.220, 0.177, 0.132, 0.002], [0.340, 0.203, 0.161, 0.004], [0.520, 0.211, 0.167, 0.004], // патч77+81: цельный профиль; пола ниже колен ПРЯМАЯ — ширина подола равна ширине у бёдер, без расширения
+          [0.640, 0.235, 0.153, 0.000], [0.720, 0.212, 0.148, -0.004], [0.780, 0.148, 0.112, -0.004], // патч72: плечевой пояс шире, линия плеча ровнее
           [0.808, 0.078, 0.072, -0.002], [0.815, 0.001, 0.001, 0.000]
         ];
-        const SEG71 = 64, ROWS71 = Math.max(4, Math.round(44 * (yTop71 - yBot71) / 1.195));
+        const SEG71 = 64, ROWS71 = Math.max(4, Math.round(103 * (yTop71 - yBot71) / 1.195));
         const band71 = (y, c, w) => { const d = Math.abs(y - c) / w; return d >= 1 ? 0 : 0.5 + 0.5 * Math.cos(d * Math.PI); };
         const prof71 = y => {
           const L = levels71; let i = 0; while (i < L.length - 2 && y > L[i + 1][0]) i++;
@@ -4418,6 +4421,9 @@ function buildHeroSkeleton122(hp) {
           w += 0.004 * Math.sin(a * 7 + 2.0) * band71(y, 0.52, 0.13);
           w += 0.0032 * Math.sin(y * 38 + Math.sin(a * 3) * 2.2) * band71(y, 0.66, 0.11);
           w += 0.004 * Math.max(0, Math.sin(a)) * band71(y, 0.45, 0.25);
+          const crease=y*51+4*Math.sin(a*2.0+y*5)+1.2*Math.sin(5*a);
+          w+=band71(y,.175,.21)*(.009*Math.sin(crease)+.004*Math.sin(crease*2.+.8));
+          w+=.006*Math.sin(y*29+Math.sin(a*3)*3)*band71(y,.44,.28);
           return w;
         };
         const pos71 = [], uv71 = [], idx71 = [];
@@ -4429,7 +4435,7 @@ function buildHeroSkeleton122(hp) {
             const px = (rx71 + w71) * sa, pz = cz71 + (rz71 + w71 * 0.9) * ca;
             const py = y71 - Math.abs(sa) * rx71 * 0.17 * Math.max(0, Math.min(1, (y71 - 0.62) / 0.16)); // патч72: покатость плеча уменьшена вдвое
             pos71.push(px, py, pz);
-            uv71.push(0.5 + s71 / SEG71, (y71 + 0.38) / 1.195); // патч73
+            uv71.push((0.5 + s71 / SEG71), (y71 + 0.38) / 1.195); // патч73
           }
         }
         for (let r71 = 0; r71 < ROWS71; r71++) for (let s71 = 0; s71 < SEG71; s71++) {
@@ -4443,13 +4449,13 @@ function buildHeroSkeleton122(hp) {
         g71.computeVertexNormals();
         return g71;
       };
-      const torso = new THREE.Mesh(makeTorsoGeo71(-0.38, 0.815, 0), jacketMat); // патч71+77: куртка одним цельным мешем от ворота до подола
+      const torso = new THREE.Mesh(makeTorsoGeo71(-0.036, 0.815, 0), jacketMat); // патч71+77: куртка одним цельным мешем от ворота до подола
       torso.position.set(0, 0, 0); torso.scale.set(1, 1, 1); torso.castShadow = true; // патч71: радиусы запечены в геометрию
       performerTorsoM = torso;
       upperG.add(torso); // патч68: торс в верхнем пивоте
       // патч77: отдельная юбка отменена — низ куртки часть цельного торса; резинка-подол на торсе
-      const hemBand = new THREE.Mesh(new THREE.TorusGeometry(0.196, 0.016, 8, 40), new THREE.MeshStandardMaterial({ color: 0x14161a, roughness: 0.62, metalness: 0.02 })); // патч68+71: резинка плотно к корпусу, под новые радиусы торса
-      hemBand.position.set(0, -0.355, 0); hemBand.rotation.x = Math.PI / 2; hemBand.scale.set(1.0, 1.01, 1); upperG.add(hemBand); // патч71+77: резинка у подола цельного торса
+      const hemBand = new THREE.Mesh(new THREE.TorusGeometry(0.191, 0.011, 8, 40), new THREE.MeshStandardMaterial({ color: 0x14161a, roughness: 0.62, metalness: 0.02 })); // патч68+71: резинка плотно к корпусу, под новые радиусы торса
+      hemBand.position.set(0, -0.027, 0); hemBand.rotation.x = Math.PI / 2; hemBand.scale.set(1.0, 1.01, 1); upperG.add(hemBand); // патч71+77: резинка у подола цельного торса
       // патч70: карманы убраны — серые прямоугольники на животе нарушали силуэт (аудит FINAL POLISH п.5)
       // патч76: отдельная коробка молнии убрана — единая непрерывная молния идёт по UV-оси u=0.5 в текстуре торса и юбки (один генератор профиля), сегменты больше не расходятся при поворотах
       const zipSlider69 = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.034, 0.010), new THREE.MeshStandardMaterial({ color: 0x9aa0a8, metalness: 0.9, roughness: 0.22 })); // патч69: бегунок молнии
@@ -4457,7 +4463,7 @@ function buildHeroSkeleton122(hp) {
       // патч71: логотип-свуш теперь в albedo-текстуре торса (анатомически правая грудь), плоскость-наклейка удалена
       const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.11, 0.09, 12), jacketPlainMat71); // патч71
       collar.position.set(0, 0.78, 0.01); upperG.add(collar); // патч68
-      const collarRim69 = new THREE.Mesh(new THREE.TorusGeometry(0.096, 0.013, 8, 20), jacketPlainMat71); // патч69: рельеф воротника-стойки
+      const collarRim69 = new THREE.Mesh(new THREE.TorusGeometry(0.096, 0.006, 8, 20), jacketPlainMat71); // патч69: рельеф воротника-стойки
       collarRim69.position.set(0, 0.822, 0.01); collarRim69.rotation.x = Math.PI / 2; collarRim69.scale.set(1, 0.92, 1); upperG.add(collarRim69);
       const hood71 = new THREE.Group(); hood71.position.set(0, 0.665, -0.028); upperG.add(hood71); // патч71+72: капюшон ниже и ближе к спине — без горба
       const hoodShell71 = new THREE.Mesh(new THREE.SphereGeometry(0.13, 20, 14, 2.86, 3.7, 0.45, 1.75), jacketPlainMat71); // патч72
@@ -4466,20 +4472,20 @@ function buildHeroSkeleton122(hp) {
       hoodRim71.position.set(0, 0.055, 0.012); hoodRim71.rotation.x = 1.18; hoodRim71.scale.set(1.02, 0.94, 1); hood71.add(hoodRim71);
       const hoodInner71 = new THREE.Mesh(new THREE.CircleGeometry(0.092, 20), new THREE.MeshStandardMaterial({ color: 0x0c0d10, roughness: 0.95 }));
       hoodInner71.position.set(0, 0.02, -0.052); hoodInner71.rotation.x = -0.85; hood71.add(hoodInner71);
-      [-1, 1].forEach(ds71 => { const curve71 = new THREE.CatmullRomCurve3([new THREE.Vector3(ds71 * 0.038, 0.805, 0.072), new THREE.Vector3(ds71 * 0.053, 0.725, 0.112), new THREE.Vector3(ds71 * 0.046, 0.645, 0.152), new THREE.Vector3(ds71 * 0.056, 0.585, 0.156)]); const cord71 = new THREE.Mesh(new THREE.TubeGeometry(curve71, 14, 0.0055, 6), new THREE.MeshStandardMaterial({ color: 0x2e3238, roughness: 0.85 })); upperG.add(cord71); }); // патч71: шнурки капюшона со свисанием
+      [-1, 1].forEach(ds71 => { const curve71 = new THREE.CatmullRomCurve3([new THREE.Vector3(ds71 * 0.038, 0.805, 0.109), new THREE.Vector3(ds71 * 0.053, 0.725, 0.112), new THREE.Vector3(ds71 * 0.046, 0.645, 0.152), new THREE.Vector3(ds71 * 0.056, 0.585, 0.156)]); const cord71 = new THREE.Mesh(new THREE.TubeGeometry(curve71, 14, 0.0055, 6), new THREE.MeshStandardMaterial({ color: 0x2e3238, roughness: 0.85 })); upperG.add(cord71); }); // патч71: шнурки капюшона со свисанием
       // шарнирные руки: левая с микрофоном у рта, правая качает в зал (анимация — updatePerformer, патч50)
       const handMat68 = skinPlainMat.clone ? skinPlainMat.clone() : skinPlainMat; handMat68.bumpScale = 0.03; handMat68.polygonOffset = true; handMat68.polygonOffsetFactor = 1; handMat68.polygonOffsetUnits = 2; // патч68: единый телесный материал кистей — bump ниже + polygonOffset (без полос/z-fight при повороте камеры)
       const mkArmP = (side, withMic) => {
         const shG = new THREE.Group(); shG.position.set(side * (withMic ? 0.20 : 0.205), withMic ? 0.675 : 0.68, 0); upperG.add(shG); // патч82: пивот утоплен внутрь торса (микрофонная сторона глубже) — рукав выходит из корпуса; патч68+77: плечо в верхнем пивоте
         // патч73: круглые шары на плечах убраны — рукав выходит из торса напрямую
-                const upProfP = [[0.043, -0.32], [0.048, -0.26], [0.056, -0.18], [0.063, -0.09], [0.056, -0.03], [0.018, 0.0]].map(p => new THREE.Vector2(p[0], p[1]));
+                const upProfP = [[.054,-.32],[.062,-.30],[.056,-.28],[.066,-.245],[.064,-.22],[.074,-.15],[.079,-.08],[.083,-.03],[.073,.012],[.051,.045],[.002,.067]].map(p => new THREE.Vector2(p[0], p[1]));
         const upM = new THREE.Mesh(sculptGeo(new THREE.LatheGeometry(upProfP, 22), v => { const g71 = Math.exp(-Math.pow((v.y + 0.055) / 0.018, 2)); const r71 = Math.hypot(v.x, v.z); if (r71 > 1e-4) { const s71 = 1 - 0.10 * g71; v.x *= s71; v.z *= s71; } }), jacketPlainMat71); upM.castShadow = true; shG.add(upM); // патч71: плечевой шов рукава
         const elG = new THREE.Group(); elG.position.set(0, -0.32, 0); shG.add(elG);
-        const elbM = new THREE.Mesh(new THREE.SphereGeometry(0.05, 10, 8), jacketPlainMat71);
+        const elbM = new THREE.Mesh(new THREE.SphereGeometry(0.06, 22, 16), jacketPlainMat71);
         elbM.castShadow = true; elG.add(elbM);
-        const foProfP = [[0.027, -0.30], [0.031, -0.27], [0.039, -0.21], [0.046, -0.13], [0.050, -0.05], [0.045, 0.0]].map(p => new THREE.Vector2(p[0], p[1]));
+        const foProfP = [[.038,-.30],[.041,-.27],[.051,-.25],[.047,-.236],[.054,-.21],[.061,-.14],[.063,-.11],[.056,-.09],[.064,-.07],[.061,-.03],[.058,.01]].map(p => new THREE.Vector2(p[0], p[1]));
         const foM = new THREE.Mesh(sculptGeo(new THREE.LatheGeometry(foProfP, 22), v => { if (v.z > 0) v.z -= 0.008 * Math.exp(-Math.pow((v.y + 0.045) / 0.03, 2)); }), jacketPlainMat71); foM.castShadow = true; elG.add(foM); // патч71: залом локтя на внутренней стороне
-        const cuff69 = new THREE.Mesh(new THREE.TorusGeometry(0.035, 0.011, 8, 20), jacketPlainMat71); // патч69: объёмная манжета рукава
+        const cuff69 = new THREE.Mesh(new THREE.TorusGeometry(0.036, 0.006, 10, 32), jacketPlainMat71); // патч69: объёмная манжета рукава
         cuff69.rotation.x = Math.PI / 2; cuff69.position.set(0, -0.293, 0); elG.add(cuff69);
         const handPartsL = [];
         const palmGeoH = sculptGeo(new THREE.SphereGeometry(0.05, 20, 14), v => { v.x *= 0.84; v.y *= 1.12; v.z *= 0.36; });
@@ -4622,9 +4628,9 @@ function buildHeroSkeleton122(hp) {
       const cap72 = new THREE.Group(); performerHead.add(cap72); // патч73: КЕПКА (не шапка) — красный купол и козырёк вперёд над лбом
       const capMat72 = new THREE.MeshStandardMaterial({ color: 0xb81d24, roughness: 0.85, metalness: 0.0, emissive: 0x2b0408, emissiveIntensity: 1.0, envMapIntensity: 0.8, normalMap: knitNormal69, normalScale: new THREE.Vector2(0.3, 0.3) }); // патч85: кепка краснее/ярче — алый + лёгкий emissive, чтобы не бледнела на фоне красного экрана
       const capDome72 = new THREE.Mesh(new THREE.SphereGeometry(0.112, 24, 16, 0, Math.PI * 2, 0, 1.17), capMat72);
-      capDome72.position.set(0, 0.010, -0.002); capDome72.scale.set(0.90, 1.20, 0.97); capDome72.castShadow = true; cap72.add(capDome72); capDome72.userData.face67 = 'cap';
+      capDome72.position.set(0, 0.010, -0.002); capDome72.scale.set(1.01, 1.09, 1.025); capDome72.castShadow = true; cap72.add(capDome72); capDome72.userData.face67 = 'cap';
       const capBtn72 = new THREE.Mesh(new THREE.SphereGeometry(0.013, 10, 8), capMat72);
-      capBtn72.position.set(0, 0.142, -0.002); cap72.add(capBtn72); capBtn72.userData.face67 = 'cap';
+      capBtn72.position.set(0, 0.13, -0.002); cap72.add(capBtn72); capBtn72.userData.face67 = 'cap';
       const brimShape72 = new THREE.Shape();
       brimShape72.moveTo(-0.052, 0); brimShape72.quadraticCurveTo(-0.078, 0.062, -0.060, 0.114); brimShape72.quadraticCurveTo(0, 0.150, 0.060, 0.114); brimShape72.quadraticCurveTo(0.078, 0.062, 0.052, 0); // патч73+74: козырёк длиннее
       const brimGeo72 = new THREE.ExtrudeGeometry(brimShape72, { depth: 0.007, bevelEnabled: true, bevelThickness: 0.002, bevelSize: 0.003, bevelSegments: 1, curveSegments: 12 });
@@ -4720,7 +4726,21 @@ function buildHeroSkeleton122(hp) {
         };
         loadFace117(0);
       } catch (e117) { /* патч117: без текстуры — прежний вид */ }
-      // микрофон теперь в руке исполнителя, стойка убрана
+      const filmTime=performerGrp.userData.filmTime={value:0};
+      const treated=new Set();
+      performerGrp.traverse(obj=>{
+        const mat=obj.material;
+        if(!obj.isMesh||!mat?.isMeshStandardMaterial||treated.has(mat))return;
+        treated.add(mat);
+        const previous=mat.onBeforeCompile;
+        mat.onBeforeCompile=function(shader,renderer){
+          previous.call(this,shader,renderer);
+          shader.uniforms.filmTime=filmTime;
+          shader.fragmentShader='uniform float filmTime;\n'+shader.fragmentShader
+            .replace('#include <opaque_fragment>',"float edgeLight=pow(1.-clamp(dot(normal,normalize(vViewPosition)),0.,1.),3.); outgoingLight+=edgeLight*mix(vec3(.026,.05,.091),vec3(.11,.033,.011),smoothstep(-.4,.4,normal.x));\n#include <opaque_fragment>")
+            .replace('#include <colorspace_fragment>',"#include <colorspace_fragment>\nfloat dust=fract(52.982*fract(dot(gl_FragCoord.xy+floor(filmTime*22.)*vec2(3.1,7.7),vec2(.06711056,.00583715))))-.5;\n gl_FragColor.rgb+=vec3(dust*.046)*smoothstep(.012,.19,max(gl_FragColor.r,gl_FragColor.b));");
+        };
+      });
     })();
     loadPerformerGLB57(); // патч57: GLB-исполнитель Tripo; процедурный скрывается только при успешной загрузке
     /* --- толпа: три позы тела × головы × волосы, инстансинг, покачивание --- */
@@ -4844,44 +4864,18 @@ function buildHeroSkeleton122(hp) {
       const isMob = window.innerWidth < 760 || (navigator.userAgent && /Mobi|Android/i.test(navigator.userAgent));
       const persons = [];
       { // v7.11: толпа только перед сценой — ровно 120 слотов равномерной сеткой, центр без прохода; ряды вдоль дорожки (фаны у ковра) и городские ходоки убраны по заказу владельца
-        const frontSlots111 = [];
-        for (let z = 84.8; z < 89.9; z += 0.5) { // v7.12: перед новой позицией сцены
-          for (let xo = -9; xo <= 9; xo += 0.5) {
-            frontSlots111.push({ xo: xo, z: z });
+        // Stagger the rows and keep the sightline to the stage clear.
+        for(let row=0;row<9;row++){
+          const z=87.08-row*1.39;
+          const section=sectionAt(z);
+          for(const side of [-1,1]) for(let k=0;k<8;k++){
+            const offset=1.36+k*1.87+(row%2)*.91+(srand()-.5)*.11;
+            if(offset>section.hw-1.08)continue;
+            persons.push({x:section.cx+side*offset,z:z+(srand()-.5)*.09,
+              ry:Math.atan2(axisX-section.cx-side*offset,93.2-z)*.43+(srand()-.5)*.23,
+              sY:.9+.16*srand(),sXZ:.89+.13*srand(),v:Math.floor(srand()*4),
+              ph:srand()*Math.PI*2,sp:.8+srand()*.7,baseY:0});
           }
-        }
-        const frontStep111 = frontSlots111.length / 120; // v7.19: всего 120 скелетов
-        for (let k = 0; k < 120; k++) {
-          const sl111 = frontSlots111[Math.min(frontSlots111.length - 1, Math.floor(k * frontStep111))];
-          const s111 = sectionAt(sl111.z);
-          persons.push({
-            v: (() => { const rv = srand(); return rv < 0.45 ? 0 : (rv < 0.70 ? 1 : (rv < 0.85 ? 2 : 3)); })(),
-            x: s111.cx + sl111.xo + (srand() - 0.5) * 0.4,
-            z: sl111.z + (srand() - 0.5) * 0.45,
-            ry: srand() < 0.12 ? (srand() < 0.5 ? -1 : 1) * (0.9 + srand() * 0.7) : (srand() - 0.5) * 0.7,
-            sY: 0.87 + srand() * 0.19, sXZ: 0.86 + srand() * 0.26,
-            ph: srand() * 6.28, sp: 0.8 + srand() * 0.7,
-          });
-        }
-        // v7.21: +150 скелетов ПОЗАДИ передней толпы (z 78-84, со стороны зала) — вторая масса для глубины
-        const backSlots122 = [];
-        for (let z = 78.2; z < 84.4; z += 0.5) {
-          for (let xo = -10; xo <= 10; xo += 0.5) {
-            backSlots122.push({ xo: xo, z: z });
-          }
-        }
-        const backStep122 = backSlots122.length / 150;
-        for (let k = 0; k < 150; k++) {
-          const slB122 = backSlots122[Math.min(backSlots122.length - 1, Math.floor(k * backStep122))];
-          const sB122 = sectionAt(slB122.z);
-          persons.push({
-            v: (() => { const rv = srand(); return rv < 0.45 ? 0 : (rv < 0.70 ? 1 : (rv < 0.85 ? 2 : 3)); })(),
-            x: sB122.cx + slB122.xo + (srand() - 0.5) * 0.4,
-            z: slB122.z + (srand() - 0.5) * 0.45,
-            ry: srand() < 0.12 ? (srand() < 0.5 ? -1 : 1) * (0.9 + srand() * 0.7) : (srand() - 0.5) * 0.7,
-            sY: 0.87 + srand() * 0.19, sXZ: 0.86 + srand() * 0.26,
-            ph: srand() * 6.28, sp: 0.8 + srand() * 0.7,
-          });
         }
       }
       // патч90: stageExclusionBox по ТЗ — вся сцена (подиум+боковые крылья/динамики+фермы+экранный блок), expand 1.2 м; толпа внутри — за барьер
@@ -4915,7 +4909,7 @@ function buildHeroSkeleton122(hp) {
           for(const p of persons){
             if(p.photo || p.walk || p.flagIdx93!==undefined || (p.x-axisX)*side<2.35 || p.z>87.45) continue;
             const score=(p.x-x)**2+(p.z-z)**2;
-            if(score>=dist || flagHosts93.some(q=>(q.x-p.x)**2+(q.z-p.z)**2<1.6))continue;
+            if(score>=dist || flagHosts93.some(q=>(q.x-p.x)**2+(q.z-p.z)**2<5.4))continue;
             best=p;dist=score;
           }
           if(best){delete best.posterIdx;best.flagIdx93=flagHosts93.length;best.flagSide93=side;flagHosts93.push(best);}
@@ -5625,7 +5619,7 @@ function buildHeroSkeleton122(hp) {
         ag2.fillRect(0, 0, 64, 64);
         const aoTexC = canvasTex(aoCv2, false, 4);
         const aoMeshC = new THREE.InstancedMesh(new THREE.CircleGeometry(0.44, 14),
-          new THREE.MeshBasicMaterial({ map: aoTexC, transparent: true, depthWrite: false, opacity: 0.5 }), Math.max(1, persons.length));
+          new THREE.MeshBasicMaterial({ map: aoTexC, transparent: true, depthWrite: false, opacity: 0.86 }), Math.max(1, persons.length));
         const dAO = new THREE.Object3D();
         crowdAO = aoMeshC;
         persons.forEach((p, i) => {
@@ -5665,6 +5659,7 @@ function buildHeroSkeleton122(hp) {
     if (!performerGrp || !performerArms) return;
     const t = elapsed;
     const ud = performerGrp.userData || (performerGrp.userData = {});
+    if(ud.filmTime)ud.filmTime.value=t;
     const dt = ud.lastT === undefined ? 0.016 : Math.min(0.05, Math.max(0.001, t - ud.lastT)); ud.lastT = t;
     const kick=cues.hit, snr=groove.clap, mid=(beatMid||0)*cues.drive;
     const damp50 = (a, b, l) => a + (b - a) * (1 - Math.exp(-l * dt));
