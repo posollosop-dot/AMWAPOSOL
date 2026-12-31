@@ -156,7 +156,7 @@
         this._gain = this._actx.createGain();
         this._gain.gain.value = this.audio.volume;
         this._analyser = this._actx.createAnalyser();
-        this._analyser.fftSize = 256;
+        this._analyser.fftSize = 1024;
         this._analyser.smoothingTimeConstant = 0.72;
         this._source.connect(this._gain);
         this._gain.connect(this._analyser);
@@ -173,7 +173,7 @@
       if (!this._analyser || !this.audio || this.audio.paused || !this._freq) return 0;
       try {
         this._analyser.getByteFrequencyData(this._freq);
-        let sum = 0; const n = Math.min(10, this._freq.length);
+        let sum = 0; const n = Math.min(37, this._freq.length);
         for (let i = 1; i < n; i++) sum += this._freq[i];
         return clamp(sum / Math.max(1, (n - 1) * 255), 0, 1);
       } catch (e) { return 0; }
@@ -447,6 +447,28 @@
   const accentSpots = [];
   const clubLights = { spots: [], points: [], mats: [], beams: [] }; // патч47: клубный свет (споты/точки/лучи)
   let flamePtsMat = null, smokePtsMat = null, movingHeads91 = null, ledScreenMat91 = null, flagClothMesh = null, flagPoleMesh = null, flagMat93 = null, flagHosts93 = [], flameNozzleMat = null, flameGlowMat = null, runnerMatRef = null; // патч49+86+91: факелы, дым, moving-heads, LED-экран и ковёр
+  let danceAttr = null;
+  const groove = { phase:0, period:0.5, last:-5, low:0, peak:0, kick:0, clap:0, drive:0, live:-5 };
+  function followDrums(dt,level,high,signal) {
+    const g=groove, now=elapsed;
+    const step=Math.min(0.15,Math.max(0,now-(g.time ?? (now-dt))));
+    g.time=now;
+    g.phase+=step/g.period;
+    const rise=level-g.low;
+    g.low+=(level-g.low)*(1-Math.exp(-step*8));
+    g.peak=Math.max(rise,g.peak*Math.exp(-step*2.7));
+    if(signal) g.live=now;
+    const gap=now-g.last;
+    if(signal && rise>Math.max(0.05,0.5*g.peak) && level>0.21 && gap>0.29){
+      let interval=gap;
+      if(interval>0.91 && interval<1.7) interval*=0.5;
+      if(interval>=0.315 && interval<=0.9) g.period+=(interval-g.period)*0.38;
+      g.phase+=(Math.round(g.phase)-g.phase)*(gap>1.8?1:0.62);
+      g.last=now; g.kick=1;
+    } else g.kick*=Math.exp(-step*8);
+    g.clap=Math.max(signal?high:0,g.clap*Math.exp(-step*9));
+    g.drive+=((now-g.live<0.7?1:0)-g.drive)*(1-Math.exp(-step*4));
+  }
   const amwVeils = [];
   let threeElapsed = 0, introActive = true, introDone = false;
   let camAnim = null, _desPos = null, _desQuat = null;
@@ -2468,6 +2490,7 @@ function buildHeroSkeleton122(hp) {
     addLatheBone(th2, thTip, 0.0056, 0.0062, 0.0040, 8, 0.92, 1);
   }
   // опущенная левая рука
+  const leftArmStart = ARM.length;
   addScaledSphere(shL, [0, 0, 0], V3(0.024, 0.024, 0.024), 14, 10, 0.92, 0);
   addScaledSphere(V3(shL.x + 0.012, shL.y + 0.014, shL.z - 0.004), [0, 0, 0], V3(0.016, 0.020, 0.018), 12, 10, 0.90, 0);
   addScaledSphere(V3(shL.x - 0.010, shL.y + 0.002, shL.z + 0.014), [0, 0, 0], V3(0.012, 0.015, 0.013), 10, 8, 0.88, 0);
@@ -2505,6 +2528,7 @@ function buildHeroSkeleton122(hp) {
     addLatheBone(base, mid2, 0.0078, 0.0098, 0.0076, 8, 0.92, 0);
     addLatheBone(mid2, tip, 0.0062, 0.0070, 0.0044, 8, 0.92, 0);
   }
+  ARM.fill(-1,leftArmStart);
 
   // ---------- AO пост-обработка: глазницы/нос/рот + внутренняя клетка рёбер ----------
   {
@@ -2548,7 +2572,7 @@ function buildHeroSkeleton122(hp) {
     'float heroPh122 = aSeed * 6.28318;',
     'transformed.y -= uKick * 0.18 * smoothstep(0.10, 0.45, heroH122);', // foot-lock: при h<=0.10 сдвига нет
     'transformed.z += uKick * 0.16 * pow(heroH122, 1.6);', // headbang/pitch корпуса вперёд
-    'float heroArmM122 = aArmR * smoothstep(0.65, 0.80, heroH122);',
+    'float heroArmM122 = max(0.0,aArmR) * smoothstep(0.65, 0.80, heroH122);',
     'float heroPump122 = clamp(uSnare * 0.85 + uKick * 0.55, 0.0, 1.15);',
     'transformed.y += heroPump122 * 0.055 * heroArmM122 * (0.75 + 0.25 * sin(uTime * 9.0 + heroPh122));',
     'transformed.x += heroPump122 * 0.030 * heroArmM122 * sin(uTime * 7.3 + heroPh122 * 1.7);',
@@ -3363,14 +3387,16 @@ function buildHeroSkeleton122(hp) {
         d.position.set(cn[0], 20.8, cn[1]); d.castShadow = true; G.add(d);
         const sd = new THREE.Mesh(new THREE.LatheGeometry(domeProfile.map(p => new THREE.Vector2(p.x * 0.52, p.y * 0.52)), mobileLite ? 32 : 56), goldMat);
         sd.position.set(cn[0], 22.6, cn[1]); sd.castShadow = true; G.add(sd);
+        const crown=new THREE.Mesh(new THREE.CylinderGeometry(0.78,1.28,0.52,28),goldMat);
+        crown.position.set(cn[0],29.53,cn[1]);G.add(crown);
         fbox(G, 0.12, 2.0, 0.12, cn[0], 30.6, cn[1], goldMat); // v7.23
         fbox(G, 1.1, 0.12, 0.12, cn[0], 31.1, cn[1], goldMat); // v7.23
       });
       // v7.23 крыша убрана вместе со стеной
       /* колоннады и портики */
-      const colGeo = new THREE.CylinderGeometry(0.85, 0.95, 11.5, 14);
+      const colGeo = new THREE.CylinderGeometry(0.85, 0.95, 11.5, 36);
       colGeo.translate(0, 5.75, 0);
-      const capGeo2 = new THREE.CylinderGeometry(1.08, 0.95, 0.55, 14);
+      const capGeo2 = new THREE.CylinderGeometry(1.08, 0.95, 0.55, 36);
       const porticoCols = [];
       function portico(dir, axis) {
         const isSide = axis === 'x';
@@ -3430,7 +3456,7 @@ function buildHeroSkeleton122(hp) {
       colsMesh.castShadow = true;
       G.add(colsMesh); G.add(capsMesh);
       /* верхняя колоннада вокруг верхнего объёма */
-      const smallColGeo = new THREE.CylinderGeometry(0.3, 0.34, 5.2, 10);
+      const smallColGeo = new THREE.CylinderGeometry(0.3, 0.34, 5.2, 20);
       const smallList = [];
       for (let x = -16; x <= 16.01; x += 2.3) { smallList.push([x, 14.9]); smallList.push([x, -14.9]); }
       for (let z = -13.6; z <= 13.61; z += 2.3) { smallList.push([17.9, z]); smallList.push([-17.9, z]); }
@@ -3443,7 +3469,7 @@ function buildHeroSkeleton122(hp) {
       G.add(smallMesh);
       /* патч25: колоннада барабана (красный гранит) между окнами, балюстрада со статуями, бронзовый рельеф фронтона */
       {
-        const drumColGeo = new THREE.CylinderGeometry(0.40, 0.44, 6.4, 12);
+        const drumColGeo = new THREE.CylinderGeometry(0.40, 0.44, 6.4, 24);
         const drumCols = new THREE.InstancedMesh(drumColGeo, cathGraniteMat, 16);
         for (let i = 0; i < 16; i++) {
           const a = (i / 16) * Math.PI * 2 + Math.PI / 16;
@@ -3452,9 +3478,9 @@ function buildHeroSkeleton122(hp) {
           drumCols.setMatrixAt(i, dummy.matrix);
         }
         drumCols.castShadow = true; G.add(drumCols);
-        const plat = new THREE.Mesh(new THREE.CylinderGeometry(12.2, 12.0, 0.6, 32), cathStoneMat);
+        const plat = new THREE.Mesh(new THREE.CylinderGeometry(12.2, 12.0, 0.6, 80), cathStoneMat);
         plat.position.set(0, 32.0, 0); plat.castShadow = true; G.add(plat);
-        const balRing = new THREE.Mesh(new THREE.TorusGeometry(11.8, 0.20, 8, 40), cathStoneMat);
+        const balRing = new THREE.Mesh(new THREE.TorusGeometry(11.8, 0.20, 8, 96), cathStoneMat);
         balRing.rotation.x = Math.PI / 2; balRing.position.set(0, 32.6, 0); G.add(balRing);
         const balGeoS = new THREE.CylinderGeometry(0.07, 0.09, 0.95, 6);
         const bals = new THREE.InstancedMesh(balGeoS, cathStoneMat, 36);
@@ -3486,7 +3512,7 @@ function buildHeroSkeleton122(hp) {
       const winL = [];
       for (let i = 0; i < 16; i++) {
         const a = (i / 16) * Math.PI * 2;
-        winL.push({ x: Math.sin(a) * 10.8, y: 27.3, z: Math.cos(a) * 10.8, ry: a, sx: 1.1, sy: 3.2, lit: i % 7 === 0 }); // v7.23
+        winL.push({ x: Math.sin(a) * 10.94, y: 27.3, z: Math.cos(a) * 10.94, ry: a, sx: 1.1, sy: 3.2, lit: i % 7 === 0 }); // v7.23
       }
       for (let wx = -14; wx <= 14.01; wx += 4) {
         winL.push({ x: wx, y: 13, z: -17.06, ry: Math.PI, sx: 1.6, sy: 5, lit: wx === -2 });
@@ -3515,9 +3541,60 @@ function buildHeroSkeleton122(hp) {
       });
       if (cGlass.instanceColor) cGlass.instanceColor.needsUpdate = true;
       G.add(cFrame); G.add(cGlass);
+      // Architectural details are shared across bays; no per-frame mesh creation.
+      {
+        const trim = new THREE.MeshStandardMaterial({color:0xc49143, metalness:0.76, roughness:0.32,envMapIntensity:1.18,fog:false});
+        const shadowBronze = new THREE.MeshStandardMaterial({color:0x493729, metalness:0.58, roughness:0.48,fog:false});
+        const detailRoot=new THREE.Group(); detailRoot.name='Isaac architectural detail'; G.add(detailRoot);
+        function bays(geo,mat,n,pose){
+          const mesh=new THREE.InstancedMesh(geo,mat,n), o=new THREE.Object3D();
+          for(let i=0;i<n;i++){
+            const a=i*Math.PI*2/n;
+            o.position.set(0,0,0);o.rotation.set(0,a,0);o.scale.setScalar(1);
+            pose(o,a,i);o.updateMatrix();mesh.setMatrixAt(i,o.matrix);
+          }
+          detailRoot.add(mesh);
+        }
+        const ring=(radius,y,tube,mat)=>{
+          const band=new THREE.Mesh(new THREE.TorusGeometry(radius,tube,8,mobileLite?64:112),mat);
+          band.rotation.x=Math.PI/2;band.position.y=y;detailRoot.add(band);
+        };
+        const meridian=new THREE.CatmullRomCurve3(domeProfile.map(q=>new THREE.Vector3(0,31.5+q.y*1.38,q.x*1.38+0.035)));
+        bays(new THREE.TubeGeometry(meridian,mobileLite?20:42,0.082,6,false),trim,32,()=>{});
+        ring(12.03,32.85,0.13,trim);ring(3.43,49.34,0.16,trim);
+        ring(3.36,51.47,0.13,trim);
+        ring(11.62,30.77,0.32,marbleMat);ring(11.74,31.23,0.15,shadowBronze);
+        ring(11.63,24.07,0.24,marbleMat);ring(11.5,23.64,0.13,shadowBronze);
+        const radial=(r,y)=>(o,a)=>o.position.set(Math.sin(a)*r,y,Math.cos(a)*r);
+        const arch=new THREE.TorusGeometry(0.75,0.115,7,24,Math.PI);
+        bays(arch,marbleMat,16,radial(10.98,28.82));
+        bays(new THREE.CircleGeometry(0.67,24,0,Math.PI),cathDarkGlassMat,16,radial(10.96,28.82));
+        for(const dx of [-0.74,0,0.74]){
+          const mullion=new THREE.BoxGeometry(dx?0.16:0.065,3.38,0.14);
+          mullion.translate(dx,0,0);
+          bays(mullion,dx?marbleMat:shadowBronze,16,radial(11.01,27.18));
+        }
+        bays(new THREE.BoxGeometry(1.86,0.19,0.39),marbleMat,16,radial(11.04,25.46));
+        bays(new THREE.BoxGeometry(0.21,0.31,0.41),marbleMat,96,radial(11.74,30.35));
+        bays(new THREE.CylinderGeometry(0.12,0.15,1.94,12),trim,12,radial(3.41,50.43));
+        bays(new THREE.BoxGeometry(0.61,1.43,0.14),cathDarkGlassMat,12,(o,a)=>{
+          const b=a+Math.PI/12;o.rotation.y=b;o.position.set(3.43*Math.sin(b),50.43,3.43*Math.cos(b));
+        });
+        function turned(profile){
+          return new THREE.LatheGeometry(profile.map(p=>new THREE.Vector2(...p)),mobileLite?20:36);
+        }
+        const capital=turned([[0.89,-1.02],[0.94,-0.98],[0.94,-0.90],[0.87,-0.87],[0.94,-0.56],[1.08,-0.27],[1.18,-0.2],[1.2,-0.10],[1.1,-0.06],[1.1,0]]);
+        const plinth=turned([[1.18,0],[1.18,0.22],[1.04,0.28],[1.1,0.36],[1.1,0.46],[0.96,0.58],[0.99,0.67],[0.93,0.72]]);
+        for(const piece of [capital,plinth])bays(piece,shadowBronze,ncol,(o,a,i)=>{
+          const c=porticoCols[i];o.position.set(c.x,c.y+(piece===capital?c.h:0),c.z);o.scale.setScalar(c.r/0.85);
+        });
+        bays(capital,trim,16,(o,a)=>{
+          const b=a+Math.PI/16;o.position.set(11.3*Math.sin(b),30.52,11.3*Math.cos(b));o.scale.setScalar(0.52);
+        });
+      }
     })();
     /* --- сцена --- */
-    const stageParts = [];
+
     (function stage() {
       const S = new THREE.Group();
       S.position.set(axisX, 0, 167);
@@ -3583,19 +3660,22 @@ function buildHeroSkeleton122(hp) {
             float isBlackLiquid = (1.0 - smoothstep(0.05, 0.22, luma0)) * (1.0 - centerMask);
             vec2 logoUv = (zuv - 0.5) * (1.0 - uKick * 0.14 * centerMask) + 0.5; // патч97: база — зумнутая координата
             float snrGate = smoothstep(0.45, 0.62, uSnare);
-            logoUv.x += sin(floor(vUv.y * 28.0) + uTime * 40.0) * 0.015 * uSnare * snrGate * centerMask;
+            logoUv.x += sin(floor(vUv.y * 28.0) + uTime * 40.0) * 0.004 * uSnare * snrGate * centerMask;
             vec2 fluidOffset = curlN(zuv * 5.0 + vec2(uTime * 0.4, -uTime * 0.3)) * (0.012 + uKick * 0.022) * isBlackLiquid; // патч97
             vec3 tex = texture2D(uArtworkMap, logoUv + fluidOffset).rgb;
             float lumW = lum92(tex);
-            float edge = clamp(length(fwidth(lumW)) * 6.0, 0.0, 1.0) * centerMask;
+            float edge = smoothstep(0.06,0.65,fwidth(lumW)) * centerMask;
             vec3 col = tex;
             float redWave = 0.85 + 0.35 * uKick * sin((vUv.x + vUv.y) * 6.0 - uTime * 2.5);
             float redMask = smoothstep(0.25, 0.42, tex.r);
             col *= mix(1.0, redWave, redMask);
-            col += vec3(1.0, 0.32, 0.04) * edge * (0.5 + uKick * 2.4);
+            col += vec3(1.0,0.25,0.035)*edge*(0.12+uKick*0.52);
             col = min(col, vec3(1.45));
-            float diode = smoothstep(0.15, 0.48, length(fract(vUv * vec2(340.0, 190.0)) - 0.5));
-            col *= mix(1.0, diode, 0.35);
+            vec2 grid = vUv * vec2(520.0,228.0);
+            vec2 footprint=fwidth(grid);
+            float resolved=1.0-smoothstep(0.22,0.64,max(footprint.x,footprint.y));
+            float diode=1.0-smoothstep(0.22,0.49,length(fract(grid)-0.5));
+            col *= 1.0+resolved*(diode-0.42)*0.20;
             gl_FragColor = vec4(col, 1.0);
             #include <tonemapping_fragment>
             #include <colorspace_fragment>
@@ -3609,25 +3689,9 @@ function buildHeroSkeleton122(hp) {
       [[-8, -3.8], [8, -3.8], [-8, 3.8], [8, 3.8]].forEach(cn => {
         fbox(S, 0.38, 8.6, 0.38, cn[0], 4.3, cn[1], steel);
       });
-      fbox(S, 17, 0.45, 0.45, 0, 8.7, -3.8, steel);
-      fbox(S, 17, 0.45, 0.45, 0, 8.7, 3.8, steel);
-      fbox(S, 0.45, 0.45, 8.4, -8, 8.7, 0, steel);
-      fbox(S, 0.45, 0.45, 8.4, 8, 8.7, 0, steel);
-      fbox(S, 17, 0.35, 0.35, 0, 7.45, -3.8, steel);
-      fbox(S, 17, 0.35, 0.35, 0, 7.45, 3.8, steel);
-      for (let i = 0; i < 12; i++) {
-        const bx = -7.4 + i * 1.35;
-        stageParts.push({ x: bx, y: 8.07, z: -3.8, sx: 0.12, sy: 0.12, sz: 0.12, rz: (i % 2 ? 1 : -1) * 0.82, len: 1.7, diag: true });
-      }
-      const trussMesh = new THREE.InstancedMesh(bevelBox(0.12,1,0.12), steel, Math.max(1, stageParts.length));
-      const dummy = new THREE.Object3D();
-      stageParts.forEach((p, i) => {
-        dummy.position.set(p.x, p.y, p.z);
-        dummy.rotation.set(0, 0, p.rz || 0);
-        dummy.scale.set(1, p.len * 1.05, 1);
-        dummy.updateMatrix(); trussMesh.setMatrixAt(i, dummy.matrix);
-      });
-      S.add(trussMesh);
+      // Keep the entire front and top of the LED clear. Rear header behind the casing.
+      fbox(S,17,0.28,0.32,0,8.52,4.84,steel);
+      for(const x of [-8,8]) fbox(S,0.26,0.28,8.65,x,8.64,0.45,steel);
       const canMat = new THREE.MeshStandardMaterial({ color: 0x1c1e22, roughness: 0.35, metalness: 0.85 });
       const lensMat = new THREE.MeshBasicMaterial({ color: 0xfff0c0 });
       const coneMat = makeVolumetricMat58(0xffd9a0, 0.045); // патч58+91: Fresnel-конусы moving-heads, пульс — clubLights по биту
@@ -3636,7 +3700,7 @@ function buildHeroSkeleton122(hp) {
       for (let i = 0; i < 8; i++) {
         const cxp = -7.35 + i * 2.1;
         const headG91 = new THREE.Group();
-        headG91.position.set(cxp, 8.35, -3.8);
+        headG91.position.set((i<4?-1:1)*7.94,8.34,-3.45+(i%4)*2.12);
         headG91.rotation.order = 'YXZ';
         const can = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.19, 0.42, 10), canMat);
         can.rotation.x = 0.9; headG91.add(can);
@@ -4411,20 +4475,27 @@ function buildHeroSkeleton122(hp) {
       persons.forEach(p => {
         if (!p.photo && (p.v === 2 || p.v === 3) && (p.fan || srand() < 0.4)) {
           if (p.fan && (p.row || 0) >= 3 && srand() < 0.78) return;
+          if(Math.abs(p.x-axisX)<1.9) return;
           p.posterSide = p.v === 2 ? 1 : -1; p.posterIdx = posterCount++;
         }
       });
-      // патч93: ровно 25 флагов у скелетов с поднятой рукой (v=2/3) вдоль красной дорожки — слоты от сцены в зал, стороны попеременно, центральная ось свободна
+      // Place up to 26 flag carriers in staggered rows.
       flagHosts93 = [];
       try {
-        const flagSlots93 = [];
-        for (let fi93 = 0; fi93 < 25; fi93++) { const zt93 = 88.2 - fi93 * 0.38; const xt93 = sectionAt(zt93).cx + (fi93 % 2 ? -1 : 1) * (3.2 + (fi93 % 3) * 0.9); if (Math.abs(xt93 - axisX) > 1.5) flagSlots93.push({ x: xt93, z: zt93 }); } // v7.21: флаги возвращены — 25 слотов по всей глубине толпы (88-79), стороны попеременно
-        flagSlots93.forEach(sl93 => {
-          let best93 = null, bd93 = 100.0; // патч94: радиус поиска хоста 10 м
-          persons.forEach(p => { if ((p.v === 2 || p.v === 3) && p.posterIdx === undefined && p.flagIdx93 === undefined) { const dx93 = p.x - sl93.x, dz93 = p.z - sl93.z, dd93 = dx93 * dx93 + dz93 * dz93; if (dd93 < bd93) { bd93 = dd93; best93 = p; } } });
-          if (best93) { best93.flagIdx93 = flagHosts93.length; best93.flagSide93 = best93.v === 2 ? 1 : -1; flagHosts93.push(best93); }
-        });
-        if (flagHosts93.length < 75) { const rest93 = persons.filter(pf93 => (pf93.v === 2 || pf93.v === 3) && pf93.posterIdx === undefined && pf93.flagIdx93 === undefined && Math.abs(pf93.x - axisX) > 1.5 && pf93.z > 76 && pf93.z < 90.5); rest93.sort((a93, b93) => a93.z - b93.z); const stride93 = Math.max(1, Math.floor(rest93.length / Math.max(1, 76 - flagHosts93.length))); for (let rf93 = 0; rf93 < rest93.length && flagHosts93.length < 75; rf93 += stride93) { const bp93 = rest93[rf93]; bp93.flagIdx93 = flagHosts93.length; bp93.flagSide93 = bp93.v === 2 ? 1 : -1; flagHosts93.push(bp93); } } // патч100: добор ровно до 75 равномерно по z
+        // Stagger standards on both sides, leaving the view down the aisle open.
+        for(let j=0;j<26;j++){
+          const side=j%2?1:-1,z=87.25-Math.floor(j/2)*0.84,x=axisX+side*(3.25+(j%5)*0.82);
+          let best=null, dist=16;
+          for(const p of persons){
+            if(p.photo || p.walk || p.flagIdx93!==undefined || (p.x-axisX)*side<2.35 || p.z>87.45) continue;
+            const score=(p.x-x)**2+(p.z-z)**2;
+            if(score>=dist || flagHosts93.some(q=>(q.x-p.x)**2+(q.z-p.z)**2<1.6))continue;
+            best=p;dist=score;
+          }
+          if(best){delete best.posterIdx;best.flagIdx93=flagHosts93.length;best.flagSide93=side;flagHosts93.push(best);}
+        }
+        posterCount=0;
+        for(const p of persons) if(p.posterIdx!==undefined)p.posterIdx=posterCount++;
         if (flagHosts93.length) {
           const poleGeo93 = new THREE.CylinderGeometry(0.018, 0.018, 2.5, 8); poleGeo93.translate(0, 1.25, 0); // патч100: тонкий тёмный карбон r=0.018, высота 2.5 м по ТЗ
           flagPoleMesh = new THREE.InstancedMesh(poleGeo93, new THREE.MeshStandardMaterial({ color: 0x16181d, roughness: 0.35, metalness: 0.8 }), flagHosts93.length); // патч94: древко ловит свет
@@ -4447,7 +4518,7 @@ function buildHeroSkeleton122(hp) {
                 float w1 = sin(q.x * 7.5 - uTime * 6.0 + aSeed * 6.2831) * 0.14;
                 float wDiag = cos(q.y * 9.0 + q.x * 11.0 - uTime * 8.0) * 0.05;
                 float lagPh = uTime * 3.2 + aSeed * 6.2831 - q.x * 3.2;
-                float w2 = sin(lagPh) * (0.10 + abs(aWave) * 0.18);
+                float w2 = sin(lagPh)*0.085 - 0.095*aWave*cos(q.x*2.7);
                 float zz = (w1 + wDiag + w2) * pin * pin;
                 float droop = -pow(pin, 1.7) * 0.18 * (1.0 - uKick * 0.4);
                 return vec3(q.x * 1.45 * (1.0 - 0.06 * pin), (q.y - 0.5) * 0.85 + droop, zz);
@@ -4491,7 +4562,7 @@ function buildHeroSkeleton122(hp) {
           flagClothMesh.frustumCulled = false;
           cityGroup.add(flagClothMesh);
         }
-      } catch (e93) { flagHosts93 = []; }
+      } catch(e93){ console.warn('Flag setup',e93); flagHosts93=[]; }
       crowdTotal = persons.length;
       const clothPal = [0x23262b, 0x2c2f36, 0x4a3a30, 0x33455e, 0x5a4a38, 0x6e2a32, 0x2e4a3a, 0x8a7a5c, 0x9c8a70, 0x55617a, 0xb8ac96, 0x74586e, 0x8c4a2f, 0x3d4a55];
       const skinPal = [0xd9b08c, 0xc79b7f, 0xb9886a, 0xe3c09c, 0xa87a5c];
@@ -5270,9 +5341,18 @@ function buildHeroSkeleton122(hp) {
         const seedArr122 = new Float32Array(crowdPersons.length);
         for (let i = 0; i < crowdPersons.length; i++) { const sv = (i + 1) * 0.61803398875; seedArr122[i] = sv - Math.floor(sv); }
         const CROWD_KEEP122 = 270; // v7.21: 270 = 120 передних + 150 позади, центр заполнен
-        const sel122 = []; const selSeed122 = new Float32Array(Math.min(CROWD_KEEP122, crowdPersons.length));
-        if (crowdPersons.length > CROWD_KEEP122) { const step122 = crowdPersons.length / CROWD_KEEP122; for (let k = 0; k < CROWD_KEEP122; k++) { const si122 = Math.min(crowdPersons.length - 1, Math.floor(k * step122)); sel122.push(si122); selSeed122[k] = seedArr122[si122]; } }
-        else { for (let i = 0; i < crowdPersons.length; i++) { sel122.push(i); selSeed122[i] = seedArr122[i]; } }
+        const sel122 = []; const selSeed122 = new Float32Array(crowdPersons.length);
+          // Select carriers first so a prop never floats above a discarded instance.
+          const carriers=[], others=[];
+          crowdPersons.forEach((p,i)=>(p.flagIdx93!==undefined || p.posterIdx!==undefined?carriers:others).push(i));
+          const room=Math.min(others.length,Math.max(0,CROWD_KEEP122-carriers.length));
+          sel122.push(...carriers);
+          for(let k=0;k<room;k++) sel122.push(others[Math.floor(k*others.length/room)]);
+          sel122.sort((a,b)=>a-b);
+          danceAttr=new THREE.InstancedBufferAttribute(new Float32Array(sel122.length*4),4);
+          danceAttr.setUsage(THREE.DynamicDrawUsage);
+          lodGeo122.setAttribute('aDance',danceAttr);
+          sel122.forEach((idx,k)=>{ crowdPersons[idx].danceSlot=k; selSeed122[k]=seedArr122[idx]; });
         lodGeo122.setAttribute('aSeed', new THREE.InstancedBufferAttribute(selSeed122, 1));
         let crowdMat122 = heroSkeleton122.material; // v7.12: толпе — созданный скин героя (PBR-карты + groove), но БЕЗ глитч-анимации
         try {
@@ -5281,17 +5361,25 @@ function buildHeroSkeleton122(hp) {
           const origOBC122 = srcMat122.onBeforeCompile;
           crowdMat122.onBeforeCompile = (shader, renderer) => {
             try { if (origOBC122) origOBC122(shader, renderer); } catch (e) {}
-            const _zv122 = [
-              ['transformed.y -= uKick * 0.18', 'transformed.y -= 0.0 * uKick * 0.18'],
-              ['transformed.z += uKick * 0.16', 'transformed.z += 0.0 * uKick * 0.16'],
-              ['transformed.y += heroPump122 * 0.055', 'transformed.y += 0.0 * heroPump122 * 0.055'],
-              ['transformed.x += heroPump122 * 0.030', 'transformed.x += 0.0 * heroPump122 * 0.030'],
-              ['transformed.x += sin(uTime * 0.9 + heroPh122) * 0.006', 'transformed.x += 0.0 * sin(uTime * 0.9 + heroPh122) * 0.006'],
-              ['transformed.z += sin(uTime * 0.7 + heroPh122 * 1.3) * 0.004', 'transformed.z += 0.0 * sin(uTime * 0.7 + heroPh122 * 1.3) * 0.004'],
-              ['transformed.x += uWalk * 0.17', 'transformed.x += 0.0 * uWalk * 0.17'],
-              ['transformed.y += uWalk * 0.075', 'transformed.y += 0.0 * uWalk * 0.075']
-            ];
-            for (let _zi122 = 0; _zi122 < _zv122.length; _zi122++) shader.vertexShader = shader.vertexShader.split(_zv122[_zi122][0]).join(_zv122[_zi122][1]);
+            // The common instance transform moves the skull, eye flames and spine together.
+            const armCode = [
+              'if(abs(aArmR)>0.5){',
+              ' bool rightHand = aArmR>0.0;',
+              ' vec2 shoulder = rightHand ? vec2(-0.205,1.518) : vec2(0.205,1.518);',
+              ' vec2 elbow = rightHand ? vec2(-0.372,1.758) : vec2(0.290,1.272);',
+              ' vec2 turn = rightHand ? aDance.xy : aDance.zw;',
+              ' float fore = rightHand ? smoothstep(1.738,1.778,position.y) : 1.0-smoothstep(1.252,1.292,position.y);',
+              ' vec2 c=cos(turn), s=sin(turn);',
+              ' mat2 rotS=mat2(c.x,s.x,-s.x,c.x), rotE=mat2(c.y,s.y,-s.y,c.y);',
+              ' vec2 joint=elbow+mix(position.xy-elbow,rotE*(position.xy-elbow),fore);',
+              ' transformed.xy=shoulder+rotS*(joint-shoulder);',
+              '}'
+            ].join('\n');
+            const begin = shader.vertexShader.indexOf('transformed.y -= uKick * 0.18');
+            const end = shader.vertexShader.indexOf('float walkSide122',begin);
+            if(begin>=0 && end>begin) shader.vertexShader=shader.vertexShader.slice(0,begin)+armCode+'\n'+shader.vertexShader.slice(end);
+            shader.vertexShader='attribute vec4 aDance;\n'+shader.vertexShader.replace('#include <beginnormal_vertex>',
+              '#include <beginnormal_vertex>\nif(abs(aArmR)>0.5){vec2 tr=aArmR>0.0?aDance.xy:aDance.zw; float angle=tr.x+tr.y*(aArmR>0.0?smoothstep(1.738,1.778,position.y):1.0-smoothstep(1.252,1.292,position.y));float cs=cos(angle),sn=sin(angle);objectNormal.xy=mat2(cs,sn,-sn,cs)*objectNormal.xy;}');
             const _zf122 = [
               ['(0.85 + 0.15 * sin(uTime * 21.0 + vHeroSeed122 * 40.0) + 0.08 * sin(uTime * 47.0))', '(1.0)'],
               ['0.10 * sin(uTime * 29.0 + 2.1)', '0.0'],
@@ -5299,7 +5387,7 @@ function buildHeroSkeleton122(hp) {
             ];
             for (let _zi2122 = 0; _zi2122 < _zf122.length; _zi2122++) shader.fragmentShader = shader.fragmentShader.split(_zf122[_zi2122][0]).join(_zf122[_zi2122][1]);
           };
-          crowdMat122.customProgramCacheKey = () => 'heroCrowdClean122';
+          crowdMat122.customProgramCacheKey = () => 'heroCrowdJointDance';
           try { const bm122 = heroSkeleton122.boneMaps; if (bm122 && bm122.map) { crowdMat122.emissiveMap = bm122.map; crowdMat122.emissive.setRGB(0.16, 0.148, 0.132); } crowdMat122.envMapIntensity = 0.9; } catch (e) {} // v7.13: кость читается и в темноте
         } catch (e) {}
         const heroCrowd122 = new THREE.InstancedMesh(lodGeo122, crowdMat122, sel122.length);
@@ -5308,13 +5396,13 @@ function buildHeroSkeleton122(hp) {
         cityGroup.add(heroCrowd122);
         if (heroSkeleton122.signMesh) {
           let crowdSignMat122 = heroSkeleton122.signMaterial; // v7.1: текстура знака светится в emissive — надпись читается и в тени/с обратной стороны
-        try { if (heroSkeleton122.signMaterial && heroSkeleton122.signMaterial.map) { crowdSignMat122 = heroSkeleton122.signMaterial.clone(); crowdSignMat122.emissiveMap = heroSkeleton122.signMaterial.map; crowdSignMat122.emissive.set(0xffffff); crowdSignMat122.emissiveIntensity = 0.5; crowdSignMat122.onBeforeCompile = heroSkeleton122.signMaterial.onBeforeCompile; crowdSignMat122.customProgramCacheKey = () => 'heroSignCrowd122'; } } catch (e) {}
-        const crowdSignGeo122 = heroSkeleton122.signMesh.geometry.clone(); try { crowdSignGeo122.translate(0, 0.92, 0.10); } catch (e) {} // v7.21: табличка поднята от ног к груди (была внизу)
+        try { if (heroSkeleton122.signMaterial && heroSkeleton122.signMaterial.map) { crowdSignMat122 = heroSkeleton122.signMaterial.clone(); crowdSignMat122.emissiveMap = heroSkeleton122.signMaterial.map; crowdSignMat122.emissive.set(0xffffff); crowdSignMat122.emissiveIntensity = 0.5; crowdSignMat122.onBeforeCompile = function(){}; crowdSignMat122.customProgramCacheKey = () => 'heroSignCrowd122'; } } catch (e) {}
+        const crowdSignGeo122 = heroSkeleton122.signMesh.geometry.clone();
           const signCrowd122 = new THREE.InstancedMesh(crowdSignGeo122, crowdSignMat122, sel122.length);
           signCrowd122.frustumCulled = false; signCrowd122.castShadow = false; signCrowd122.receiveShadow = false;
           signCrowd122.renderOrder = 6; signCrowd122.name = 'heroSignCrowd122';
           cityGroup.add(signCrowd122);
-          try { const smask122 = new Uint8Array(sel122.length); for (let mk122 = 0; mk122 < sel122.length; mk122++) { const mpp122 = crowdPersons[sel122[mk122]]; smask122[mk122] = (mpp122 && mpp122.flagIdx93 === undefined && mpp122.posterIdx === undefined && mk122 % 4 === 1) ? 1 : 0; } window.__crowdSignMask122 = smask122; } catch (e) {} // v7.21: таблички-hero ~25% толпы, не на флаг/плакат-руках
+          try { const smask122 = new Uint8Array(sel122.length); for (let mk122 = 0; mk122 < sel122.length; mk122++) { const mpp122 = crowdPersons[sel122[mk122]]; smask122[mk122] = (mpp122 && Math.abs(mpp122.x-axisX)>1.45 && mpp122.flagIdx93 === undefined && mpp122.posterIdx === undefined && mk122 % 4 === 1) ? 1 : 0; } window.__crowdSignMask122 = smask122; } catch (e) {} // v7.21: таблички-hero ~25% толпы, не на флаг/плакат-руках
           window.__heroSignCrowdMesh122 = signCrowd122; // v7.10 синхронизация с ghost-матрицами
         }
         try { // v7.4: языки пламени из глаз на всех инстансах толпы (тот же instanceMatrix + seed)
@@ -5810,7 +5898,7 @@ function updateCrowd() {
         if (runnerMatRef) runnerMatRef.emissiveIntensity = fEnvB * 0.09; // патч50+86: факелы на сцене — ковёр подсвечен у её кромки, в бит
         if (movingHeads91) movingHeads91.forEach((h91, i91) => { h91.rotation.y = Math.sin(t * 0.35 + i91 * 1.7) * 0.85; h91.rotation.x = -2.0 + Math.sin(t * 0.5 + i91 * 2.3) * 0.28; }); // патч91: moving-heads пан/тилт к собору; пульс конусов — clubLights по uKick/uSnare
         if (ledScreenMat91) { ledScreenMat91.uniforms.uTime.value = t; ledScreenMat91.uniforms.uKick.value = beatBass; ledScreenMat91.uniforms.uMid.value = beatMid; ledScreenMat91.uniforms.uSnare.value = beatSnare; } // патч91: LED-экран в бит
-        if (flagMat93) { flagMat93.uniforms.uTime.value = t; flagMat93.uniforms.uKick.value = beatBass; flagMat93.uniforms.uMid.value = beatMid; flagMat93.uniforms.uSnare.value = beatSnare; flagMat93.uniforms.uFlame.value = flameEnvGlobal; } // патч93: флаги в бит
+        if (flagMat93) { flagMat93.uniforms.uTime.value = t; flagMat93.uniforms.uKick.value = groove.kick; flagMat93.uniforms.uMid.value = beatMid; flagMat93.uniforms.uSnare.value = groove.clap; flagMat93.uniforms.uFlame.value = flameEnvGlobal; } // патч93: флаги в бит
       } catch (e) { /* факелы не критичны */ }
     }
     if (crowdMistTexs && crowdMistTexs.length) { for (let i = 0; i < crowdMistTexs.length; i++) { const mt = crowdMistTexs[i]; if (mt && mt.offset) mt.offset.x = ((t * 0.008 * (i % 2 ? 1 : -1)) % 1 + 1) % 1; } } // патч35: медленный дрейф тумана
@@ -5838,12 +5926,31 @@ function updateCrowd() {
             pz += Math.sin(t * 0.5 * Math.abs(p.walk) + p.ph * 2.7) * ((p.zMax - p.zMin) / 2) * Math.sign(p.walk || 1);
             py += Math.abs(Math.sin(t * 2.4 * p.sp + p.ph)) * 0.035;
           }
-          py += Math.sin(t * 1.5 * p.sp + p.ph * 3.1) * 0.018 + Math.abs(Math.sin(t * 2.2 * p.sp + p.ph)) * 0.022; // v7.11: кач перед сценой заметнее
           if (ghostMesh && p.glowIdx !== undefined) {
-            dS.position.set(p.x, py, pz);
-            dS.rotation.set((p.leanX || 0) + Math.sin(t * p.sp * 0.9 + p.ph) * 0.045, p.ry, (p.leanZ || 0) + Math.sin(t * p.sp + p.ph) * 0.06); // v7.11: sway усилен
-            dS.scale.set(p.sXZ, p.sY, p.sXZ);
+            const g=groove,k=p.danceSlot, seed=(i*0.61803399)%1;
+            const phase=(g.phase-0.045*seed-0.009*Math.min(12,Math.abs(88-p.z)))*Math.PI;
+            const wave=Math.sin(phase), bounce=0.5+0.5*Math.cos(phase*2);
+            const intensity=0.13+0.87*g.drive, pulse=intensity*(0.6*bounce+0.4*g.kick);
+            const sway=wave*(0.45+0.55*seed)*intensity;
+            const hasProp=p.flagIdx93!==undefined || p.posterIdx!==undefined;
+            const sign=k!==undefined && window.__crowdSignMask122 && window.__crowdSignMask122[k];
+            const shoulder=(hasProp?-0.14:0.02)+0.29*sway+0.15*pulse;
+            const elbow=-0.08+0.24*sway-0.38*pulse-0.13*g.clap;
+            const left=sign?0:0.24+(0.5+0.5*Math.sin(phase*0.5+seed*6.28))*intensity*1.82;
+            if(danceAttr && k!==undefined) danceAttr.setXYZW(k,shoulder,elbow,left,sign?0:0.22+0.56*pulse);
+            dS.position.set(p.x,py,pz);
+            dS.rotation.set((p.leanX||0)+0.084*pulse+0.018*Math.sin(t+p.ph),p.ry,(p.leanZ||0)+0.055*sway);
+            dS.scale.set(p.sXZ,p.sY*(1-0.047*pulse),p.sXZ);
             dS.updateMatrix();
+            if(hasProp){
+              // Right palm uses the same elbow and shoulder rotation as the vertex shader.
+              const x=-0.068*Math.cos(elbow)-0.286*Math.sin(elbow)-0.167;
+              const y=-0.068*Math.sin(elbow)+0.286*Math.cos(elbow)+0.240;
+              const grip=p.grip||(p.grip=new THREE.Vector3());
+              grip.set(1.18*(-0.205+x*Math.cos(shoulder)-y*Math.sin(shoulder)),
+                1.518+x*Math.sin(shoulder)+y*Math.cos(shoulder),0.111).applyMatrix4(dS.matrix);
+              p.swing=0.36*sway+0.11*pulse;
+            }
             ghostMesh.setMatrixAt(p.glowIdx, dS.matrix);
             anyShell = true;
           }
@@ -5857,6 +5964,7 @@ function updateCrowd() {
             anyGlow = true;
           }
         }
+        if(danceAttr) danceAttr.needsUpdate=true;
         if (anyShell && ghostMesh && ghostMesh.instanceMatrix) ghostMesh.instanceMatrix.needsUpdate = true;
         if (anyGlow && glowMesh.instanceMatrix) glowMesh.instanceMatrix.needsUpdate = true;
       }
@@ -5865,16 +5973,9 @@ function updateCrowd() {
       const dP = updateCrowd._p || (updateCrowd._p = new THREE.Object3D());
       crowdPersons.forEach(p => {
         if (p.posterIdx === undefined) return;
-        const side = p.posterSide || 1;
-        let pz = p.z, py = (p.baseY || 0) + Math.sin(t * 1.5 * p.sp + p.ph * 3.1) * 0.018 * p.sY + Math.abs(Math.sin(t * 2.2 * p.sp + p.ph)) * 0.022 * p.sY + 2.30 * p.sY - beatBass * 0.20 * p.sY + beatSnare * 0.14 * p.sY; // патч40: плакат приседает с киком и взлетает на снейр
-        if (p.walk) {
-          pz += Math.sin(t * 0.5 * Math.abs(p.walk) + p.ph * 2.7) * ((p.zMax - p.zMin) / 2) * Math.sign(p.walk || 1);
-          py += Math.abs(Math.sin(t * 2.4 * p.sp + p.ph)) * 0.035;
-        }
-        const lx = side * 0.44 * p.sXZ, lz = 0.19 * p.sXZ;
-        const cyP = Math.cos(p.ry), syP = Math.sin(p.ry);
-        dP.position.set(p.x + lx * cyP + lz * syP, py, pz - lx * syP + lz * cyP);
-        dP.rotation.set(-0.05, p.ry + Math.sin(t * p.sp * 0.9 + p.ph) * 0.08, side * 0.06 + Math.sin(t * p.sp * 1.7 + p.ph) * 0.04);
+        if(!p.grip) return;
+        dP.rotation.set(-0.06,p.ry,0.07+p.swing*0.72,'YXZ');
+        dP.position.set(0,0.18*p.sY,0).applyEuler(dP.rotation).add(p.grip);
         dP.scale.set(p.sXZ, p.sY, p.sXZ);
         dP.updateMatrix();
         crowdPoster.setMatrixAt(p.posterIdx, dP.matrix);
@@ -5888,20 +5989,16 @@ function updateCrowd() {
       for (let fi93 = 0; fi93 < flagHosts93.length; fi93++) {
         const p = flagHosts93[fi93];
         const side = p.flagSide93 || 1;
-        let pz = p.z, py = (p.baseY || 0) + Math.sin(t * 1.5 * p.sp + p.ph * 3.1) * 0.018 * p.sY + Math.abs(Math.sin(t * 2.2 * p.sp + p.ph)) * 0.022 * p.sY + 2.30 * p.sY - beatBass * 0.20 * p.sY + beatSnare * 0.14 * p.sY; // патч93: якорь = рука плаката (uKick/uSnare bounce хоста)
-        if (p.walk) { pz += Math.sin(t * 0.5 * Math.abs(p.walk) + p.ph * 2.7) * ((p.zMax - p.zMin) / 2) * Math.sign(p.walk || 1); py += Math.abs(Math.sin(t * 2.4 * p.sp + p.ph)) * 0.035; }
-        const lx93 = side * 0.44 * p.sXZ, lz93 = 0.19 * p.sXZ;
-        const cyF93 = Math.cos(p.ry), syF93 = Math.sin(p.ry);
-        const hx93 = p.x + lx93 * cyF93 + lz93 * syF93, hz93 = pz - lx93 * syF93 + lz93 * cyF93;
-        const pvx93 = p._fhx93 === undefined ? 0 : (hx93 - p._fhx93), pvz93 = p._fhz93 === undefined ? 0 : (hz93 - p._fhz93);
-        p._fhx93 = hx93; p._fhz93 = hz93;
-        const latVel93 = Math.max(-3, Math.min(3, (pvx93 * cyF93 - pvz93 * syF93) * 22));
-        p._fwave93 = (p._fwave93 || 0) + (latVel93 - (p._fwave93 || 0)) * 0.18; // патч93: сглаженная lateral-скорость руки -> aWave (lag в шейдере)
-        if (wArr93 && wArr93.array) wArr93.array[fi93] = p._fwave93 || 0;
-        dF93.position.set(hx93, py, hz93);
-        const tiltBase93 = side * (0.32 + ((fi93 * 0.6180339) % 1) * 0.17); // патч100: база 18-28° наружу (seed по индексу)
-        const armSwing93 = Math.sin(t * 3.2 + ((fi93 * 0.6180339) % 1) * 6.28) * (0.28 + beatSnare * 0.25); // патч100: мах руки хоста по ТЗ
-        dF93.rotation.set(-0.05 + (p._fwave93 || 0) * 0.05 + armSwing93 * 0.35, p.ry + Math.sin(t * p.sp * 0.9 + p.ph) * 0.08, tiltBase93 + side * 0.06 + Math.sin(t * p.sp * 1.7 + p.ph) * 0.04 - (p._fwave93 || 0) * 0.10 + armSwing93); // патч100: наклон+мах вокруг пивота руки (bounce кика — в якоре py)
+        if(!p.grip)continue;
+        const {x:hx93,y:py,z:hz93}=p.grip;
+        const tilt=0.20*side+p.swing+0.15*Math.sin(groove.phase*Math.PI-fi93*0.12)*groove.drive;
+        const delta=Math.max(0.005,Math.min(0.15,t-(p.lastFlagTime??t)));
+        const velocity=clamp((tilt-(p.lastTilt??tilt))/delta,-4,4);
+        p.lastTilt=tilt;p.lastFlagTime=t;
+        p._fwave93=lerp(p._fwave93||0,velocity,1-Math.exp(-delta*9));
+        if(wArr93)wArr93.setX(fi93,p._fwave93);
+        dF93.position.copy(p.grip);
+        dF93.rotation.set(0.06+0.048*p._fwave93,p.ry+0.17*Math.sin(t*1.8+fi93),tilt,'YXZ');
         dF93.scale.set(p.sXZ, p.sY, p.sXZ);
         dF93.updateMatrix();
         flagPoleMesh.setMatrixAt(fi93, dF93.matrix);
@@ -6804,7 +6901,7 @@ function initBeatAnalysis() {
       if (!AC || !stageAudio) return;
       beatCtx = new AC();
       beatAnalyser = beatCtx.createAnalyser();
-      beatAnalyser.fftSize = 256;
+      beatAnalyser.fftSize = 1024;
       beatAnalyser.smoothingTimeConstant = 0.25; // патч40: минимум размазывания транзиентов
       beatFreqData = new Uint8Array(beatAnalyser.frequencyBinCount);
       if (beatCtx.state === 'suspended' && beatCtx.resume) { const pr = beatCtx.resume(); if (pr && pr.catch) pr.catch(() => {}); if (pr && pr.then) { try { pr.then(() => ensureStageCapture()); } catch (e) {} } } // патч54: ctx создан в жесте; захват — после перехода в running
@@ -6812,7 +6909,7 @@ function initBeatAnalysis() {
     } catch (e) { /* фолбэк-пульс */ }
   }
   function beatAvg(data, sampleRate, f0, f1) {
-    const binHz = sampleRate / 256;
+    const binHz = sampleRate / (data.length * 2);
     let sm = 0, n = 0;
     const i0 = Math.max(0, Math.floor(f0 / binHz)), i1 = Math.min(data.length - 1, Math.ceil(f1 / binHz));
     for (let i = i0; i <= i1; i++) { sm += data[i]; n++; }
@@ -6832,12 +6929,12 @@ function updateBeatAudio(dt) {
       else if (stageOn && beatAnalyser && beatFreqData) { beatAnalyser.getByteFrequencyData(beatFreqData); data = beatFreqData; sr = beatCtx.sampleRate; beatSrcName = 'stage'; }
       let haveSignal = false;
       if (data) {
-        const rawKick = Math.max(data[0], data[1], data[2]) / 255; // патч41: максимум бин (фундамент кика в одном бине), не среднее с пустым DC
+        const binHz=sr/(2*data.length);
+        let rawKick=0;
+        for(let bi=binHz>100?0:1;bi<=Math.ceil(140/binHz) && bi<data.length;bi++) rawKick=Math.max(rawKick,data[bi]/255);
         const gateKick = Math.pow(Math.min(1, Math.max(0, (rawKick - 0.30) / 0.70)), 2.0);
         beatBass = gateKick > beatBass ? gateKick : beatBass * 0.84;
-        let sSum = 0; const sN = Math.min(28, data.length - 18);
-        for (let bi = 18; bi < 18 + sN; bi++) sSum += data[bi];
-        const rawSnare = sN > 0 ? (sSum / sN) / 255 : 0;
+        const rawSnare = beatAvg(data,sr,1600,5400);
         const gateSnare = Math.pow(Math.min(1, Math.max(0, (rawSnare - 0.22) / 0.78)), 1.8);
         beatSnare = Math.max(gateSnare, beatSnare * 0.82);
         if (gateKick > 0.55 && beatPrevGate <= 0.55 && elapsed - beatLastCountT > 0.18) { beatCounter += 1; beatLastCountT = elapsed; }
@@ -6845,6 +6942,7 @@ function updateBeatAudio(dt) {
         beatMid += (Math.min(1, beatAvg(data, sr, 300, 2500) * 1.15) - beatMid) * 0.3;
         haveSignal = rawKick > 0.18 || rawSnare > 0.12;
       }
+      followDrums(dt, data ? beatAvg(data,sr,35,135) : 0, beatSnare, haveSignal);
       if (!haveSignal) {
         // патч41: анализатор молчит (нет музыки / SoundCloud / тихий фрагмент) — гарантированный бит 120 BPM, толпа двигается всегда
         beatSrcName = data ? beatSrcName + '-weak' : 'fallback';
@@ -7049,7 +7147,7 @@ function updateBeatAudio(dt) {
     const degradeCrowd = () => { // v7.9: одноразовая урезка геометрии толпы, если FPS не поднялся ничем
       if (!window.__heroCrowdMesh122 || !window.__decimateHero122 || !window.__heroSkeleton || qualityState._crowdDegraded) return;
       qualityState._crowdDegraded = true;
-      try { const cm = window.__heroCrowdMesh122; const curT = Math.round(cm.geometry.index.count / 3); const ng = window.__decimateHero122(window.__heroSkeleton.mesh.geometry, Math.max(4200, Math.round(curT * 0.55))); if (window.__heroCrowdSeeds122) ng.setAttribute('aSeed', new THREE.InstancedBufferAttribute(window.__heroCrowdSeeds122, 1)); const og = cm.geometry; cm.geometry = ng; og.dispose(); } catch (e) {}
+      try { const cm = window.__heroCrowdMesh122; const curT = Math.round(cm.geometry.index.count / 3); const ng = window.__decimateHero122(window.__heroSkeleton.mesh.geometry, Math.max(4200, Math.round(curT * 0.55))); if (window.__heroCrowdSeeds122) ng.setAttribute('aSeed', new THREE.InstancedBufferAttribute(window.__heroCrowdSeeds122, 1)); if(danceAttr) ng.setAttribute('aDance',danceAttr); const og = cm.geometry; cm.geometry = ng; og.dispose(); } catch (e) {}
     };
     const fps = qualityState.fpsEma;
     if (fps < 42) {
@@ -7558,7 +7656,7 @@ function updateClubLights(t) { // патч47: клубный свет в бит 
       updateCityAudio(dt);
       updateBeatAudio(dt); // патч38: анализатор битов в каждый кадр
       updateCrowd();
-      try { const selS122 = window.__crowdSel122, ghS122 = window.__ghostMesh122; if (selS122 && ghS122) { const tgts122 = [window.__heroCrowdMesh122, window.__heroSignCrowdMesh122, window.__heroFlameCrowdMesh122, window.__glowMesh122].filter(Boolean); for (let ti = 0; ti < tgts122.length; ti++) { const tm122 = tgts122[ti]; const dstA122 = tm122.instanceMatrix.array; const srcA122 = (tm122 === window.__glowMesh122) ? dstA122 : ghS122.instanceMatrix.array; for (let k = 0; k < selS122.length; k++) { const so122 = selS122[k] * 16, do122 = k * 16; if (tm122 !== window.__glowMesh122 || so122 !== do122) for (let j = 0; j < 16; j++) dstA122[do122 + j] = srcA122[so122 + j]; if (tm122 === window.__heroSignCrowdMesh122 && window.__crowdSignMask122 && !window.__crowdSignMask122[k]) { dstA122[do122] = 0; dstA122[do122 + 1] = 0; dstA122[do122 + 2] = 0; dstA122[do122 + 4] = 0; dstA122[do122 + 5] = 0; dstA122[do122 + 6] = 0; dstA122[do122 + 8] = 0; dstA122[do122 + 9] = 0; dstA122[do122 + 10] = 0; } if (tm122 === window.__heroCrowdMesh122) { dstA122[do122] *= 1.18; dstA122[do122 + 1] *= 1.18; dstA122[do122 + 2] *= 1.18; dstA122[do122 + 8] *= 1.18; dstA122[do122 + 9] *= 1.18; dstA122[do122 + 10] *= 1.18; } } tm122.instanceMatrix.needsUpdate = true; } } } catch (e) {} // v7.10: матрицы 400 выбранных слотов из ghost-буфера каждый кадр (ходоки/покачивание живут)
+      try { const selS122 = window.__crowdSel122, ghS122 = window.__ghostMesh122; if (selS122 && ghS122) { const tgts122 = [window.__heroCrowdMesh122, window.__heroSignCrowdMesh122, window.__heroFlameCrowdMesh122, window.__glowMesh122].filter(Boolean); for (let ti = 0; ti < tgts122.length; ti++) { const tm122 = tgts122[ti]; const dstA122 = tm122.instanceMatrix.array; const srcA122 = (tm122 === window.__glowMesh122) ? dstA122 : ghS122.instanceMatrix.array; for (let k = 0; k < selS122.length; k++) { const so122 = selS122[k] * 16, do122 = k * 16; if (tm122 !== window.__glowMesh122 || so122 !== do122) for (let j = 0; j < 16; j++) dstA122[do122 + j] = srcA122[so122 + j]; if (tm122 === window.__heroSignCrowdMesh122 && window.__crowdSignMask122 && !window.__crowdSignMask122[k]) { dstA122[do122] = 0; dstA122[do122 + 1] = 0; dstA122[do122 + 2] = 0; dstA122[do122 + 4] = 0; dstA122[do122 + 5] = 0; dstA122[do122 + 6] = 0; dstA122[do122 + 8] = 0; dstA122[do122 + 9] = 0; dstA122[do122 + 10] = 0; } if (tm122 === window.__heroCrowdMesh122 || tm122 === window.__heroSignCrowdMesh122 || tm122 === window.__heroFlameCrowdMesh122) { dstA122[do122] *= 1.18; dstA122[do122 + 1] *= 1.18; dstA122[do122 + 2] *= 1.18; dstA122[do122 + 8] *= 1.18; dstA122[do122 + 9] *= 1.18; dstA122[do122 + 10] *= 1.18; } } tm122.instanceMatrix.needsUpdate = true; } } } catch (e) {} // v7.10: матрицы 400 выбранных слотов из ghost-буфера каждый кадр (ходоки/покачивание живут)
       renderFrame();
       if (!loop._ldHidden) { loop._ldHidden = true; try { const ld = document.getElementById('gal-loader'); if (ld) ld.classList.add('done'); window.__galReady = true; } catch (e) {} } // патч122 v7.7: лоадер снят после первого кадра
     }
