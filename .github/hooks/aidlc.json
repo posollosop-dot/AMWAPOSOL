@@ -1,0 +1,69 @@
+{
+  "version": 1,
+  "hooks": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "bash": "bun --config=.aidlc/tools/aidlc-bunfig.toml --no-env-file .aidlc/hooks/aidlc-copilot-adapter.ts session-start",
+        "powershell": "bun --config=.aidlc/tools/aidlc-bunfig.toml --no-env-file .aidlc/hooks/aidlc-copilot-adapter.ts session-start",
+        "timeoutSec": 1800
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "type": "command",
+        "bash": "bun --config=.aidlc/tools/aidlc-bunfig.toml --no-env-file .aidlc/hooks/aidlc-copilot-adapter.ts record-human-turn",
+        "powershell": "bun --config=.aidlc/tools/aidlc-bunfig.toml --no-env-file .aidlc/hooks/aidlc-copilot-adapter.ts record-human-turn",
+        "timeoutSec": 1800
+      }
+    ],
+    "PreToolUse": [
+      {
+        "type": "command",
+        "bash": "bun --config=.aidlc/tools/aidlc-bunfig.toml --no-env-file .aidlc/hooks/aidlc-copilot-adapter.ts guard-tool-call",
+        "powershell": "bun --config=.aidlc/tools/aidlc-bunfig.toml --no-env-file .aidlc/hooks/aidlc-copilot-adapter.ts guard-tool-call",
+        "timeoutSec": 1800
+      }
+    ],
+    "PostToolUse": [
+      {
+        "type": "command",
+        "bash": "bun --config=.aidlc/tools/aidlc-bunfig.toml --no-env-file .aidlc/hooks/aidlc-copilot-adapter.ts post-tool",
+        "powershell": "bun --config=.aidlc/tools/aidlc-bunfig.toml --no-env-file .aidlc/hooks/aidlc-copilot-adapter.ts post-tool",
+        "timeoutSec": 3600
+      }
+    ],
+    "PreCompact": [
+      {
+        "type": "command",
+        "bash": "bun --config=.aidlc/tools/aidlc-bunfig.toml --no-env-file .aidlc/hooks/aidlc-copilot-adapter.ts validate-state",
+        "powershell": "bun --config=.aidlc/tools/aidlc-bunfig.toml --no-env-file .aidlc/hooks/aidlc-copilot-adapter.ts validate-state",
+        "timeoutSec": 1800
+      }
+    ],
+    "SubagentStart": [
+      {
+        "type": "command",
+        "bash": "bun --config=.aidlc/tools/aidlc-bunfig.toml --no-env-file .aidlc/hooks/aidlc-copilot-adapter.ts subagent-start",
+        "powershell": "bun --config=.aidlc/tools/aidlc-bunfig.toml --no-env-file .aidlc/hooks/aidlc-copilot-adapter.ts subagent-start",
+        "timeoutSec": 1800
+      }
+    ],
+    "SubagentStop": [
+      {
+        "type": "command",
+        "bash": "bun --config=.aidlc/tools/aidlc-bunfig.toml --no-env-file .aidlc/hooks/aidlc-copilot-adapter.ts log-subagent",
+        "powershell": "bun --config=.aidlc/tools/aidlc-bunfig.toml --no-env-file .aidlc/hooks/aidlc-copilot-adapter.ts log-subagent",
+        "timeoutSec": 1800
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "bash": "bun --config=.aidlc/tools/aidlc-bunfig.toml --no-env-file .aidlc/hooks/aidlc-copilot-adapter.ts continue-workflow",
+        "powershell": "bun --config=.aidlc/tools/aidlc-bunfig.toml --no-env-file .aidlc/hooks/aidlc-copilot-adapter.ts continue-workflow",
+        "timeoutSec": 3600
+      }
+    ]
+  }
+}

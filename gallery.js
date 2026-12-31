@@ -4175,7 +4175,7 @@ objectNormal = normalize(objectNormal);`)
     return new THREE.ShaderMaterial({
       uniforms: { uColor: { value: new THREE.Color(color58) }, uOpacity: { value: opacity58 } },
       vertexShader: 'varying vec3 vN58; varying vec3 vW58; varying vec2 vUv58; void main(){ vUv58 = uv; vec4 wp58 = modelMatrix * vec4(position, 1.0); vW58 = wp58.xyz; vN58 = normalize(mat3(modelMatrix) * normal); gl_Position = projectionMatrix * viewMatrix * wp58; }',
-      fragmentShader: 'uniform vec3 uColor; uniform float uOpacity; varying vec3 vN58; varying vec3 vW58; varying vec2 vUv58; void main(){ vec3 V58 = normalize(cameraPosition - vW58); float fres58 = pow(abs(dot(normalize(vN58), V58)), 2.5); float axial58 = smoothstep(0.0, 0.25, vUv58.y) * (1.0 - smoothstep(0.75, 1.0, vUv58.y) * 0.7); float near58 = smoothstep(0.8, 4.0, length(cameraPosition - vW58)); gl_FragColor = vec4(uColor, uOpacity * fres58 * axial58 * near58); #include <tonemapping_fragment> #include <colorspace_fragment> }',
+      fragmentShader: 'uniform vec3 uColor; uniform float uOpacity; varying vec3 vN58; varying vec3 vW58; varying vec2 vUv58; void main(){ vec3 V58 = normalize(cameraPosition - vW58); float fres58 = pow(abs(dot(normalize(vN58), V58)), 2.5); float axial58 = smoothstep(0.0, 0.25, vUv58.y) * (1.0 - smoothstep(0.75, 1.0, vUv58.y) * 0.7); float near58 = smoothstep(0.8, 4.0, length(cameraPosition - vW58)); gl_FragColor = vec4(uColor, uOpacity * fres58 * axial58 * near58); \n#include <tonemapping_fragment>\n#include <colorspace_fragment>\n}',
       transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false,
     });
   }

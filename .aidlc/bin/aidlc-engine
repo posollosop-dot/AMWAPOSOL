@@ -1,0 +1,3 @@
+#!/bin/sh
+export AIDLC_ENGINE_LAUNCHER="$0"
+exec bun "--config=.aidlc/tools/aidlc-bunfig.toml" --no-env-file .aidlc/tools/aidlc.ts engine "$@"
