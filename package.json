@@ -3,7 +3,9 @@
   "private": true,
   "type": "commonjs",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "check": "node scripts/check-project.js",
+    "test": "npm run check"
   },
   "engines": {
     "node": ">=18"
