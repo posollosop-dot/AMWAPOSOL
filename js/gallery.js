@@ -5174,7 +5174,7 @@ function buildHeroSkeleton122(hp) {
     }
     try { // патч122 v7.0: герой v7 на ВСЕ слоты толпы — InstancedMesh на матрицах ghostMesh (общий instanceMatrix: ходоки двигаются синхронно)
       if (heroSkeleton122 && ghostMesh && crowdPersons && crowdPersons.length) { // v7.13: persons вне области видимости — был ReferenceError, работала ghost-толпа
-        const lodGeo122 = decimateHero122(heroSkeleton122.mesh.geometry, perfTier122 === 'low' ? 750 : perfTier122 === 'mid' ? 1800 : 4200); // v7.1 crowd LOD: защищённые фичи (фактически ~3986 tris, замер в Node/браузере)
+        const lodGeo122 = decimateHero122(heroSkeleton122.mesh.geometry, 4200 /* v7.15: таргеты 750/1800 ломали децимацию (фрагменты вместо тел); толпа теперь 200 — 4200 всем */); // v7.1 crowd LOD: защищённые фичи (фактически ~3986 tris, замер в Node/браузере)
         const seedArr122 = new Float32Array(crowdPersons.length);
         for (let i = 0; i < crowdPersons.length; i++) { const sv = (i + 1) * 0.61803398875; seedArr122[i] = sv - Math.floor(sv); }
         const CROWD_KEEP122 = 200; // v7.11: ровно 200 скелетов перед сценой; persons теперь только фронт (выборка = все)
@@ -6933,7 +6933,7 @@ function updateBeatAudio(dt) {
     const degradeCrowd = () => { // v7.9: одноразовая урезка геометрии толпы, если FPS не поднялся ничем
       if (!window.__heroCrowdMesh122 || !window.__decimateHero122 || !window.__heroSkeleton || qualityState._crowdDegraded) return;
       qualityState._crowdDegraded = true;
-      try { const cm = window.__heroCrowdMesh122; const curT = Math.round(cm.geometry.index.count / 3); const ng = window.__decimateHero122(window.__heroSkeleton.mesh.geometry, Math.max(420, Math.round(curT * 0.55))); if (window.__heroCrowdSeeds122) ng.setAttribute('aSeed', new THREE.InstancedBufferAttribute(window.__heroCrowdSeeds122, 1)); const og = cm.geometry; cm.geometry = ng; og.dispose(); } catch (e) {}
+      try { const cm = window.__heroCrowdMesh122; const curT = Math.round(cm.geometry.index.count / 3); const ng = window.__decimateHero122(window.__heroSkeleton.mesh.geometry, Math.max(4200, Math.round(curT * 0.55))); if (window.__heroCrowdSeeds122) ng.setAttribute('aSeed', new THREE.InstancedBufferAttribute(window.__heroCrowdSeeds122, 1)); const og = cm.geometry; cm.geometry = ng; og.dispose(); } catch (e) {}
     };
     const fps = qualityState.fpsEma;
     if (fps < 42) {
