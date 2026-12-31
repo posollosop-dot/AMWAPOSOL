@@ -870,7 +870,7 @@
     // пятна памяти в светлой зоне (следы тёмного мира)
     const patchMat = new THREE.MeshStandardMaterial({ color: 0x331016, alphaMap: memoryTex, transparent: true, roughness: 1, metalness: 0, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, envMapIntensity: 0.2 });
     for (let i = 0; i < 12; i++) {
-      const z = 90 + srand() * 58, sec = sectionAt(z), side = i % 2 === 0 ? -1 : 1;
+      const z = 15 + srand() * 45, sec = sectionAt(z), side = i % 2 === 0 ? -1 : 1; // v7.12: только пещера
       const p = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), patchMat);
       p.position.set(sec.cx + side * (sec.hw - 0.28), 1.2 + srand() * 2.6, z);
       p.rotation.y = side < 0 ? Math.PI / 2 : -Math.PI / 2;
@@ -1375,12 +1375,13 @@
       scene.add(group);
       group.updateMatrixWorld(true);
       ex.group = group;
+      if (ex.world === 'amwaposol') group.visible = false; // v7.12: городские экспонаты скрыты вместе с домами
       ex.mesh = display;
       ex.basePos = group.position.clone();
       ex.inward = group.getWorldDirection(new THREE.Vector3());
       ex.topLocal = new THREE.Vector3(0, ex.h / 2 + 0.32, 0);
       ex.parts = { display: display, strip: strip, mounts: mounts, rods: rods, overlay: overlayMesh, fins: fins, standPillars: standPillars, mediaBar: mediaBar };
-      displayMeshes.push(display);
+      if (ex.world !== 'amwaposol') displayMeshes.push(display); // v7.12: скрытые не участвуют в рейкасте
       // Честные пропорции: изображение вписывается в проём рамы без растяжения и обрезки.
       const fitToImage = (imgW, imgH) => {
         const innerW = ex.w - 0.3, innerH = ex.h - 0.3;
@@ -3637,7 +3638,7 @@ function buildHeroSkeleton122(hp) {
     /* --- исполнитель: нейтральный плейсхолдер до получения фотографий пользователя --- */
     (function performer() {
       performerGrp = new THREE.Group();
-      performerGrp.position.set(axisX, 1.1, 166.2);
+      performerGrp.position.set(axisX, 1.1, 99.2);
       performerBaseX = axisX;
       performerGrp.rotation.y = Math.PI;
       cityGroup.add(performerGrp);
@@ -4277,7 +4278,7 @@ function buildHeroSkeleton122(hp) {
       const persons = [];
       { // v7.11: толпа только перед сценой — ровно 200 слотов равномерной сеткой; ряды вдоль дорожки (фаны у ковра) и городские ходоки убраны по заказу владельца
         const frontSlots111 = [];
-        for (let z = 156.8; z < 161.9; z += 0.5) {
+        for (let z = 89.8; z < 94.9; z += 0.5) { // v7.12: перед новой позицией сцены
           for (let xo = -11; xo <= 11; xo += 0.5) {
             if (Math.abs(xo) < 1.15) continue; // центральный проход камеры к сцене
             frontSlots111.push({ xo: xo, z: z });
@@ -4298,7 +4299,7 @@ function buildHeroSkeleton122(hp) {
         }
       }
       // патч90: stageExclusionBox по ТЗ — вся сцена (подиум+боковые крылья/динамики+фермы+экранный блок), expand 1.2 м; толпа внутри — за барьер
-      const stageBox90 = { minX: axisX - 13.1, maxX: axisX + 13.1, minZ: 160.6, maxZ: 172.9 }; // union деки(±8.5, 162.75..171.25) + экранного блока + боковых ящиков (z от 161.8) + динамиков (±11.9) + ферм, expandByScalar(1.2) вручную — без union(): в jsdom-стабе THREE его нет
+      const stageBox90 = { minX: axisX - 13.1, maxX: axisX + 13.1, minZ: 93.6, maxZ: 105.9 }; // union деки(±8.5, 162.75..171.25) + экранного блока + боковых ящиков (z от 161.8) + динамиков (±11.9) + ферм, expandByScalar(1.2) вручную — без union(): в jsdom-стабе THREE его нет
       let stageExclusionBox = null;
       try { stageExclusionBox = new THREE.Box3(new THREE.Vector3(stageBox90.minX, -1.2, stageBox90.minZ), new THREE.Vector3(stageBox90.maxX, 10.15, stageBox90.maxZ)); } catch (e90) { stageExclusionBox = null; } // Box3 по ТЗ для справки; тесты ниже — по числам stageBox90
       const barrierZ90 = stageBox90.minZ - 0.35; // линия барьера перед сценой со стороны зала (наши оси: зал при z меньше фронта)
@@ -4321,7 +4322,7 @@ function buildHeroSkeleton122(hp) {
       flagHosts93 = [];
       try {
         const flagSlots93 = [];
-        for (let fi93 = 0; fi93 < 75; fi93++) { const zt93 = 158.5 - fi93 * 1.12; const xt93 = sectionAt(zt93).cx + (fi93 % 2 ? -1 : 1) * (3.4 + (fi93 % 3) * 0.55); if (Math.abs(xt93 - axisX) > 1.5) flagSlots93.push({ x: xt93, z: zt93 }); } // патч100: 75 флагов вдоль дорожки, центральные 3 м перед артистом свободны
+        for (let fi93 = 0; fi93 < 75; fi93++) { const zt93 = 91.5 - fi93 * 1.12; const xt93 = sectionAt(zt93).cx + (fi93 % 2 ? -1 : 1) * (3.4 + (fi93 % 3) * 0.55); if (Math.abs(xt93 - axisX) > 1.5) flagSlots93.push({ x: xt93, z: zt93 }); } // патч100: 75 флагов вдоль дорожки, центральные 3 м перед артистом свободны
         flagSlots93.forEach(sl93 => {
           let best93 = null, bd93 = 100.0; // патч94: радиус поиска хоста 10 м
           persons.forEach(p => { if ((p.v === 2 || p.v === 3) && p.flagIdx93 === undefined) { const dx93 = p.x - sl93.x, dz93 = p.z - sl93.z, dd93 = dx93 * dx93 + dz93 * dz93; if (dd93 < bd93) { bd93 = dd93; best93 = p; } } });
@@ -5062,7 +5063,7 @@ function buildHeroSkeleton122(hp) {
     try { // патч122 v3: heroSkeleton на фронт-ряду у красной дорожки — инспекционная точка перед батч-инстансингом в толпу
       const flagTex122 = new THREE.TextureLoader().load('media/posolosop/posoloson_backdrop.png'); flagTex122.colorSpace = THREE.SRGBColorSpace; flagTex122.anisotropy = 8; // v7.5 флаг владельца (как flagTex93)
       heroSkeleton122 = buildHeroSkeleton122({ makeCanvas, canvasTex, flagTexture: flagTex122 });
-      const frontRowZ122 = 160.15;
+      const frontRowZ122 = 93.15; // v7.12
       heroSkeleton122.group.position.set(axisX + 1.6, 0, frontRowZ122);
       heroSkeleton122.group.rotation.y = 0; // лицом к сцене (+Z)
       cityGroup.add(heroSkeleton122.group);
@@ -5181,8 +5182,33 @@ function buildHeroSkeleton122(hp) {
         if (persons.length > CROWD_KEEP122) { const step122 = persons.length / CROWD_KEEP122; for (let k = 0; k < CROWD_KEEP122; k++) { const si122 = Math.min(persons.length - 1, Math.floor(k * step122)); sel122.push(si122); selSeed122[k] = seedArr122[si122]; } }
         else { for (let i = 0; i < persons.length; i++) { sel122.push(i); selSeed122[i] = seedArr122[i]; } }
         lodGeo122.setAttribute('aSeed', new THREE.InstancedBufferAttribute(selSeed122, 1));
-        let crowdMat122 = heroSkeleton122.material; // v7.9: low-тир — толпе дешёвый материал (только albedo, без groove/normal/ao: фрагментная цена x5 ниже)
-        try { if (perfTier122 === 'low' && heroSkeleton122.boneMaps) { const bm122 = heroSkeleton122.boneMaps; crowdMat122 = new THREE.MeshStandardMaterial({ map: bm122.map || null, color: 0xffffff, roughness: 0.92, metalness: 0.0, vertexColors: true, side: THREE.DoubleSide, envMapIntensity: 0.25 }); } } catch (e) {}
+        let crowdMat122 = heroSkeleton122.material; // v7.12: толпе — созданный скин героя (PBR-карты + groove), но БЕЗ глитч-анимации
+        try {
+          const srcMat122 = heroSkeleton122.material;
+          crowdMat122 = srcMat122.clone();
+          const origOBC122 = srcMat122.onBeforeCompile;
+          crowdMat122.onBeforeCompile = (shader, renderer) => {
+            try { if (origOBC122) origOBC122(shader, renderer); } catch (e) {}
+            const _zv122 = [
+              ['transformed.y -= uKick * 0.18', 'transformed.y -= 0.0 * uKick * 0.18'],
+              ['transformed.z += uKick * 0.16', 'transformed.z += 0.0 * uKick * 0.16'],
+              ['transformed.y += heroPump122 * 0.055', 'transformed.y += 0.0 * heroPump122 * 0.055'],
+              ['transformed.x += heroPump122 * 0.030', 'transformed.x += 0.0 * heroPump122 * 0.030'],
+              ['transformed.x += sin(uTime * 0.9 + heroPh122) * 0.006', 'transformed.x += 0.0 * sin(uTime * 0.9 + heroPh122) * 0.006'],
+              ['transformed.z += sin(uTime * 0.7 + heroPh122 * 1.3) * 0.004', 'transformed.z += 0.0 * sin(uTime * 0.7 + heroPh122 * 1.3) * 0.004'],
+              ['transformed.x += uWalk * 0.17', 'transformed.x += 0.0 * uWalk * 0.17'],
+              ['transformed.y += uWalk * 0.075', 'transformed.y += 0.0 * uWalk * 0.075']
+            ];
+            for (let _zi122 = 0; _zi122 < _zv122.length; _zi122++) shader.vertexShader = shader.vertexShader.split(_zv122[_zi122][0]).join(_zv122[_zi122][1]);
+            const _zf122 = [
+              ['(0.85 + 0.15 * sin(uTime * 21.0 + vHeroSeed122 * 40.0) + 0.08 * sin(uTime * 47.0))', '(1.0)'],
+              ['0.10 * sin(uTime * 29.0 + 2.1)', '0.0'],
+              ['0.10 * sin(uTime * 29.0)', '0.0']
+            ];
+            for (let _zi2122 = 0; _zi2122 < _zf122.length; _zi2122++) shader.fragmentShader = shader.fragmentShader.split(_zf122[_zi2122][0]).join(_zf122[_zi2122][1]);
+          };
+          crowdMat122.customProgramCacheKey = () => 'heroCrowdClean122';
+        } catch (e) {}
         const heroCrowd122 = new THREE.InstancedMesh(lodGeo122, crowdMat122, sel122.length);
         heroCrowd122.frustumCulled = false; heroCrowd122.castShadow = false; heroCrowd122.receiveShadow = false;
         heroCrowd122.renderOrder = 5; heroCrowd122.name = 'heroCrowd122';
@@ -5230,9 +5256,9 @@ function buildHeroSkeleton122(hp) {
     // [2] Stage Position (патч72): стоит и качает на месте; раз в несколько секунд проходит в другую часть сцены, встаёт, потом — на другую сторону
     if (ud.wpT72 === undefined) { ud.wpT72 = 5; ud.wpX72 = 0; ud.wpZ72 = 0; }
     if (ud.xSm === undefined) ud.xSm = performerBaseX;
-    if (ud.zSm === undefined) ud.zSm = 166.2;
+    if (ud.zSm === undefined) ud.zSm = 99.2;
     ud.wpT72 -= dt;
-    if (ud.wpT72 <= 0 && Math.abs(ud.xSm - performerBaseX - ud.wpX72) < 0.3 && Math.abs(ud.zSm - 166.2 - ud.wpZ72) < 0.3) {
+    if (ud.wpT72 <= 0 && Math.abs(ud.xSm - performerBaseX - ud.wpX72) < 0.3 && Math.abs(ud.zSm - 99.2 - ud.wpZ72) < 0.3) {
       const side72 = ud.wpX72 <= 0 ? 1 : -1;
       ud.wpX72 = side72 * (1.3 + Math.random() * 1.8);
       ud.wpZ72 = (Math.random() * 2 - 1) * 0.9;
@@ -5240,9 +5266,9 @@ function buildHeroSkeleton122(hp) {
       ud.wpT72 = 6 + Math.random() * 4;
     }
     ud.xSm += Math.max(-0.85 * dt, Math.min(0.85 * dt, (performerBaseX + ud.wpX72 - ud.xSm) * dt * 4));
-    ud.zSm += Math.max(-0.55 * dt, Math.min(0.55 * dt, (166.2 + ud.wpZ72 - ud.zSm) * dt * 4));
+    ud.zSm += Math.max(-0.55 * dt, Math.min(0.55 * dt, (99.2 + ud.wpZ72 - ud.zSm) * dt * 4));
     ud.xSm = Math.max(performerBaseX - 3.5, Math.min(performerBaseX + 3.5, ud.xSm)); // патч72: предел X ±3.5 м сохранён
-    ud.zSm = Math.max(163.25, Math.min(170.15, ud.zSm)); // патч72: мировые границы Z сохранены
+    ud.zSm = Math.max(96.25, Math.min(103.15, ud.zSm)); // патч72: мировые границы Z сохранены
     performerGrp.position.x = ud.xSm;
     performerGrp.position.z = ud.zSm;
     performerGrp.position.y = 1.1 + Math.abs(Math.sin(t * 6.3)) * 0.015 + Math.max(0, snr - 0.7) * 0.04; // патч72: вертикальный подскок вдвое тише // патч70: рут не проседает на кик (groove — в тазе/коленях); контакт сторожит Ground Solver
@@ -5964,6 +5990,7 @@ function updateCrowd() {
       cityGroup.add(roadMesh);
     }
     function addBuilding(side, z0, z1, hgt, brick, tint, front) {
+      return; // v7.12: дома убраны по заказу владельца
       const FR = front || FRONT;
       const len = z1 - z0, zm = (z0 + z1) / 2;
       const secM = sectionAt(zm);
@@ -6262,7 +6289,7 @@ function updateCrowd() {
       poleGeo.translate(0, 2.4, 0);
       const poleMat = new THREE.MeshStandardMaterial({ color: 0x23262b, roughness: 0.5, metalness: 0.7 });
       const lampDefs = [];
-      for (let z = 94, k = 0; z <= 152; z += 11.5, k++) lampDefs.push({ z: z, side: k % 2 === 0 ? -1 : 1 });
+      for (let z = 94, k = 0; z <= 0; z += 11.5, k++) lampDefs.push({ z: z, side: k % 2 === 0 ? -1 : 1 }); // v7.12: фонари убраны вместе с домами
       const poles = new THREE.InstancedMesh(poleGeo, poleMat, lampDefs.length);
       const heads = new THREE.InstancedMesh(new THREE.SphereGeometry(0.16, 10, 8), new THREE.MeshBasicMaterial({ color: 0xffd9a0 }), lampDefs.length);
       const arms = new THREE.InstancedMesh(new THREE.BoxGeometry(1.3, 0.07, 0.07), poleMat, lampDefs.length);
@@ -6320,6 +6347,7 @@ function updateCrowd() {
     })();
     /* трамвайные рельсы на одном отрезке */
     (function rails() {
+      return; // v7.12: рельсы убраны
       const segs = [];
       for (let z = 94; z <= 146; z += 2) segs.push(z);
       const railMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.08, 0.05, 2.05),
@@ -6336,7 +6364,7 @@ function updateCrowd() {
       cityGroup.add(railMesh);
     })();
     /* провода через улицу */
-    [100, 124, 146].forEach(z => {
+    [].forEach(z => { // v7.12: провода через улицу убраны
       const s = sectionAt(z);
       const pts = [
         new THREE.Vector3(s.cx - 9.1, 9.6, z), new THREE.Vector3(s.cx - 4, 8.2, z + 0.4),
@@ -6350,6 +6378,7 @@ function updateCrowd() {
     /* стойки с канатами вдоль красной дорожки — по разметке пользователя (image-270) */
     (() => {
       try {
+        return; // v7.12: стойки с канатами убраны по заказу владельца
         const postParts = [];
         const tops = { '-1': [], '1': [] };
         for (let z = 73; z <= 157; z += 3.0) { // ограждение от выхода из пещеры до сцены, с обеих сторон
@@ -6382,7 +6411,9 @@ function updateCrowd() {
         });
       } catch (e) { /* стойки не должны ломать сцену */ }
     })();
+    const _finKidN122 = cityGroup ? cityGroup.children.length : 0; // v7.12: сцена ближе к пещере (-67 м)
     buildFinale(maxAniso);
+    try { if (cityGroup) for (let _fi122 = _finKidN122; _fi122 < cityGroup.children.length; _fi122++) { const _fo122 = cityGroup.children[_fi122]; if (_fo122 && _fo122.position && _fo122.position.z > 140) _fo122.position.z -= 67; } } catch (e) {}
     buildRain(isMob);
     buildMist(isMob);
     buildCarpetPile();
@@ -6950,10 +6981,11 @@ function updateBeatAudio(dt) {
     _desPos = new THREE.Vector3(); _desQuat = new THREE.Quaternion();
     // маршрут камеры
     const pts = [];
-    for (let z = -2; z <= 166; z += 13) {
+    for (let z = -2; z <= 99; z += 13) {
       const sec = sectionAt(z);
       pts.push(new THREE.Vector3(sec.cx, EYE_Y + Math.sin(z * 0.09) * 0.3, z));
     }
+    pts.push(new THREE.Vector3(sectionAt(99).cx, EYE_Y + Math.sin(99 * 0.09) * 0.3, 99)); // v7.12: путь сокращён — сцена сразу у выхода из пещеры
     curve = new THREE.CatmullRomCurve3(pts, false, 'catmullrom', 0.5);
     curveLen = curve.getLength();
     curveSamples = curve.getSpacedPoints(300);
