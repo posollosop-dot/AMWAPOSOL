@@ -5157,19 +5157,15 @@ function buildHeroSkeleton122(hp) {
               uniform float uTime, uKick, uSnare, uRealBeat, uScale; uniform vec3 uCamPos;
               varying float vProgress; varying float vIntensity; varying vec3 vRand; varying float vFade;
               void main(){
-                float ct = mod(uTime - aJetIndex * 0.14, 2.5); // v7.21: цикл 2.5 с — залпы каждые 2-3 секунды под бит, сопла по очереди
-                float mainI = smoothstep(0.0, 0.10, ct) * (1.0 - smoothstep(0.55, 1.05, ct)); // главный огненный залп ~1 с в каждом цикле
-                float burstI = smoothstep(1.15, 1.20, ct) * (1.0 - smoothstep(1.45, 1.70, ct)); // короткий добивочный залп
-                float beatP = uRealBeat * clamp(uKick * 1.35 + uSnare * 0.55, 0.0, 1.0); // патч86: пламя в бит — кик+снейр/хуки от реального звука
-                float hookI = smoothstep(0.55, 1.0, beatP) * (0.35 + 0.65 * fract(aJetIndex * 0.6180339));
-                float inten = clamp(max(max(mainI, burstI), hookI * 0.55), 0.0, 1.0);
-                float jetH = clamp((mainI * 7.5 + burstI * 5.8 + hookI * 4.2) * (0.85 + 0.30 * beatP), 0.0, 8.5); // патч88: огонь выше — главный 7.5 м / триплеты 5.8 м / хуки 4.2 м + бит-усиление
+          float inten = 0.012 + 0.988*uKick;
+          float jetH = 0.28 + 0.22*uRealBeat + (5.6+1.9*uSnare)*uKick;
+          jetH *= 0.96 + 0.04*sin(13.0*uTime+aJetIndex*3.1);
                 float progress = fract(uTime * 2.2 + aLifeOffset);
                 float y = pow(progress, 0.65) * jetH;
                 float swirlDir = aRandom.z > 0.5 ? 1.0 : -1.0;
                 float ang = aRandom.x * 6.28318 + uTime * (1.5 + aRandom.y * 3.0) * swirlDir;
                 float rad = 0.20 + pow(progress, 1.35) * 1.05 * (0.55 + 0.45 * sin(uTime * 15.0 + aRandom.x * 6.28 + progress * 9.0)); // патч88: пламя шире
-                rad = max(rad, 0.01) * aRandom.y;
+          rad = max(rad, 0.01)*aRandom.y*(0.36+0.64*sqrt(uKick));
                 vec3 p = aJetPos + vec3(cos(ang) * rad, y, sin(ang) * rad);
                 p.x += progress * progress * 0.08 * sin(uTime * 0.7 + aJetIndex * 1.3);
                 vec4 mv = modelViewMatrix * vec4(p, 1.0);
@@ -5220,7 +5216,7 @@ function buildHeroSkeleton122(hp) {
                 vec3 colTip = vec3(0.36, 0.04, 0.02); // багровая дымная вершина
                 vec3 col = mix(colMid, colTip, smoothstep(0.25, 0.95, vProgress));
                 col = mix(colCore, col, smoothstep(0.02, 0.22, vProgress));
-                float alpha = body * (1.0 - smoothstep(0.62, 1.0, vProgress)) * vIntensity * vFade;
+                float alpha = 0.42 * body * (1.0 - smoothstep(0.62, 1.0, vProgress)) * vIntensity * vFade;
                 gl_FragColor = vec4(col * 1.4, alpha);
                 #include <tonemapping_fragment>
                 #include <colorspace_fragment>
@@ -5261,12 +5257,8 @@ function buildHeroSkeleton122(hp) {
                 uniform float uTime, uKick, uSnare, uRealBeat, uScale; uniform vec3 uCamPos;
                 varying float vProgress; varying float vIntensity; varying vec3 vRand; varying float vFade;
                 void main(){
-                  float ct = mod(uTime - aJetIndex * 0.14, 2.5); // v7.21: тот же цикл 2.5 с, что у пламени
-                  float sI = smoothstep(0.75, 0.85, ct) * (1.0 - smoothstep(1.30, 1.80, ct)); // дымовой залп следом за огненным
-                  sI = max(sI, smoothstep(1.90, 1.95, ct) * (1.0 - smoothstep(2.20, 2.45, ct)));
-                  float beatP = uRealBeat * clamp(uKick * 1.3 + uSnare * 0.6, 0.0, 1.0); // дым тоже в бит/хуки
-                  float inten = clamp(sI * (0.5 + 0.7 * beatP), 0.0, 1.0);
-                  float jetH = 3.6 * (0.8 + 0.35 * beatP);
+          float inten = uKick * 0.72;
+          float jetH = 3.2 + uRealBeat + 0.55*uSnare;
                   float progress = fract(uTime * 0.9 + aLifeOffset);
                   float y = pow(progress, 0.55) * jetH;
                   float ang = aRandom.x * 6.28318 + uTime * (0.6 + aRandom.y * 1.2) * (aRandom.z > 0.5 ? 1.0 : -1.0);
@@ -5652,12 +5644,29 @@ function buildHeroSkeleton122(hp) {
     updateCrowd(0);
   }
   /* исполнитель на сцене: ходит по подиуму, читает в микрофон, качает рукой в такт */
-  function updatePerformer() { // патч50: аудиореактивная хореография артиста (uKick/uSnare/uMid + roaming по сцене)
+  function stageCues(g) {
+    const age=(g.time??0)-g.last, phase=g.phase, pi=Math.PI;
+    const drive=g.drive*Math.exp(-4*Math.max(0,age-1.22*g.period));
+    const pulse=offset=>0.5+0.5*Math.cos(2*pi*(phase-offset));
+    const accent=0.5+0.5*Math.cos(pi*phase/2);
+    const strength=.78+.22*accent;
+    const hit=Math.max(g.kick,drive*pulse(0)**3*0.86);
+    const fire=Math.min(1,strength*Math.max(g.kick,drive*pulse(0)**6));
+    return {drive,phase,accent,hit,fire,
+      smoke:drive*(.25+.75*pulse(.26)),
+      sway:drive*Math.sin(pi*phase+.45),
+      shoulder:drive*pulse(-.035)**1.35,
+      elbow:drive*pulse(.025)**1.7,
+      wrist:drive*pulse(.085)**2,
+      nod:drive*pulse(.09)**2};
+  }
+
+  function updatePerformer(cues=stageCues(groove)) {
     if (!performerGrp || !performerArms) return;
     const t = elapsed;
     const ud = performerGrp.userData || (performerGrp.userData = {});
     const dt = ud.lastT === undefined ? 0.016 : Math.min(0.05, Math.max(0.001, t - ud.lastT)); ud.lastT = t;
-    const kick = beatBass || 0, snr = beatSnare || 0, mid = beatMid || 0;
+    const kick=cues.hit, snr=groove.clap, mid=(beatMid||0)*cues.drive;
     const damp50 = (a, b, l) => a + (b - a) * (1 - Math.exp(-l * dt));
     ud.dropF = damp50(ud.dropF || 0, kick > 0.65 ? 1 : 0, 5); // дроп: выход к авансцене
     const stepK = 0; // патч72: боковых перескоков на снейр больше нет — стоит на месте и качает, ходит только по вейпоинтам сцены
@@ -5698,23 +5707,21 @@ function buildHeroSkeleton122(hp) {
       const yawOff60 = Math.max(-0.61, Math.min(0.61, Math.atan2(Math.sin(yawMove58 - yawCrowd58), Math.cos(yawMove58 - yawCrowd58)))); // патч60: жёсткий кламп ±35° от зала, кратчайшая дуга — без кручения через ±π
       performerGrp.rotation.y = yawCrowd58 + yawOff60 * (ud.moveW58 || 0);
     } else performerGrp.rotation.y = Math.PI + faceTurn * 0.7 + (ud.dropF || 0) * Math.sin(t * 0.9) * 0.12;
-    performerGrp.rotation.z = Math.sin(t * 6.3) * 0.035 + kick * 0.02;
-    performerGrp.rotation.x = 0.03 + kick * 0.05; // патч68: основной кивок — в upperG (пивот талии), рут лишь слегка
-    if (performerTorsoM) { const brH = 1 + Math.sin(t * 1.15) * 0.013 + kick * 0.01; performerTorsoM.scale.set(brH, 1, brH); } // патч71: радиусы в геометрии, дыхание — чистый brH
-    // [5] Music Groove (патч70): каналы kSm/k1/k2 + uBeatPhase с трекингом темпа
-    const kickT69 = Math.max(0, Math.min(1, (kick - 0.06) / 0.94)); // патч71: threshold + peak-normalize сырого uKick (анти-дребезг)
-    ud.kickSm68 = damp50(ud.kickSm68 || 0, kickT69, 16); // патч68: быстрый сглаженный uKick для таза/коленей/корпуса
-    ud.k1_69 = damp50(ud.k1_69 || 0, kickT69, 20); ud.k2_69 = damp50(ud.k2_69 || 0, ud.k1_69, 12); // патч69+71: волна таз→грудь→голова (лаг-1 от нормализованного кика)
-    if (kick > 0.55 && !ud.kickHi69) { ud.kickHi69 = true; if (ud.lastKickT69) ud.bpm69 = damp50(ud.bpm69 || 120, Math.max(70, Math.min(180, 60 / Math.max(0.2, t - ud.lastKickT69))), 2); ud.lastKickT69 = t; } // патч70: BPM по пикам uKick, фолбэк 120
-    if (kick < 0.3) ud.kickHi69 = false;
-    ud.beatPhase69 = (ud.beatPhase69 || 0) + dt * (ud.bpm69 || 120) / 60; // патч70: uBeatPhase — непрерывная фаза между ударами
-    const wave68 = Math.max(0, snr - 0.55) / 0.45; // патч68: пик снейра — общий для корпуса и правой руки
-    if (ud.pelvisP) { ud.pelvisP.position.y = 0.875 - ud.kickSm68 * 0.10; ud.pelvisP.position.z = -ud.kickSm68 * 0.04; } // патч68+77: таз вниз и чуть назад на uKick
+    const breath=Math.sin(t*1.65), sway=cues.sway;
+    performerGrp.rotation.z=.012*sway;
+    performerGrp.rotation.x=.022+.012*kick;
+    if(performerTorsoM) performerTorsoM.scale.set(1+.009*breath,1,1+.018*breath);
+    ud.kickSm68=damp50(ud.kickSm68||0,kick,24);
+    ud.k1_69=cues.shoulder;
+    ud.k2_69=cues.nod;
+    ud.beatPhase69=cues.phase;
+    if(ud.pelvisP) ud.pelvisP.rotation.y=-.065*sway;
     if (ud.upperG) { // патч68: Full-Body Groove — пивот талии: pitch на uKick, yaw корпуса по направлению шага и на фланг снейра
       ud.headSm68 = damp50(ud.headSm68 || 0, ud.spdSm > 0.12 ? Math.atan2(vel58x, -vel58z) : (ud.headSm68 || 0), 4);
       const walkYaw68 = (ud.spdSm > 0.12 ? Math.max(-0.38, Math.min(0.38, ud.headSm68)) * Math.min(1, ud.spdSm / 0.7) : 0);
-      ud.torsoYaw68 = damp50(ud.torsoYaw68 || 0, walkYaw68 + wave68 * 0.44 * (ud.stepDir || 1), 5); // патч69: полупрофиль ±25° на пиках снейра
-      ud.upperG.rotation.set(0.02 + (ud.k1_69 || 0) * 0.08 + Math.sin((ud.beatPhase69 || 0) * 6.2831) * 0.012 - (ud.moveBlend92 || 0) * 0.10, Math.max(-0.38, Math.min(0.38, ud.torsoYaw68)), Math.sin(t * 6.3) * 0.02 - performerGrp.rotation.z); // патч69+75: грудь — волна лаг-1 + фаза бита; yaw корпуса ±0.55 (с юбкой на тазу бёдра не выходят)
+      ud.torsoYaw68=damp50(ud.torsoYaw68||0,walkYaw68+.115*sway+.12*cues.shoulder,12);
+      ud.upperG.rotation.set(.035+.104*ud.kickSm68+.014*breath-(ud.moveBlend92||0)*.10,
+        Math.max(-.38,Math.min(.38,ud.torsoYaw68)),.055*sway+.026*cues.shoulder);
     }
     // [4] Locomotion (патч70)
     if (performerLegs && performerLegs.length === 2) { // патч68: Knee & Hip Bounce на uKick + степ-цикл от скорости движения (фаза/направление — heading)
@@ -5732,9 +5739,9 @@ function buildHeroSkeleton122(hp) {
       const horizS92 = Math.hypot(sdS92 * 0.025 + offSX92, offSZ92);
       let hipY92 = HS_92 + Math.sqrt(Math.max(LT_92 * LT_92 - horizS92 * horizS92, 0.02)); // патч92: высота таза по вертикальному пролёту опорной ноги
       hipY92 = Math.max(hipY92, HS_92 + Math.sqrt(LT_92 * LT_92 - 0.000625) - 0.065); // патч92: кап просадки таза 0.065 м
-      hipY92 -= (1 - mb92) * (ud.kickSm68 || 0) * 0.035; // патч92: в стойке колени подкачивают на кик просадкой таза, стопы при этом на полу
+      hipY92 -= (1 - mb92) * (ud.kickSm68 || 0) * 0.056; // патч92: в стойке колени подкачивают на кик просадкой таза, стопы при этом на полу
       ud.hipY92 = damp50(ud.hipY92 === undefined ? hipY92 : ud.hipY92, hipY92, 10);
-      performerGrp.position.y = 1.1 + (ud.hipY92 - 0.95) + Math.abs(Math.sin(t * 6.3)) * 0.015 * (1 - mb92); // патч92: рут по высоте таза; баунс только в стойке
+      performerGrp.position.y=1.1+(ud.hipY92-.95);
       const rootPitch92 = performerGrp.rotation.x, rootRoll92 = performerGrp.rotation.z; // патч92: компенсация питча/крена рута в бёдрах (ноль-слип в мире)
       for (let li92 = 0; li92 < 2; li92++) {
         const sd92 = li92 === 0 ? -1 : 1;
@@ -5766,10 +5773,11 @@ function buildHeroSkeleton122(hp) {
       performerArms.l.sh.rotation.set(-1.2418 + mid * 0.04 * Math.sin(t * 9.0), -0.1334, 0.2133); // патч110: IK113 — разворот кисти на pi вокруг вала, локоть на 45мм ниже и наружу; было патч102: плечо под фронтальный grip (IK-аудит103, в клампе патча71); было патч84 (-1.15,-0.02,-0.05) // патч84: поза по силуэту image-309 (FK-аудит84) // патч71: анатомич. левое плечо опущено вдоль корпуса (FK зеркально, капсюль у левого угла рта)
       performerArms.l.el.rotation.set(-2.6025 + mid * 0.06 * Math.sin(t * 7.3 + 1.0), -0.9005, -0.3909); // патч110: IK113 (локоть ниже); было патч102: локоть под фронтальный grip (IK-аудит103) // патч101: запястье на grip-точке вала (IK-аудит101, в клампе патча71) // патч84: предплечье вертикально, локоть внизу // патч82: доводка elY/elZ под утопленное плечо // патч71: локоть прижат, предплечье поднято — микрофон сбоку/снизу от рта (~35°)
       if (performerArms.l.hand) performerArms.l.hand.rotation.set(-1.5976, 2.3458, -0.9011); // патч102: база кисти (IK113: кисть развёрнута, сгиб запястья 31гр вместо 145гр; AIK-аудит103; grip-фрейм строится от вала — позиция ладони точна независимо от этой базы)
-      const wave = wave68; // патч68: общий пик снейра (корпус уже развернуло выше)
-      performerArms.r.sh.rotation.set(-0.70 - (ud.k1_69 || 0) * 0.32 - wave * 0.38, 0, -0.16 - wave * 0.80); // патч71: анатомич. правое плечо (сторона −x): отвод наружу — отрицательный z
-      performerArms.r.el.rotation.set(-0.96 + (ud.k1_69 || 0) * 0.66 + wave * 0.30 + Math.sin((ud.beatPhase69 || 0) * 6.2831) * 0.05 * (1 - (ud.k1_69 || 0)), 0, -0.06); // патч69+70: локоть ~55° в базе, жим на k1, между ударами — движение по uBeatPhase
-      if (performerArms.r.hand) performerArms.r.hand.rotation.set(-0.30 - (ud.k2_69 || 0) * 0.55, Math.PI, 0); // патч69: кисть с задержкой ~50 мс дорабатывает вниз (follow-through)
+      const right=performerArms.r, energy=cues.drive, reach=cues.accent*energy;
+      right.sh.rotation.set(-.42-.73*energy-.15*reach+.67*cues.shoulder+.04*breath,
+        -.12*energy-.11*sway,-.17-.26*reach-.08*sway);
+      right.el.rotation.set(-.69-.39*energy+.57*cues.elbow,0,-.07-.09*reach);
+      if(right.hand) right.hand.rotation.set(-.19-.26*energy+.81*cues.wrist,Math.PI,.15*sway);
       { const cl71 = (v, a, b) => Math.max(a, Math.min(b, v)); // патч71: Joint Constraints — плечо/локоть/запястье в анатомических пределах
         performerArms.l.sh.rotation.set(cl71(performerArms.l.sh.rotation.x, -1.45, 0.3), cl71(performerArms.l.sh.rotation.y, -0.8, 0.8), cl71(performerArms.l.sh.rotation.z, -1.2, 1.2));
         performerArms.r.sh.rotation.set(cl71(performerArms.r.sh.rotation.x, -1.6, 0.3), cl71(performerArms.r.sh.rotation.y, -0.9, 0.9), cl71(performerArms.r.sh.rotation.z, -1.3, 1.3));
@@ -5788,7 +5796,10 @@ function buildHeroSkeleton122(hp) {
         if (!ud.goatee117) performerHead.traverse(ch117 => { if (ch117.userData && ch117.userData.isGoatee117) ud.goatee117 = ch117; }); // патч117: бородка находит свои меши
         if (ud.goatee117) ud.goatee117.position.y = -ud.mouthEnv69 * 0.004; // патч117: усы/бородка движутся вместе с нижней губой
       }
-      performerHead.rotation.set(Math.max(-0.05, Math.min(0.72, 0.10 + (ud.k2_69 || 0) * 0.27 + Math.sin(t * 6.3 + 0.4) * 0.04)), Math.max(-0.55, Math.min(0.55, Math.sin(t * 0.9) * 0.3 - faceTurn * 0.5 - (ud.torsoYaw68 || 0) * 0.88)), Math.max(-0.18, Math.min(0.18, Math.sin(t * 0.9) * 0.05))); // патч69+70: финал волны (лаг-2); углы шеи ограничены pitch[-0.05..0.72] yaw±0.55 roll±0.18
+      const gaze=camera?Math.atan2(performerGrp.position.x-camera.position.x,performerGrp.position.z-camera.position.z):0;
+      ud.gaze=damp50(ud.gaze||0,Math.max(-.38,Math.min(.38,gaze)),3);
+      performerHead.rotation.set(.073+.168*cues.nod+.018*breath,
+        Math.max(-.46,Math.min(.46,ud.gaze*.55+.115*Math.sin(t*.85)-faceTurn*.5-(ud.torsoYaw68||0)*.72)),-.04*sway);
     }
     if (performerLegs && performerLegs.length === 2) { // патч70: [8] Ground Contact Solver — после всех поз
       if (!ud.tmpV69) ud.tmpV69 = new THREE.Vector3();
@@ -6080,7 +6091,9 @@ objectNormal = normalize(objectNormal);`)
   }
 function updateCrowd() {
     updateStageAudio();
-    updatePerformer();
+    const cues=stageCues(groove);
+    flameEnvGlobal=cues.fire;
+    updatePerformer(cues);
     const t = elapsed;
     const amp = 0.55 + audioLevelSm * 1.9;
     // патч32: частицы — в шейдере; оболочки, свет под ногами и плакаты — CPU-матрицы из тех же формул ходьбы
@@ -6096,26 +6109,22 @@ function updateCrowd() {
     }
     { // патч49: факелы — единый конверт 15-секундного цикла для толпы, сопел, земли и ковра (без PointLight)
       try {
-        const fct = ((t % 15) + 15) % 15;
-        const sstep49 = (a, b, x) => { const u = Math.min(1, Math.max(0, (x - a) / (b - a))); return u * u * (3 - 2 * u); };
-        const fEnv = Math.max(sstep49(0, 0.15, fct) * (1 - sstep49(1.3, 1.8, fct)), sstep49(7.0, 7.05, fct) * (1 - sstep49(7.2, 7.25, fct)), sstep49(7.6, 7.65, fct) * (1 - sstep49(7.8, 7.85, fct)), sstep49(8.2, 8.25, fct) * (1 - sstep49(8.4, 8.45, fct)));
-        const fBeat86 = ((beatSrcName === 'stage' || beatSrcName === 'gal') ? Math.min(1, beatBass * 1.25 + beatSnare * 0.4) : 0); // патч86: пламя и подсвет тоже под бит/хуки
-        const fEnvB = Math.min(1, fEnv * (0.85 + 0.35 * fBeat86));
+    const fEnvB=cues.fire;
         if (shellMat && shellMat.uniforms && shellMat.uniforms.uFlame) shellMat.uniforms.uFlame.value = fEnvB; // патч86: uFlameIntensity толпы в бит
-        flameEnvGlobal = fEnvB; // патч50+86: конверт факелов для контровоя артиста, в бит
+
         if (flamePtsMat) {
           flamePtsMat.uniforms.uTime.value = t;
-          flamePtsMat.uniforms.uKick.value = beatBass;
-          flamePtsMat.uniforms.uSnare.value = beatSnare; // патч86: снейр/хуки для пламени
-          flamePtsMat.uniforms.uRealBeat.value = (beatSrcName === 'stage' || beatSrcName === 'gal') ? 1 : 0; // кик-вспышки только от реального звука, не от fallback-бита
+      flamePtsMat.uniforms.uKick.value=cues.fire;
+      flamePtsMat.uniforms.uSnare.value=cues.accent;
+      flamePtsMat.uniforms.uRealBeat.value=cues.drive;
           if (camera && camera.position && flamePtsMat.uniforms.uCamPos.value && flamePtsMat.uniforms.uCamPos.value.copy) flamePtsMat.uniforms.uCamPos.value.copy(camera.position);
           if (camera && renderer && THREE.MathUtils && THREE.MathUtils.degToRad) { const dbhF = renderer.domElement.height || window.innerHeight; flamePtsMat.uniforms.uScale.value = dbhF / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5))); }
         }
         if (smokePtsMat) { // патч86: юниформы дымовых струй CO2
           smokePtsMat.uniforms.uTime.value = t;
-          smokePtsMat.uniforms.uKick.value = beatBass;
-          smokePtsMat.uniforms.uSnare.value = beatSnare;
-          smokePtsMat.uniforms.uRealBeat.value = (beatSrcName === 'stage' || beatSrcName === 'gal') ? 1 : 0;
+      smokePtsMat.uniforms.uKick.value=cues.smoke;
+      smokePtsMat.uniforms.uSnare.value=cues.accent;
+      smokePtsMat.uniforms.uRealBeat.value=cues.drive;
           if (camera && camera.position && smokePtsMat.uniforms.uCamPos.value && smokePtsMat.uniforms.uCamPos.value.copy) smokePtsMat.uniforms.uCamPos.value.copy(camera.position);
           if (camera && renderer && THREE.MathUtils && THREE.MathUtils.degToRad) { const dbhS86 = renderer.domElement.height || window.innerHeight; smokePtsMat.uniforms.uScale.value = dbhS86 / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5))); }
         }
@@ -6123,7 +6132,7 @@ function updateCrowd() {
         if (flameGlowMat) flameGlowMat.opacity = 0.10 + fEnvB * 0.42; // огненные блики на мокром асфальте у сопел
         if (runnerMatRef) runnerMatRef.emissiveIntensity = fEnvB * 0.09; // патч50+86: факелы на сцене — ковёр подсвечен у её кромки, в бит
         if (movingHeads91) movingHeads91.forEach((h91, i91) => { h91.rotation.y = Math.sin(t * 0.35 + i91 * 1.7) * 0.85; h91.rotation.x = -2.0 + Math.sin(t * 0.5 + i91 * 2.3) * 0.28; }); // патч91: moving-heads пан/тилт к собору; пульс конусов — clubLights по uKick/uSnare
-        if (ledScreenMat91) { ledScreenMat91.uniforms.uTime.value = t; ledScreenMat91.uniforms.uKick.value = beatBass; ledScreenMat91.uniforms.uMid.value = beatMid; ledScreenMat91.uniforms.uSnare.value = beatSnare; } // патч91: LED-экран в бит
+        if (ledScreenMat91) { ledScreenMat91.uniforms.uTime.value = t; ledScreenMat91.uniforms.uKick.value = cues.hit; ledScreenMat91.uniforms.uMid.value = beatMid; ledScreenMat91.uniforms.uSnare.value = beatSnare; } // патч91: LED-экран в бит
         if (flagMat93) { flagMat93.uniforms.uTime.value = t; flagMat93.uniforms.uKick.value = groove.kick; flagMat93.uniforms.uMid.value = beatMid; flagMat93.uniforms.uSnare.value = groove.clap; flagMat93.uniforms.uFlame.value = flameEnvGlobal; } // патч93: флаги в бит
       } catch (e) { /* факелы не критичны */ }
     }
@@ -6135,20 +6144,7 @@ function updateCrowd() {
       if (camera && camera.position && shellMat.uniforms.uCamPos.value && shellMat.uniforms.uCamPos.value.copy) shellMat.uniforms.uCamPos.value.copy(camera.position);
     }
     poseAudience(t);
-    if (performerGrp) {
-      performerGrp.position.y = 1.1 + Math.abs(Math.sin(t * 1.35)) * 0.012 * (0.5 + audioLevelSm);
-      performerGrp.rotation.z = Math.sin(t * 1.35) * 0.025 * (0.4 + audioLevelSm * 1.4);
-      if (performerHead && camera && camera.position && performerGrp) {
-        performerHead.rotation.x = Math.sin(t * 2.1) * 0.06 * (0.3 + audioLevelSm * 1.6);
-        const wantYawP = Math.atan2(camera.position.x - performerGrp.position.x, camera.position.z - performerGrp.position.z);
-        let dYawP = wantYawP - Math.PI;
-        while (dYawP > Math.PI) dYawP -= Math.PI * 2;
-        while (dYawP < -Math.PI) dYawP += Math.PI * 2;
-        const targetYawP = clamp(dYawP, -0.55, 0.55);
-        performerHead.rotation.y = (performerHead.userData.hy || 0) + (targetYawP - (performerHead.userData.hy || 0)) * 0.08;
-        performerHead.userData.hy = performerHead.rotation.y;
-      }
-    }
+
   }
     /* плановое отражение воды набережной: зеркальная камера + oblique clipping + проективная текстура */
   function setupPlanarReflection() {
