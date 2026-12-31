@@ -75,6 +75,14 @@ v7.7 (прод: обрезка HUD + экран загрузки, по скри�
 (логотип AMWAPOSOL + спиннер + статус; watchdog-текст на 7с), снимается в gallery.js после первого
 кадра (loop._ldHidden) и в catch при недоступном WebGL (там показывается #gal-nogl).
 ДЕПЛОЙ v7.7: заменить ТРИ файла — posolosop/index.html, posolosop/styles.css, posolosop/js/gallery.js + Redeploy.
+v7.8 (слабые ноутбуки лагали на ultra, по жалобе владельца): авто-детект тира железа (GPU-строка
+WEBGL_debug_renderer_info + hardwareConcurrency + deviceMemory). low (Intel HD/UHD, Iris Plus,
+SwiftShader, Mali/Adreno3-4, <=4 ядер или <=3ГБ): пресет mobile, старт dynScale 0.75 без поста,
+толпа LOD 1300 tris, отражение выкл. mid (<=6 ядер/<=5ГБ, Iris Xe): пресет high, толпа 2400,
+отражение выкл. high: ultra как был (толпа 4200). Лестница adaptiveStep дополнена: dynRefl (вторая
+отрисовка всей сцены) и одноразовая авто-деградация геометрии толпы x0.55 при FPS<42 после всех
+ступеней. Диагностика: window.__perfTier122 {tier,gpu,cores,mem}. Ручной выбор качества в настройках
+по-прежнему возможен. Проверка: headless SwiftShader (low) — лоадер снят, gal-nogl скрыт.
 
 ПОКАЗ: /home/user/hero_v7_show.html (копия hero122_show.html)
   ?view=full|front|side|back|close|face|hand|sign|feet|ribs|pelvis|knee&kick=&snare=

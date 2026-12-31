@@ -31,6 +31,8 @@
     const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
     const small = Math.min(window.screen && screen.width || 999, window.screen && screen.height || 999) < 820;
     if (coarse && small) return 'mobile';
+    if (perfTier122 === 'low') return 'mobile'; // v7.8
+    if (perfTier122 === 'mid') return 'high';
     if ((navigator.hardwareConcurrency || 4) >= 8) return 'ultra';
     return 'high';
   }
@@ -38,7 +40,22 @@
   try { quality = localStorage.getItem('gal_quality3') || 'auto'; } catch (e) { /* ignore */ }
   if (['full', 'lite'].indexOf(quality) >= 0) quality = quality === 'lite' ? 'mobile' : 'auto';
   if (['ultra', 'high', 'mobile', 'auto'].indexOf(quality) < 0) quality = 'auto';
-  let effectiveQuality = 'ultra';
+  const perfTier122 = (() => { // патч122 v7.8: тир железа — слабый ноутбук не должен стартовать на ultra
+    try {
+      const cores = navigator.hardwareConcurrency || 4;
+      const mem = navigator.deviceMemory || 8;
+      let gpu = '';
+      try { const gl = document.createElement('canvas').getContext('webgl2') || document.createElement('canvas').getContext('webgl'); if (gl) { const dbg = gl.getExtension('WEBGL_debug_renderer_info'); if (dbg) gpu = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || ''); } } catch (e) {}
+      const weakGpu = /swiftshader|llvmpipe|software|basic render|intel[^)]*hd graphics|intel[^)]*uhd graphics [46]|intel.*iris.*plus|mali-|adreno [34]\d\d|powervr|videocore/i.test(gpu);
+      const coarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+      let tier = 'high';
+      if (weakGpu || cores <= 4 || mem <= 3) tier = 'low'; else if (cores <= 6 || mem <= 5) tier = 'mid';
+      if (coarse && tier === 'high') tier = 'mid';
+      try { window.__perfTier122 = { tier: tier, gpu: gpu, cores: cores, mem: mem }; } catch (e) {}
+      return tier;
+    } catch (e) { return 'high'; }
+  })();
+  let effectiveQuality = perfTier122 === 'low' ? 'mobile' : 'ultra';
   let capDprMoving = false;
   const mobileLite = (() => { try { return !!((window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || window.innerWidth < 820); } catch (e) { return false; } })(); // патч52: облегчённый мобильный профиль // патч33: pixelRatio 1.5 только пока камера едет // патч28: максимум графики по выбору владельца; адаптивная защита в adaptiveStep сохранена
   let running = false, raf = null, lastT = 0, elapsed = 0;
@@ -51,7 +68,7 @@
   const pointers = new Map();
   let pinchDist = 0;
   let audioLevelSm = 0;
-  let qualityState = { dynScale: 1, dynPost: true, dynShadows: true, fpsEma: 60, adaptTimer: 0 };
+  let qualityState = { dynScale: perfTier122 === 'low' ? 0.75 : 1, dynPost: perfTier122 === 'low' ? false : true, dynShadows: true, dynRefl: perfTier122 !== 'low', fpsEma: 60, adaptTimer: 0 }; // v7.8: dynRefl — плановое отражение сцены (вторая отрисовка)
   /* ================= экспонаты ================= */
   function playsOf(r) { const m = /(\d+)\s+прослуш/.exec(r.desc || ''); return m ? Number(m[1]) : 0; }
   // Слоты стен пещеры и городских билбордов: та же сетка зашита в кабинете владельца (placement экспоната).
@@ -5189,7 +5206,7 @@ function buildHeroSkeleton122(hp) {
     }
     try { // патч122 v7.0: герой v7 на ВСЕ слоты толпы — InstancedMesh на матрицах ghostMesh (общий instanceMatrix: ходоки двигаются синхронно)
       if (heroSkeleton122 && ghostMesh && persons && persons.length) {
-        const lodGeo122 = decimateHero122(heroSkeleton122.mesh.geometry, 4200); // v7.1 crowd LOD: защищённые фичи (фактически ~3986 tris, замер в Node/браузере)
+        const lodGeo122 = decimateHero122(heroSkeleton122.mesh.geometry, perfTier122 === 'low' ? 1300 : perfTier122 === 'mid' ? 2400 : 4200); // v7.1 crowd LOD: защищённые фичи (фактически ~3986 tris, замер в Node/браузере)
         const seedArr122 = new Float32Array(persons.length);
         for (let i = 0; i < persons.length; i++) { const sv = (i + 1) * 0.61803398875; seedArr122[i] = sv - Math.floor(sv); }
         lodGeo122.setAttribute('aSeed', new THREE.InstancedBufferAttribute(seedArr122, 1));
@@ -5221,6 +5238,7 @@ function buildHeroSkeleton122(hp) {
         ghostMesh.visible = false;
         window.__heroCrowd122 = { count: persons.length, lodTris: Math.round(lodGeo122.index.count / 3), lodVerts: lodGeo122.attributes.position.count };
         window.__heroCrowdMesh122 = heroCrowd122;
+        window.__decimateHero122 = decimateHero122; window.__heroCrowdSeeds122 = seedArr122; // v7.8 доступ для авто-деградации по FPS
       }
     } catch (e) { try { window.__heroCrowdErr122 = String((e && e.stack) || e).slice(0, 400); } catch (e2) {} }
     updateCrowd(0);
@@ -5819,6 +5837,7 @@ function updateCrowd() {
   }
   function updatePlanarReflection() {
     if (!reflRT || !reflCam || !waterMat || !waterMesh || !camera || !renderer) return;
+    if (qualityState.dynRefl === false) { if (waterMat.uniforms.uUseRefl) waterMat.uniforms.uUseRefl.value = 0; return; } // v7.8
     try {
       const nearWater = camera.position.z > 116 && camera.position.z < 174 && Math.abs(camera.position.y) < 9;
       if (effectiveQuality === 'mobile' || !nearWater || cityFactor(camera.position.z) < 0.15) {
@@ -6880,6 +6899,7 @@ function updateBeatAudio(dt) {
     qualityState.dynScale = 1;
     qualityState.dynPost = true;
     qualityState.dynShadows = true;
+    qualityState.dynRefl = perfTier122 !== 'low'; // v7.8 (mid/low стартуют без отражения — см. initThree override)
     const wantShadow = !mobileLite && P.shadows && qualityState.dynShadows; // патч52: на мобильных shadowmap выключен (контактные пятна и AO остаются)
     if (renderer.shadowMap.enabled !== wantShadow) {
       renderer.shadowMap.enabled = wantShadow;
@@ -6913,7 +6933,12 @@ function updateBeatAudio(dt) {
         renderer.shadowMap.enabled = false;
         if (keyLight) keyLight.castShadow = false;
         scene.traverse(o => { if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => { m.needsUpdate = true; }); });
-      } else if (qualityState.dynPost) { qualityState.dynPost = false; applyRenderMode(); resize(); }
+      } else if (qualityState.dynRefl !== false) { qualityState.dynRefl = false; } // v7.8: отражение — целый второй рендер сцены
+      else if (qualityState.dynPost) { qualityState.dynPost = false; applyRenderMode(); resize(); }
+      else if (window.__heroCrowdMesh122 && window.__decimateHero122 && window.__heroSkeleton && !qualityState._crowdDegraded) {
+        qualityState._crowdDegraded = true; // v7.8: FPS не поднялся ничем — режешь толпу (один раз)
+        try { const cm = window.__heroCrowdMesh122; const curT = Math.round(cm.geometry.index.count / 3); const ng = window.__decimateHero122(window.__heroSkeleton.mesh.geometry, Math.max(800, Math.round(curT * 0.55))); if (window.__heroCrowdSeeds122) ng.setAttribute('aSeed', new THREE.InstancedBufferAttribute(window.__heroCrowdSeeds122, 1)); const og = cm.geometry; cm.geometry = ng; og.dispose(); } catch (e) {}
+      }
     } else if (fps > 57 && qualityState.dynScale < 1) {
       qualityState.dynScale = Math.min(1, qualityState.dynScale * 1.08);
       resize();
@@ -7010,6 +7035,8 @@ function updateBeatAudio(dt) {
       cam.yaw += pp.yaw; cam.pitch += pp.pitch;
     }
     applyQuality(effectiveQuality);
+    if (perfTier122 === 'low') { qualityState.dynScale = 0.75; qualityState.dynPost = false; qualityState.dynRefl = false; applyRenderMode(); resize(); } // v7.8 слабый GPU/ЦП
+    else if (perfTier122 === 'mid') { qualityState.dynRefl = false; } // v7.8 средний: без второй отрисовки сцены в отражение
     const pp0 = pathPoseAt(scrollS);
     camera.position.copy(pp0.pos);
     camera.quaternion.setFromEuler(_e1.set(cam.pitch + (mode === 'scroll' ? pp0.pitch : 0), Math.PI + (mode === 'scroll' ? pp0.yaw + cam.yaw : cam.yaw), 0, 'YXZ'));
