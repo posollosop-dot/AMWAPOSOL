@@ -3638,7 +3638,7 @@ function buildHeroSkeleton122(hp) {
     /* --- исполнитель: нейтральный плейсхолдер до получения фотографий пользователя --- */
     (function performer() {
       performerGrp = new THREE.Group();
-      performerGrp.position.set(axisX, 1.1, 99.2);
+      performerGrp.position.set(axisX, 1.1, 93.2);
       performerBaseX = axisX;
       performerGrp.rotation.y = Math.PI;
       cityGroup.add(performerGrp);
@@ -4278,8 +4278,8 @@ function buildHeroSkeleton122(hp) {
       const persons = [];
       { // v7.11: толпа только перед сценой — ровно 200 слотов равномерной сеткой; ряды вдоль дорожки (фаны у ковра) и городские ходоки убраны по заказу владельца
         const frontSlots111 = [];
-        for (let z = 89.8; z < 94.9; z += 0.5) { // v7.12: перед новой позицией сцены
-          for (let xo = -11; xo <= 11; xo += 0.5) {
+        for (let z = 84.8; z < 89.9; z += 0.5) { // v7.12: перед новой позицией сцены
+          for (let xo = -9; xo <= 9; xo += 0.5) {
             if (Math.abs(xo) < 1.15) continue; // центральный проход камеры к сцене
             frontSlots111.push({ xo: xo, z: z });
           }
@@ -4299,7 +4299,7 @@ function buildHeroSkeleton122(hp) {
         }
       }
       // патч90: stageExclusionBox по ТЗ — вся сцена (подиум+боковые крылья/динамики+фермы+экранный блок), expand 1.2 м; толпа внутри — за барьер
-      const stageBox90 = { minX: axisX - 13.1, maxX: axisX + 13.1, minZ: 93.6, maxZ: 105.9 }; // union деки(±8.5, 162.75..171.25) + экранного блока + боковых ящиков (z от 161.8) + динамиков (±11.9) + ферм, expandByScalar(1.2) вручную — без union(): в jsdom-стабе THREE его нет
+      const stageBox90 = { minX: axisX - 13.1, maxX: axisX + 13.1, minZ: 87.6, maxZ: 99.9 }; // union деки(±8.5, 162.75..171.25) + экранного блока + боковых ящиков (z от 161.8) + динамиков (±11.9) + ферм, expandByScalar(1.2) вручную — без union(): в jsdom-стабе THREE его нет
       let stageExclusionBox = null;
       try { stageExclusionBox = new THREE.Box3(new THREE.Vector3(stageBox90.minX, -1.2, stageBox90.minZ), new THREE.Vector3(stageBox90.maxX, 10.15, stageBox90.maxZ)); } catch (e90) { stageExclusionBox = null; } // Box3 по ТЗ для справки; тесты ниже — по числам stageBox90
       const barrierZ90 = stageBox90.minZ - 0.35; // линия барьера перед сценой со стороны зала (наши оси: зал при z меньше фронта)
@@ -4322,7 +4322,7 @@ function buildHeroSkeleton122(hp) {
       flagHosts93 = [];
       try {
         const flagSlots93 = [];
-        for (let fi93 = 0; fi93 < 75; fi93++) { const zt93 = 91.5 - fi93 * 1.12; const xt93 = sectionAt(zt93).cx + (fi93 % 2 ? -1 : 1) * (3.4 + (fi93 % 3) * 0.55); if (Math.abs(xt93 - axisX) > 1.5) flagSlots93.push({ x: xt93, z: zt93 }); } // патч100: 75 флагов вдоль дорожки, центральные 3 м перед артистом свободны
+        for (let fi93 = 0; fi93 < 75; fi93++) { const zt93 = 85.5 - fi93 * 1.12; const xt93 = sectionAt(zt93).cx + (fi93 % 2 ? -1 : 1) * (3.4 + (fi93 % 3) * 0.55); if (Math.abs(xt93 - axisX) > 1.5) flagSlots93.push({ x: xt93, z: zt93 }); } // патч100: 75 флагов вдоль дорожки, центральные 3 м перед артистом свободны
         flagSlots93.forEach(sl93 => {
           let best93 = null, bd93 = 100.0; // патч94: радиус поиска хоста 10 м
           persons.forEach(p => { if ((p.v === 2 || p.v === 3) && p.flagIdx93 === undefined) { const dx93 = p.x - sl93.x, dz93 = p.z - sl93.z, dd93 = dx93 * dx93 + dz93 * dz93; if (dd93 < bd93) { bd93 = dd93; best93 = p; } } });
@@ -5063,7 +5063,7 @@ function buildHeroSkeleton122(hp) {
     try { // патч122 v3: heroSkeleton на фронт-ряду у красной дорожки — инспекционная точка перед батч-инстансингом в толпу
       const flagTex122 = new THREE.TextureLoader().load('media/posolosop/posoloson_backdrop.png'); flagTex122.colorSpace = THREE.SRGBColorSpace; flagTex122.anisotropy = 8; // v7.5 флаг владельца (как flagTex93)
       heroSkeleton122 = buildHeroSkeleton122({ makeCanvas, canvasTex, flagTexture: flagTex122 });
-      const frontRowZ122 = 93.15; // v7.12
+      const frontRowZ122 = 87.15; // v7.12
       heroSkeleton122.group.position.set(axisX + 1.6, 0, frontRowZ122);
       heroSkeleton122.group.rotation.y = 0; // лицом к сцене (+Z)
       cityGroup.add(heroSkeleton122.group);
@@ -5173,14 +5173,14 @@ function buildHeroSkeleton122(hp) {
       return g;
     }
     try { // патч122 v7.0: герой v7 на ВСЕ слоты толпы — InstancedMesh на матрицах ghostMesh (общий instanceMatrix: ходоки двигаются синхронно)
-      if (heroSkeleton122 && ghostMesh && persons && persons.length) {
+      if (heroSkeleton122 && ghostMesh && crowdPersons && crowdPersons.length) { // v7.13: persons вне области видимости — был ReferenceError, работала ghost-толпа
         const lodGeo122 = decimateHero122(heroSkeleton122.mesh.geometry, perfTier122 === 'low' ? 750 : perfTier122 === 'mid' ? 1800 : 4200); // v7.1 crowd LOD: защищённые фичи (фактически ~3986 tris, замер в Node/браузере)
-        const seedArr122 = new Float32Array(persons.length);
-        for (let i = 0; i < persons.length; i++) { const sv = (i + 1) * 0.61803398875; seedArr122[i] = sv - Math.floor(sv); }
+        const seedArr122 = new Float32Array(crowdPersons.length);
+        for (let i = 0; i < crowdPersons.length; i++) { const sv = (i + 1) * 0.61803398875; seedArr122[i] = sv - Math.floor(sv); }
         const CROWD_KEEP122 = 200; // v7.11: ровно 200 скелетов перед сценой; persons теперь только фронт (выборка = все)
-        const sel122 = []; const selSeed122 = new Float32Array(Math.min(CROWD_KEEP122, persons.length));
-        if (persons.length > CROWD_KEEP122) { const step122 = persons.length / CROWD_KEEP122; for (let k = 0; k < CROWD_KEEP122; k++) { const si122 = Math.min(persons.length - 1, Math.floor(k * step122)); sel122.push(si122); selSeed122[k] = seedArr122[si122]; } }
-        else { for (let i = 0; i < persons.length; i++) { sel122.push(i); selSeed122[i] = seedArr122[i]; } }
+        const sel122 = []; const selSeed122 = new Float32Array(Math.min(CROWD_KEEP122, crowdPersons.length));
+        if (crowdPersons.length > CROWD_KEEP122) { const step122 = crowdPersons.length / CROWD_KEEP122; for (let k = 0; k < CROWD_KEEP122; k++) { const si122 = Math.min(crowdPersons.length - 1, Math.floor(k * step122)); sel122.push(si122); selSeed122[k] = seedArr122[si122]; } }
+        else { for (let i = 0; i < crowdPersons.length; i++) { sel122.push(i); selSeed122[i] = seedArr122[i]; } }
         lodGeo122.setAttribute('aSeed', new THREE.InstancedBufferAttribute(selSeed122, 1));
         let crowdMat122 = heroSkeleton122.material; // v7.12: толпе — созданный скин героя (PBR-карты + groove), но БЕЗ глитч-анимации
         try {
@@ -5208,6 +5208,7 @@ function buildHeroSkeleton122(hp) {
             for (let _zi2122 = 0; _zi2122 < _zf122.length; _zi2122++) shader.fragmentShader = shader.fragmentShader.split(_zf122[_zi2122][0]).join(_zf122[_zi2122][1]);
           };
           crowdMat122.customProgramCacheKey = () => 'heroCrowdClean122';
+          try { const bm122 = heroSkeleton122.boneMaps; if (bm122 && bm122.map) { crowdMat122.emissiveMap = bm122.map; crowdMat122.emissive.setRGB(0.20, 0.185, 0.165); } crowdMat122.envMapIntensity = 1.15; } catch (e) {} // v7.13: кость читается и в темноте
         } catch (e) {}
         const heroCrowd122 = new THREE.InstancedMesh(lodGeo122, crowdMat122, sel122.length);
         heroCrowd122.frustumCulled = false; heroCrowd122.castShadow = false; heroCrowd122.receiveShadow = false;
@@ -5234,7 +5235,7 @@ function buildHeroSkeleton122(hp) {
           }
         } catch (e) {}
         ghostMesh.visible = false;
-        window.__heroCrowd122 = { count: sel122.length, totalPersons: persons.length, lodTris: Math.round(lodGeo122.index.count / 3), lodVerts: lodGeo122.attributes.position.count }; // v7.11: 200 перед сценой
+        window.__heroCrowd122 = { count: sel122.length, totalPersons: crowdPersons.length, lodTris: Math.round(lodGeo122.index.count / 3), lodVerts: lodGeo122.attributes.position.count }; // v7.11: 200 перед сценой
         window.__heroCrowdMesh122 = heroCrowd122;
         window.__decimateHero122 = decimateHero122; window.__heroCrowdSeeds122 = selSeed122; // v7.8 доступ для авто-деградации по FPS
         window.__crowdSel122 = sel122; window.__ghostMesh122 = ghostMesh; window.__glowMesh122 = glowMesh; try { glowMesh.count = sel122.length; } catch (e) {} // v7.10: свечение тоже только у оставленных 400
@@ -5256,9 +5257,9 @@ function buildHeroSkeleton122(hp) {
     // [2] Stage Position (патч72): стоит и качает на месте; раз в несколько секунд проходит в другую часть сцены, встаёт, потом — на другую сторону
     if (ud.wpT72 === undefined) { ud.wpT72 = 5; ud.wpX72 = 0; ud.wpZ72 = 0; }
     if (ud.xSm === undefined) ud.xSm = performerBaseX;
-    if (ud.zSm === undefined) ud.zSm = 99.2;
+    if (ud.zSm === undefined) ud.zSm = 93.2;
     ud.wpT72 -= dt;
-    if (ud.wpT72 <= 0 && Math.abs(ud.xSm - performerBaseX - ud.wpX72) < 0.3 && Math.abs(ud.zSm - 99.2 - ud.wpZ72) < 0.3) {
+    if (ud.wpT72 <= 0 && Math.abs(ud.xSm - performerBaseX - ud.wpX72) < 0.3 && Math.abs(ud.zSm - 93.2 - ud.wpZ72) < 0.3) {
       const side72 = ud.wpX72 <= 0 ? 1 : -1;
       ud.wpX72 = side72 * (1.3 + Math.random() * 1.8);
       ud.wpZ72 = (Math.random() * 2 - 1) * 0.9;
@@ -5266,9 +5267,9 @@ function buildHeroSkeleton122(hp) {
       ud.wpT72 = 6 + Math.random() * 4;
     }
     ud.xSm += Math.max(-0.85 * dt, Math.min(0.85 * dt, (performerBaseX + ud.wpX72 - ud.xSm) * dt * 4));
-    ud.zSm += Math.max(-0.55 * dt, Math.min(0.55 * dt, (99.2 + ud.wpZ72 - ud.zSm) * dt * 4));
+    ud.zSm += Math.max(-0.55 * dt, Math.min(0.55 * dt, (93.2 + ud.wpZ72 - ud.zSm) * dt * 4));
     ud.xSm = Math.max(performerBaseX - 3.5, Math.min(performerBaseX + 3.5, ud.xSm)); // патч72: предел X ±3.5 м сохранён
-    ud.zSm = Math.max(96.25, Math.min(103.15, ud.zSm)); // патч72: мировые границы Z сохранены
+    ud.zSm = Math.max(90.25, Math.min(97.15, ud.zSm)); // патч72: мировые границы Z сохранены
     performerGrp.position.x = ud.xSm;
     performerGrp.position.z = ud.zSm;
     performerGrp.position.y = 1.1 + Math.abs(Math.sin(t * 6.3)) * 0.015 + Math.max(0, snr - 0.7) * 0.04; // патч72: вертикальный подскок вдвое тише // патч70: рут не проседает на кик (groove — в тазе/коленях); контакт сторожит Ground Solver
@@ -5987,7 +5988,7 @@ function updateCrowd() {
         polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
       })));
       roadMesh.receiveShadow = true;
-      cityGroup.add(roadMesh);
+      roadMesh.visible = false; cityGroup.add(roadMesh); // v7.13: полоса тёмного асфальта читалась как дырка в полу
     }
     function addBuilding(side, z0, z1, hgt, brick, tint, front) {
       return; // v7.12: дома убраны по заказу владельца
@@ -6413,7 +6414,7 @@ function updateCrowd() {
     })();
     const _finKidN122 = cityGroup ? cityGroup.children.length : 0; // v7.12: сцена ближе к пещере (-67 м)
     buildFinale(maxAniso);
-    try { if (cityGroup) for (let _fi122 = _finKidN122; _fi122 < cityGroup.children.length; _fi122++) { const _fo122 = cityGroup.children[_fi122]; if (_fo122 && _fo122.position && _fo122.position.z > 140) _fo122.position.z -= 67; } } catch (e) {}
+    try { if (cityGroup) for (let _fi122 = _finKidN122; _fi122 < cityGroup.children.length; _fi122++) { const _fo122 = cityGroup.children[_fi122]; if (_fo122 && _fo122.position && _fo122.position.z > 140) _fo122.position.z -= 73; } } catch (e) {}
     buildRain(isMob);
     buildMist(isMob);
     buildCarpetPile();
@@ -6981,11 +6982,11 @@ function updateBeatAudio(dt) {
     _desPos = new THREE.Vector3(); _desQuat = new THREE.Quaternion();
     // маршрут камеры
     const pts = [];
-    for (let z = -2; z <= 99; z += 13) {
+    for (let z = -2; z <= 93; z += 13) {
       const sec = sectionAt(z);
       pts.push(new THREE.Vector3(sec.cx, EYE_Y + Math.sin(z * 0.09) * 0.3, z));
     }
-    pts.push(new THREE.Vector3(sectionAt(99).cx, EYE_Y + Math.sin(99 * 0.09) * 0.3, 99)); // v7.12: путь сокращён — сцена сразу у выхода из пещеры
+    pts.push(new THREE.Vector3(sectionAt(93).cx, EYE_Y + Math.sin(93 * 0.09) * 0.3, 93)); // v7.12: путь сокращён — сцена сразу у выхода из пещеры
     curve = new THREE.CatmullRomCurve3(pts, false, 'catmullrom', 0.5);
     curveLen = curve.getLength();
     curveSamples = curve.getSpacedPoints(300);
