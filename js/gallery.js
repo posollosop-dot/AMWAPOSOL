@@ -3245,17 +3245,17 @@ function buildHeroSkeleton122(hp) {
       cityGroup.add(cathedralGroup);
       const cathSpot = new THREE.SpotLight(0xffd9a8, 210, 170, 0.34, 0.5, 1.4);
       cathSpot.position.set(axisX - 18, 4, 168);
-      cathSpot.target.position.set(axisX, 62, 202);
+      cathSpot.target.position.set(axisX, 42, 202);
       cityGroup.add(cathSpot); cityGroup.add(cathSpot.target);
       clubLights.spots.push(cathSpot); cathSpot.userData.base = 210; cathSpot.userData.clubMix = 0.38; // патч47
       const cathSpot2 = new THREE.SpotLight(0xffe2b8, 170, 170, 0.34, 0.55, 1.4);
       cathSpot2.position.set(axisX + 18, 4, 168);
-      cathSpot2.target.position.set(axisX, 62, 202);
+      cathSpot2.target.position.set(axisX, 42, 202);
       cityGroup.add(cathSpot2); cityGroup.add(cathSpot2.target);
       clubLights.spots.push(cathSpot2); cathSpot2.userData.base = 170; cathSpot2.userData.clubMix = 0.38; // патч47
       const cathRim = new THREE.SpotLight(0xcfe0ff, 260, 220, 0.42, 0.6, 1.3);
       cathRim.position.set(axisX + 34, 64, 232);
-      cathRim.target.position.set(axisX, 58, 202);
+      cathRim.target.position.set(axisX, 38, 202);
       cityGroup.add(cathRim); cityGroup.add(cathRim.target);
       clubLights.spots.push(cathRim); cathRim.userData.base = 260; cathRim.userData.clubMix = 0.5; // патч47
       [-11, 0, 11].forEach(ux => {
@@ -3306,35 +3306,35 @@ function buildHeroSkeleton122(hp) {
       fbox(G, 54, 1.0, 46, 0, 0.5, 0, graniteMat);
       fbox(G, 50, 1.0, 42, 0, 1.5, 0, graniteMat);
       fbox(G, 46, 1.4, 38, 0, 2.7, 0, graniteMat);
-      fbox(G, 40, 25, 34, 0, 15.9, 0, cathStoneMat);
+      fbox(G, 40, 12, 34, 0, 10.9, 0, cathStoneMat); // v7.23: стена между фронтоном и куполами убрана
       fbox(G, 40.6, 3, 34.6, 0, 4.9, 0, graniteMat);
-      fbox(G, 41.6, 1.8, 35.6, 0, 29.3, 0, marbleMat);
-      fbox(G, 35, 8, 29, 0, 34.2, 0, cathStoneMat);
-      fbox(G, 36.4, 1.3, 30.4, 0, 38.85, 0, marbleMat);
+      fbox(G, 41.6, 1.8, 35.6, 0, 17.8, 0, marbleMat); // v7.23
+      // v7.23: верхний объём убран — купола сразу за треугольником
+      fbox(G, 30, 1.2, 26, 0, 19.3, 0, marbleMat); // v7.23 терраса барабана
       const drumBase = new THREE.Mesh(new THREE.CylinderGeometry(9.6, 9.9, 3, 8), cathStoneMat);
-      drumBase.position.set(0, 41.0, 0); drumBase.rotation.y = Math.PI / 8; drumBase.scale.set(1.22, 1, 1.22); // v7.21 шире барабан
+      drumBase.position.set(0, 20.5, 0); drumBase.rotation.y = Math.PI / 8; drumBase.scale.set(1.22, 1, 1.22); // v7.21 шире барабан
       drumBase.castShadow = true; G.add(drumBase);
       const drum = new THREE.Mesh(new THREE.CylinderGeometry(8.2, 8.6, 8.5, 28), cathStoneMat);
-      drum.position.set(0, 46.75, 0); drum.scale.set(1.3, 1.12, 1.3); drum.castShadow = true; G.add(drum); // v7.21 барабан шире под увеличенный купол
+      drum.position.set(0, 26.5, 0); drum.scale.set(1.3, 1.12, 1.3); drum.castShadow = true; G.add(drum); // v7.21 барабан шире под увеличенный купол
       const domeProfile = [[8.6, 0], [8.75, 1.0], [8.55, 2.6], [8.0, 4.6], [7.0, 6.8], [5.7, 8.8], [4.3, 10.6], [3.0, 12.0], [2.35, 13.0]]
         .map(p => new THREE.Vector2(p[0], p[1]));
       const dome = new THREE.Mesh(new THREE.LatheGeometry(domeProfile, 36), goldMat);
-      dome.position.set(0, 51.0, 0); dome.scale.set(1.38, 1.38, 1.38); dome.castShadow = true; G.add(dome); // v7.21 главный купол x1.38 — виден после колон и треугольника
+      dome.position.set(0, 31.5, 0); dome.scale.set(1.38, 1.38, 1.38); dome.castShadow = true; G.add(dome); // v7.21 главный купол x1.38 — виден после колон и треугольника
       const lantern = new THREE.Mesh(new THREE.CylinderGeometry(2.5, 2.7, 2.2, 16), marbleMat);
-      lantern.position.set(0, 70.0, 0); lantern.scale.set(1.3, 1.15, 1.3); G.add(lantern); // v7.21 фонарь на выросшем куполе
+      lantern.position.set(0, 50.4, 0); lantern.scale.set(1.3, 1.15, 1.3); G.add(lantern); // v7.21 фонарь на выросшем куполе
       const lantDome = new THREE.Mesh(new THREE.SphereGeometry(2.5, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2), goldMat);
-      lantDome.position.set(0, 71.1, 0); lantDome.scale.set(1.3, 1.55, 1.3); G.add(lantDome); // v7.21
-      fbox(G, 0.2, 4.2, 0.2, 0, 76.4, 0, goldMat); // v7.21
-      fbox(G, 2.2, 0.2, 0.2, 0, 77.0, 0, goldMat); // v7.21
+      lantDome.position.set(0, 51.5, 0); lantDome.scale.set(1.3, 1.55, 1.3); G.add(lantDome); // v7.21
+      fbox(G, 0.2, 4.2, 0.2, 0, 56.9, 0, goldMat); // v7.23
+      fbox(G, 2.2, 0.2, 0.2, 0, 57.5, 0, goldMat); // v7.23
       [[-14.3, -11.3], [14.3, -11.3], [-14.3, 11.3], [14.3, 11.3]].forEach(cn => {
         const d = new THREE.Mesh(new THREE.CylinderGeometry(3.3, 3.6, 3.6, 18), cathStoneMat);
-        d.position.set(cn[0], 41.6, cn[1]); d.castShadow = true; G.add(d);
+        d.position.set(cn[0], 20.8, cn[1]); d.castShadow = true; G.add(d);
         const sd = new THREE.Mesh(new THREE.LatheGeometry(domeProfile.map(p => new THREE.Vector2(p.x * 0.52, p.y * 0.52)), 24), goldMat);
-        sd.position.set(cn[0], 43.4, cn[1]); sd.castShadow = true; G.add(sd);
-        fbox(G, 0.12, 2.0, 0.12, cn[0], 51.4, cn[1], goldMat);
-        fbox(G, 1.1, 0.12, 0.12, cn[0], 51.9, cn[1], goldMat);
+        sd.position.set(cn[0], 22.6, cn[1]); sd.castShadow = true; G.add(sd);
+        fbox(G, 0.12, 2.0, 0.12, cn[0], 30.6, cn[1], goldMat); // v7.23
+        fbox(G, 1.1, 0.12, 0.12, cn[0], 31.1, cn[1], goldMat); // v7.23
       });
-      fbox(G, 36.6, 0.5, 30.6, 0, 39.75, 0, roofMat);
+      // v7.23 крыша убрана вместе со стеной
       /* колоннады и портики */
       const colGeo = new THREE.CylinderGeometry(0.85, 0.95, 11.5, 14);
       colGeo.translate(0, 5.75, 0);
@@ -3404,7 +3404,7 @@ function buildHeroSkeleton122(hp) {
       for (let z = -13.6; z <= 13.61; z += 2.3) { smallList.push([17.9, z]); smallList.push([-17.9, z]); }
       const smallMesh = new THREE.InstancedMesh(smallColGeo, marbleMat, Math.max(1, smallList.length));
       smallList.forEach((p, i) => {
-        dummy.position.set(p[0], 33.0, p[1]);
+        dummy.position.set(p[0], 19.8, p[1]);
         dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1);
         dummy.updateMatrix(); smallMesh.setMatrixAt(i, dummy.matrix);
       });
@@ -3415,20 +3415,20 @@ function buildHeroSkeleton122(hp) {
         const drumCols = new THREE.InstancedMesh(drumColGeo, cathGraniteMat, 16);
         for (let i = 0; i < 16; i++) {
           const a = (i / 16) * Math.PI * 2 + Math.PI / 16;
-          dummy.position.set(Math.sin(a) * 9.0, 47.6, Math.cos(a) * 9.0);
+          dummy.position.set(Math.sin(a) * 11.3, 27.4, Math.cos(a) * 11.3);
           dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
           drumCols.setMatrixAt(i, dummy.matrix);
         }
         drumCols.castShadow = true; G.add(drumCols);
-        const plat = new THREE.Mesh(new THREE.CylinderGeometry(10.0, 9.8, 0.6, 32), cathStoneMat);
-        plat.position.set(0, 50.9, 0); plat.castShadow = true; G.add(plat);
-        const balRing = new THREE.Mesh(new THREE.TorusGeometry(9.5, 0.20, 8, 40), cathStoneMat);
-        balRing.rotation.x = Math.PI / 2; balRing.position.set(0, 51.55, 0); G.add(balRing);
+        const plat = new THREE.Mesh(new THREE.CylinderGeometry(12.2, 12.0, 0.6, 32), cathStoneMat);
+        plat.position.set(0, 32.0, 0); plat.castShadow = true; G.add(plat);
+        const balRing = new THREE.Mesh(new THREE.TorusGeometry(11.8, 0.20, 8, 40), cathStoneMat);
+        balRing.rotation.x = Math.PI / 2; balRing.position.set(0, 32.6, 0); G.add(balRing);
         const balGeoS = new THREE.CylinderGeometry(0.07, 0.09, 0.95, 6);
         const bals = new THREE.InstancedMesh(balGeoS, cathStoneMat, 36);
         for (let i = 0; i < 36; i++) {
           const a = (i / 36) * Math.PI * 2;
-          dummy.position.set(Math.sin(a) * 9.5, 51.05, Math.cos(a) * 9.5);
+          dummy.position.set(Math.sin(a) * 11.8, 32.1, Math.cos(a) * 11.8);
           dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
           bals.setMatrixAt(i, dummy.matrix);
         }
@@ -3436,7 +3436,7 @@ function buildHeroSkeleton122(hp) {
         for (let i = 0; i < 12; i++) {
           const a = (i / 12) * Math.PI * 2 + Math.PI / 12;
           const st = new THREE.Group();
-          st.position.set(Math.sin(a) * 9.5, 51.2, Math.cos(a) * 9.5);
+          st.position.set(Math.sin(a) * 11.8, 32.3, Math.cos(a) * 11.8);
           st.rotation.y = a;
           const robe = new THREE.Mesh(new THREE.CylinderGeometry(0.20, 0.46, 1.7, 10), cathReliefMat); robe.position.y = 0.85; st.add(robe);
           const chest = new THREE.Mesh(new THREE.SphereGeometry(0.30, 10, 8), cathReliefMat); chest.position.y = 1.82; chest.scale.set(1, 1.15, 0.85); st.add(chest);
@@ -3454,12 +3454,12 @@ function buildHeroSkeleton122(hp) {
       const winL = [];
       for (let i = 0; i < 16; i++) {
         const a = (i / 16) * Math.PI * 2;
-        winL.push({ x: Math.sin(a) * 8.45, y: 47.5, z: Math.cos(a) * 8.45, ry: a, sx: 1.1, sy: 3.2, lit: i % 7 === 0 });
+        winL.push({ x: Math.sin(a) * 10.8, y: 27.3, z: Math.cos(a) * 10.8, ry: a, sx: 1.1, sy: 3.2, lit: i % 7 === 0 }); // v7.23
       }
       for (let wx = -14; wx <= 14.01; wx += 4) {
         winL.push({ x: wx, y: 13, z: -17.06, ry: Math.PI, sx: 1.6, sy: 5, lit: wx === -2 });
         winL.push({ x: wx, y: 13, z: 17.06, ry: 0, sx: 1.6, sy: 5, lit: false });
-        winL.push({ x: wx, y: 22.5, z: -17.06, ry: Math.PI, sx: 1.3, sy: 2.6, lit: false });
+        // v7.23: верхний ряд окон убран вместе со стеной
       }
       for (let wz = -12; wz <= 12.01; wz += 4) {
         winL.push({ x: -20.06, y: 13, z: wz, ry: -Math.PI / 2, sx: 1.6, sy: 5, lit: false });
@@ -3570,10 +3570,10 @@ function buildHeroSkeleton122(hp) {
           }`,
         extensions: { derivatives: true }
       });
-      const scr = new THREE.Mesh(new THREE.PlaneGeometry(13, 4.6), ledScreenMat91);
-      scr.position.set(0, 4.7, 4.35); scr.rotation.y = Math.PI;
+      const scr = new THREE.Mesh(new THREE.PlaneGeometry(16.4, 7.2), ledScreenMat91); // v7.23: LED-экран во всю ширину колоннады (между стойками ферм)
+      scr.position.set(0, 4.95, 4.35); scr.rotation.y = Math.PI;
       S.add(scr);
-      fbox(S, 13.5, 5.1, 0.3, 0, 4.7, 4.55, steel);
+      fbox(S, 16.9, 7.6, 0.3, 0, 4.95, 4.55, steel); // v7.23 корпус под большой экран
       [[-8, -3.8], [8, -3.8], [-8, 3.8], [8, 3.8]].forEach(cn => {
         fbox(S, 0.38, 8.6, 0.38, cn[0], 4.3, cn[1], steel);
       });
