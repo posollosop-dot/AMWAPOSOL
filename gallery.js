@@ -31,14 +31,31 @@
     const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
     const small = Math.min(window.screen && screen.width || 999, window.screen && screen.height || 999) < 820;
     if (coarse && small) return 'mobile';
-    if ((navigator.hardwareConcurrency || 4) >= 8) return 'ultra';
-    return 'high';
+    if (perfTier122 === 'low') return 'mobile'; // v7.8
+    if (perfTier122 === 'mid') return 'high';
+    return 'ultra'; // v7.18 MAX MODE: авто = всегда ultra
   }
   let quality = 'auto';
   try { quality = localStorage.getItem('gal_quality3') || 'auto'; } catch (e) { /* ignore */ }
   if (['full', 'lite'].indexOf(quality) >= 0) quality = quality === 'lite' ? 'mobile' : 'auto';
   if (['ultra', 'high', 'mobile', 'auto'].indexOf(quality) < 0) quality = 'auto';
-  let effectiveQuality = 'ultra';
+  const perfTier122 = (() => { // патч122 v7.8: тир железа — слабый ноутбук не должен стартовать на ultra
+    try {
+      const cores = navigator.hardwareConcurrency || 4;
+      const mem = navigator.deviceMemory || 8;
+      let gpu = '';
+      try { const gl = document.createElement('canvas').getContext('webgl2') || document.createElement('canvas').getContext('webgl'); if (gl) { const dbg = gl.getExtension('WEBGL_debug_renderer_info'); if (dbg) gpu = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || ''); } } catch (e) {}
+      const weakGpu = /swiftshader|llvmpipe|software|basic render|intel[^)]*hd graphics|intel[^)]*uhd graphics [46]|intel.*iris.*plus|mali-|adreno [34]\d\d|powervr|videocore/i.test(gpu);
+      const coarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+      let tier = 'high';
+      if (weakGpu || cores <= 4 || mem <= 3) tier = 'low'; else if (cores <= 6 || mem <= 5) tier = 'mid';
+      if (coarse && tier === 'high') tier = 'mid';
+      const detectedTier122 = tier; tier = 'high'; // v7.18 MAX MODE: железо считаем мощным без ограничений; реальный детект сохранён в detected
+      try { window.__perfTier122 = { tier: tier, detected: detectedTier122, gpu: gpu, cores: cores, mem: mem }; } catch (e) {}
+      return tier;
+    } catch (e) { return 'high'; }
+  })();
+  let effectiveQuality = perfTier122 === 'low' ? 'mobile' : 'ultra';
   let capDprMoving = false;
   const mobileLite = (() => { try { return !!((window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || window.innerWidth < 820); } catch (e) { return false; } })(); // патч52: облегчённый мобильный профиль // патч33: pixelRatio 1.5 только пока камера едет // патч28: максимум графики по выбору владельца; адаптивная защита в adaptiveStep сохранена
   let running = false, raf = null, lastT = 0, elapsed = 0;
@@ -51,7 +68,12 @@
   const pointers = new Map();
   let pinchDist = 0;
   let audioLevelSm = 0;
-  let qualityState = { dynScale: 1, dynPost: true, dynShadows: true, fpsEma: 60, adaptTimer: 0 };
+  let qualityState = { dynScale: perfTier122 === 'low' ? 0.7 : 1, dynPost: perfTier122 === 'low' ? false : true, dynShadows: true, dynRefl: perfTier122 !== 'low', fpsEma: 60, adaptTimer: 0 }; // v7.8: dynRefl — плановое отражение сцены (вторая отрисовка)
+  const PerfManager122 = { // v7.16 (аудит-2027 §13): формальный PerformanceManager-фасад над тирами perfTier122 и адаптером adaptiveStep
+    tier: () => perfTier122,
+    snapshot: () => ({ tier: perfTier122, gpu: (window.__perfTier122 || {}).gpu || '', cores: (window.__perfTier122 || {}).cores || 0, mem: (window.__perfTier122 || {}).mem || 0, quality: effectiveQuality, dynScale: +qualityState.dynScale.toFixed(2), dynPost: qualityState.dynPost, dynShadows: qualityState.dynShadows, dynRefl: qualityState.dynRefl, fpsEma: Math.round(qualityState.fpsEma), crowd: window.__heroCrowd122 || null, maxAniso: (renderer && renderer.capabilities) ? renderer.capabilities.getMaxAnisotropy() : 0 })
+  };
+  try { window.__galPerf122 = PerfManager122; } catch (e) {}
   /* ================= экспонаты ================= */
   function playsOf(r) { const m = /(\d+)\s+прослуш/.exec(r.desc || ''); return m ? Number(m[1]) : 0; }
   // Слоты стен пещеры и городских билбордов: та же сетка зашита в кабинете владельца (placement экспоната).
@@ -134,7 +156,7 @@
         this._gain = this._actx.createGain();
         this._gain.gain.value = this.audio.volume;
         this._analyser = this._actx.createAnalyser();
-        this._analyser.fftSize = 256;
+        this._analyser.fftSize = 1024;
         this._analyser.smoothingTimeConstant = 0.72;
         this._source.connect(this._gain);
         this._gain.connect(this._analyser);
@@ -151,7 +173,7 @@
       if (!this._analyser || !this.audio || this.audio.paused || !this._freq) return 0;
       try {
         this._analyser.getByteFrequencyData(this._freq);
-        let sum = 0; const n = Math.min(10, this._freq.length);
+        let sum = 0; const n = Math.min(37, this._freq.length);
         for (let i = 1; i < n; i++) sum += this._freq[i];
         return clamp(sum / Math.max(1, (n - 1) * 255), 0, 1);
       } catch (e) { return 0; }
@@ -425,6 +447,28 @@
   const accentSpots = [];
   const clubLights = { spots: [], points: [], mats: [], beams: [] }; // патч47: клубный свет (споты/точки/лучи)
   let flamePtsMat = null, smokePtsMat = null, movingHeads91 = null, ledScreenMat91 = null, flagClothMesh = null, flagPoleMesh = null, flagMat93 = null, flagHosts93 = [], flameNozzleMat = null, flameGlowMat = null, runnerMatRef = null; // патч49+86+91: факелы, дым, moving-heads, LED-экран и ковёр
+
+  const groove = { phase:0, period:0.5, last:-5, low:0, peak:0, kick:0, clap:0, drive:0, live:-5 };
+  function followDrums(dt,level,high,signal) {
+    const g=groove, now=performance.now()*.001;
+    const step=Math.min(0.25,Math.max(0,now-(g.time ?? (now-dt))));
+    g.time=now;
+    g.phase+=step/g.period;
+    const rise=level-g.low;
+    g.low+=(level-g.low)*(1-Math.exp(-step*8));
+    g.peak=Math.max(rise,g.peak*Math.exp(-step*2.7));
+    if(signal) g.live=now;
+    const gap=now-g.last;
+    if(signal && rise>Math.max(0.05,0.5*g.peak) && level>0.21 && gap>0.29){
+      let interval=gap;
+      if(interval>0.91 && interval<1.7) interval*=0.5;
+      if(interval>=0.315 && interval<=0.9) g.period+=(interval-g.period)*0.38;
+      g.phase+=(Math.round(g.phase)-g.phase)*(gap>1.8?1:0.62);
+      g.last=now; g.kick=1;
+    } else g.kick*=Math.exp(-step*8);
+    g.clap=Math.max(signal?high:0,g.clap*Math.exp(-step*9));
+    g.drive+=((now-g.live<0.7?1:0)-g.drive)*(1-Math.exp(-step*4));
+  }
   const amwVeils = [];
   let threeElapsed = 0, introActive = true, introDone = false;
   let camAnim = null, _desPos = null, _desQuat = null;
@@ -442,8 +486,8 @@
   const DARK_FOG = null; // инициализируются в initThree (нужен THREE.Color)
   let fogDark = null, fogLight = null;
   const PRESETS = {
-    ultra: { dpr: 2, shadows: true, shadowSize: 2048, post: true, samples: 4, particles: 7600 },
-    high: { dpr: 1.75, shadows: true, shadowSize: 1024, post: true, samples: 2, particles: 5200 },
+    ultra: { dpr: 2.5, shadows: true, shadowSize: 4096, post: true, samples: 8, particles: 20000 }, // v7.18 MAX MODE (particles клампится построенным числом)
+    high: { dpr: 1.75, shadows: true, shadowSize: 2048, post: true, samples: 2, particles: 5200 },
     mobile: { dpr: 1.4, shadows: false, shadowSize: 0, post: false, samples: 0, particles: 2600 },
   };
 
@@ -609,14 +653,14 @@
       sh.uniforms.uMapLight = { value: surfLight };
       sh.vertexShader = 'attribute float aZone;\nattribute float aCity;\nvarying float vZone;\nvarying float vCity;\nvarying float vWorldY;\n' + sh.vertexShader.replace(
         '#include <begin_vertex>', '#include <begin_vertex>\n vZone = aZone;\n vCity = aCity;\n vWorldY = transformed.y;');
-      sh.fragmentShader = 'uniform sampler2D uMapLight;\nvarying float vZone;\nvarying float vCity;\nvarying float vWorldY;\nfloat gFloorMask = 0.0;\n' + sh.fragmentShader.replace(
+      sh.fragmentShader = 'uniform sampler2D uMapLight;\nvarying float vZone;\nvarying float vCity;\nvarying float vWorldY;\nfloat gFloorMask = 0.0; float wetStone = 0.0;\n' + sh.fragmentShader.replace(
         '#include <map_fragment>',
-        '#ifdef USE_MAP\n vec4 darkS = texture2D( map, vMapUv );\n vec4 lightS = texture2D( uMapLight, vMapUv );\n vec4 baseS = mix( darkS, lightS, vZone );\n float floorMask = 1.0 - smoothstep(0.05, 0.7, vWorldY);\n gFloorMask = floorMask;\n vec3 cityCol = baseS.rgb * vec3(0.40, 0.46, 0.55);\n cityCol = mix(cityCol, vec3(0.05, 0.055, 0.065) * (0.7 + 0.6 * lightS.g), floorMask * 0.85);\n diffuseColor.rgb *= mix(baseS.rgb, cityCol, vCity);\n#endif').replace(
+        '#ifdef USE_MAP\n vec4 darkS = texture2D( map, vMapUv );\n vec4 lightS = texture2D( uMapLight, vMapUv );\n vec4 baseS = mix( darkS, lightS, vZone );\n float floorMask = 1.0 - smoothstep(0.05, 0.7, vWorldY);\n gFloorMask = floorMask;\n vec2 patchUV = mat2(0.8,0.6,-0.6,0.8)*vMapUv;\n float pools = texture2D(map, patchUV*0.43).r + 0.38*texture2D(map,patchUV*1.72).r;\n wetStone = floorMask * smoothstep(0.02,0.22,pools) * max(vCity,1.0-vZone);\n vec3 cityCol = baseS.rgb * vec3(0.40, 0.46, 0.55);\n cityCol = mix(cityCol, vec3(0.05, 0.055, 0.065) * (0.7 + 0.6 * lightS.g), floorMask * 0.85);\n diffuseColor.rgb *= mix(baseS.rgb, cityCol, vCity)*(1.0-0.18*wetStone);\n#endif').replace(
         '#include <roughnessmap_fragment>',
-        '#include <roughnessmap_fragment>\n roughnessFactor = mix(roughnessFactor, mix(0.40, 0.28, gFloorMask), max(vCity, (1.0 - vZone) * 0.9) * gFloorMask); // патч24: мокрый базальт пещеры');
+        '#include <roughnessmap_fragment>\n roughnessFactor = mix(roughnessFactor, mix(0.39, 0.155, wetStone), max(vCity, (1.0 - vZone) * 0.9) * gFloorMask); // патч24: мокрый базальт пещеры');
       m.userData.shader = sh;
     };
-    m.customProgramCacheKey = () => 'surface-zone-city-v2';
+    m.customProgramCacheKey = () => 'surface-zone-city-v3';
     return m;
   }
   function addZoneAttr(geo, val) {
@@ -629,14 +673,14 @@
 
   /* --- геометрия оболочки: параметрические стены/пол/потолок одним непрерывным телом --- */
   function buildShell() {
-    const secs = [];
-    for (let z = -6; z <= 158; z += 1.25) secs.push({ z, s: sectionAt(z) }); // патч28: плотная скала по всей длине
+    const secs = [], detail = mobileLite ? 1 : 2;
+    for (let z = -6; z <= 158; z += 1.25/detail) secs.push({ z, s: sectionAt(z) }); // патч28: плотная скала по всей длине
     // Сглаженное сечение: Catmull-Rom сплайн через контрольные точки профиля —
     // стена плавно перетекает в потолок без фасеток и острых углов.
     const colsOf = sec => {
       const ctrl = sec.s.pts.slice(0, 9).map(p => new THREE.Vector2(p[0], p[1]));
       const spline = new THREE.SplineCurve(ctrl);
-      const wall = spline.getPoints(40);
+      const wall = spline.getPoints(40*detail);
       const cols = wall.slice();
       const last = wall[wall.length - 1], first = wall[0];
       for (let k = 1; k <= 3; k++) {
@@ -663,8 +707,8 @@
         for (let c = 0; c < NC - 1; c++) {
           const a = (r - 1) * NC + c, b = a + 1, d = r * NC + c, e2 = d + 1;
           const cfHere = cityFactor(e.z);
-          const thrC = 0.30 + Math.abs(c - 20) * 0.055; // патч28: центр свода при 40 точках профиля
-          if (cfHere > thrC && c >= 16 && c <= 24) continue; // свод над городом раскрывается в небо
+          const thrC = 0.30 + Math.abs(c/detail - 20) * 0.055; // патч28: центр свода при 40 точках профиля
+          if (cfHere > thrC && c >= 16*detail && c < 25*detail) continue; // свод над городом раскрывается в небо
           idx.push(a, d, b, b, d, e2);
         }
       }
@@ -723,7 +767,7 @@
     runnerMatRef = runnerMat; // патч49: факелы подсвечивают ковёр через emissive
     const runner = new THREE.Mesh(rgeo, runnerMat);
     runner.receiveShadow = true;
-    scene.add(runner);
+    runner.visible = false; // v7.11: красная дорожка убрана по заказу владельца — полотно не добавляем в сцену
     // продолжение ковра от конца оболочки (z=158) прямо до подиума сцены (z=162,8)
     {
       const epos = [], ecol = [], euv = [], eidx = [];
@@ -745,7 +789,7 @@
       egeo.computeVertexNormals();
       const extRunner = new THREE.Mesh(egeo, runnerMat);
       extRunner.receiveShadow = true;
-      scene.add(extRunner);
+      extRunner.visible = false; // v7.11: продолжение ковра к подиуму тоже убрано
     { // патч48: контактная тень вдоль краёв ковра и линии стоек ограждения (пик затемнения по краю полотна ±1.7 м от оси, уходит под стойки)
       try {
         const shCv = makeCanvas(128, 16); const shg = shCv.getContext('2d');
@@ -770,7 +814,7 @@
           sgeo2.setIndex(sidx2);
           const strip2 = new THREE.Mesh(sgeo2, shMat);
           strip2.renderOrder = 2;
-          scene.add(strip2);
+          strip2.visible = false; // v7.11: контактные тени краёв ковра убраны вместе с ковром
         });
       } catch (e) { /* контактные тени не критичны */ }
     }
@@ -853,7 +897,7 @@
     // пятна памяти в светлой зоне (следы тёмного мира)
     const patchMat = new THREE.MeshStandardMaterial({ color: 0x331016, alphaMap: memoryTex, transparent: true, roughness: 1, metalness: 0, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, envMapIntensity: 0.2 });
     for (let i = 0; i < 12; i++) {
-      const z = 90 + srand() * 58, sec = sectionAt(z), side = i % 2 === 0 ? -1 : 1;
+      const z = 15 + srand() * 45, sec = sectionAt(z), side = i % 2 === 0 ? -1 : 1; // v7.12: только пещера
       const p = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), patchMat);
       p.position.set(sec.cx + side * (sec.hw - 0.28), 1.2 + srand() * 2.6, z);
       p.rotation.y = side < 0 ? Math.PI / 2 : -Math.PI / 2;
@@ -1358,12 +1402,13 @@
       scene.add(group);
       group.updateMatrixWorld(true);
       ex.group = group;
+      if (ex.world === 'amwaposol') group.visible = false; // v7.12: городские экспонаты скрыты вместе с домами
       ex.mesh = display;
       ex.basePos = group.position.clone();
       ex.inward = group.getWorldDirection(new THREE.Vector3());
       ex.topLocal = new THREE.Vector3(0, ex.h / 2 + 0.32, 0);
       ex.parts = { display: display, strip: strip, mounts: mounts, rods: rods, overlay: overlayMesh, fins: fins, standPillars: standPillars, mediaBar: mediaBar };
-      displayMeshes.push(display);
+      if (ex.world !== 'amwaposol') displayMeshes.push(display); // v7.12: скрытые не участвуют в рейкасте
       // Честные пропорции: изображение вписывается в проём рамы без растяжения и обрезки.
       const fitToImage = (imgW, imgH) => {
         const innerW = ex.w - 0.3, innerH = ex.h - 0.3;
@@ -1944,6 +1989,1145 @@
     geo.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
     return geo;
   }
+  // === PATCH122 HERO BUILDER START ===
+// ===== ПАТЧ122 v7: REFERENCE HERO SKELETON — smooth procedural anatomy (без внешних GLB) =====
+// Высокий деталёный эталон 1.80м: LatheGeometry длинные кости с эпифизами, TubeGeometry
+// рёбра по CatmullRomCurve3, ExtrudeGeometry таз/лопатки, скульптированный череп 32x24,
+// smooth normals (индексный merge, flatShading:false). Локально: origin=земля, +Z лицо.
+// Анатомически ПРАВАЯ рука (-X) поднята, ЛЕВАЯ (+X) опущена и держит баннер за верхний край.
+function buildHeroSkeleton122(hp) {
+  hp = hp || {};
+  const mkCanvas = hp.makeCanvas || (typeof makeCanvas === 'function' ? makeCanvas : null);
+  const mkTex = hp.canvasTex || (typeof canvasTex === 'function' ? canvasTex : null);
+  const SEED122 = 0.371122;
+  const POS = [], NOR = [], COL = [], SED = [], ARM = [], IDX = [], UV = []; // v6: UV-проекция под PBR (до merge)
+  const uvScale122 = 0.9; // v6: тайлинг трипланара~ (UV*uvScale + world-derived смещение ниже)
+  function heroUV122(x, y, z, u, v) {
+    // v7 Phase5: UV-острова. Череп (y>1.53) -> остров [0.03..0.47]x[0.02..0.48] (там sutures в картах);
+    // остальное -> правая зона [0.52..0.98]x[0.02..0.98] с frac-обёрткой (без швов на стыках примитивов).
+    const uu = isFinite(u) ? u : 0, vv = isFinite(v) ? v : 0;
+    if (y > 1.53) return [0.03 + 0.44 * Math.abs(uu), 0.02 + 0.46 * Math.abs(vv)];
+    const fr = t => t - Math.floor(t);
+    return [0.52 + 0.46 * fr(uu * uvScale122 + (x * 1.7 + z * 2.3) * 0.35), 0.02 + 0.96 * fr(vv * uvScale122 + (y * 3.1 + x * 1.3) * 0.55)];
+  }
+  const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
+  const clamp122 = (v, a, b) => Math.max(a, Math.min(b, v));
+  const HEAD_YAW122 = 0.42; // голова вполоборота к поднятой (правой) руке
+  const HEAD_PITCH122 = -0.17; // ~10° лицо вверх к сцене
+  // ===== PHASE 1 (v7): центральная анатомическая конфигурация — единый источник точек/размеров =====
+  const SY7 = 1.0; // геометрия строится сразу на 1.800 (group scale = 1)
+  const ANAT122 = {
+    height: 1.800,
+    skull: { top: 1.800, base: 1.575, h: 0.225, w: 0.155, d: 0.185, vaultH: 0.145, faceH: 0.080, zygW: 0.125, mandW: 0.105, mandH: 0.060, orbitW: 0.038, orbitH: 0.045, orbitD: 0.025 },
+    neck: { start: 1.575, end: 1.470, len: 0.105 },
+    spine: { thoracicStart: 1.470, thoracicEnd: 1.200, lumbarStart: 1.200, lumbarEnd: 1.040, lenLumbar: 0.160, sacrumTop: 1.095 },
+    sternum: { top: 1.462, bottom: 1.207, len: 0.255 },
+    shoulderY: 1.505, shoulderHalf: 0.2275,
+    pelvis: { centerY: 0.992, w: 0.305, h: 0.205, d: 0.145 },
+    legs: { hipY: 0.965, kneeY: 0.560, ankleY: 0.098, hipX: 0.0925, kneeX: 0.175, ankleX: 0.245 },
+    armsR: { sh: [-0.205, 1.518, 0.005], el: [-0.372, 1.758, 0.035], wr: [-0.430, 2.000, 0.085] },
+    armsL: { sh: [0.205, 1.518, 0.005], el: [0.290, 1.272, 0.050] },
+    ribFull: { hi: 0.020, thick: 0.012 },
+    footLen: 0.255
+  };
+  const LM122 = { // анатомические ориентиры (мировые, локальные)
+    skullTop: V3(0, ANAT122.skull.top, -0.004), skullBase: V3(0, ANAT122.skull.base, -0.004),
+    cervicalStart: V3(0, ANAT122.neck.start, -0.020), cervicalEnd: V3(0, ANAT122.neck.end, -0.030),
+    thoracicStart: V3(0, ANAT122.spine.thoracicStart, -0.040), thoracicEnd: V3(0, ANAT122.spine.thoracicEnd, -0.052),
+    lumbarStart: V3(0, ANAT122.spine.lumbarStart, -0.052), lumbarEnd: V3(0, ANAT122.spine.lumbarEnd, -0.042),
+    sternumTop: V3(0, ANAT122.sternum.top, 0.118), sternumBottom: V3(0, ANAT122.sternum.bottom, 0.104),
+    clavicleLeft: V3(0.195, 1.507, 0.072), clavicleRight: V3(-0.195, 1.507, 0.072),
+    shoulderLeft: V3(0.205, 1.518, 0.005), shoulderRight: V3(-0.205, 1.518, 0.005),
+    elbowLeft: V3(0.290, 1.272, 0.050), elbowRight: V3(-0.372, 1.758, 0.035),
+    wristRight: V3(-0.430, 2.000, 0.085),
+    pelvisCenter: V3(0, ANAT122.pelvis.centerY, -0.010),
+    hipLeft: V3(0.0925, 0.965, 0.000), hipRight: V3(-0.0925, 0.965, 0.000),
+    kneeLeft: V3(0.175, 0.560, 0.020), kneeRight: V3(-0.175, 0.560, 0.020),
+    ankleLeft: V3(0.245, 0.098, 0.010), ankleRight: V3(-0.245, 0.098, 0.010),
+    footLeft: V3(0.245, 0.0, 0.120), footRight: V3(-0.245, 0.0, 0.120)
+  };
+  LM122.wristLeft = null; // заполняется из sign-геометрии ниже (тот же signQ-фрейм)
+  function pushVertArr(x, y, z, nx, ny, nz, ao, armR, u, v) {
+    POS.push(x, y, z); NOR.push(nx, ny, nz); COL.push(ao, ao, ao); SED.push(SEED122); ARM.push(armR || 0);
+    const uv2 = heroUV122(x, y, z, u, v); UV.push(uv2[0], uv2[1]);
+    return POS.length / 3 - 1;
+  }
+  function addGeo(geo, matrix, ao, armR) { // v7 Phase6: валидация контракта атрибутов перед merge
+    let g = geo;
+    if (matrix) g.applyMatrix4(matrix);
+    if (!g.attributes.normal) g.computeVertexNormals();
+    if (!g.attributes.position || !g.attributes.normal) { console.warn('hero122: пропуск геометрии без position/normal'); return g; }
+    if (!g.attributes.uv) console.warn('hero122: геометрия без UV — PBR-деталь будет грубой');
+    { const pa0 = g.attributes.position; for (let vi = 0; vi < pa0.count; vi++) { if (!isFinite(pa0.getX(vi)) || !isFinite(pa0.getY(vi)) || !isFinite(pa0.getZ(vi))) { console.warn('hero122: пропуск геометрии с NaN'); return g; } } }
+    const pa = g.attributes.position, na = g.attributes.normal, ua = g.attributes.uv;
+    const off = POS.length / 3;
+    for (let i = 0; i < pa.count; i++) pushVertArr(pa.getX(i), pa.getY(i), pa.getZ(i), na.getX(i), na.getY(i), na.getZ(i), ao, armR, ua ? ua.getX(i) : 0, ua ? ua.getY(i) : 0); // v6: UV под карты
+    if (g.index) { const ia = g.index.array; for (let i = 0; i < ia.length; i++) IDX.push(ia[i] + off); }
+    else for (let i = 0; i < pa.count; i++) IDX.push(i + off);
+    return g;
+  }
+  function matTRS(p, eul, s) {
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(eul[0] || 0, eul[1] || 0, eul[2] || 0));
+    return new THREE.Matrix4().compose(p, q, s || V3(1, 1, 1));
+  }
+  const hyr = (x, y, z) => { // yaw вокруг шейной оси + pitch вокруг (0,1.60,-0.01)
+    const c = Math.cos(HEAD_YAW122), sn = Math.sin(HEAD_YAW122);
+    const nx = x * c + (z + 0.004) * sn, nz0 = -x * sn + (z + 0.004) * c - 0.004;
+    const cp = Math.cos(HEAD_PITCH122), sp = Math.sin(HEAD_PITCH122);
+    const dy = y - 1.575, dz = nz0 + 0.010;
+    return V3(nx, 1.575 + dy * cp - dz * sp, -0.010 + dy * sp + dz * cp); // v7.1 шейный пивот 1.575
+  };
+  function headXformGeo(g) { // та же трансформация, что hyr, для готовой геометрии в head-local координатах
+    g.translate(0, 0, 0.004); g.rotateY(HEAD_YAW122); g.translate(0, 0, -0.004);
+    g.translate(0, -1.575, 0.010); g.rotateX(HEAD_PITCH122); g.translate(0, 1.575, -0.010); // v7.1
+    return g;
+  }
+  function jawOpenPoint(p) { // челюсть открыта на ~10° вокруг оси суставов (y=1.615, z=-0.005)
+    const th = 0.18, c = Math.cos(th), sn = Math.sin(th); // v5: ~10°
+    const dy = p.y - 1.615, dz = p.z + 0.005;
+    return V3(p.x, 1.615 + dy * c - dz * sn, -0.005 + dy * sn + dz * c);
+  }
+  function jawOpenGeo(g) {
+    g.translate(0, -1.615, 0.005); g.rotateX(0.18); g.translate(0, 1.615, -0.005); // v5: ~10°
+    return g;
+  }
+  // длинная кость: профиль LatheGeometry с вздутыми эпифизами на концах и узким диафизом
+  function addLatheBone(a, b, rMid, rA, rB, radial, ao, armR) {
+    const len = a.distanceTo(b);
+    const prof = [[0.0001, 0], [rA * 0.72, 0], [rA, len * 0.045], [rMid * 1.18, len * 0.16], [rMid, len * 0.5], [rMid * 1.18, len * 0.84], [rB, len * 0.955], [rB * 0.72, len], [0.0001, len]]
+      .map(p => new THREE.Vector2(p[0], p[1]));
+    const geo = new THREE.LatheGeometry(prof, radial || 12);
+    geo.translate(0, -len / 2, 0);
+    const dir = b.clone().sub(a).normalize();
+    const q = new THREE.Quaternion().setFromUnitVectors(V3(0, 1, 0), dir);
+    const mid = a.clone().add(b).multiplyScalar(0.5);
+    addGeo(geo, new THREE.Matrix4().compose(mid, q, V3(1, 1, 1)), ao, armR);
+  }
+  function addJointSphere(p, r, ao, armR) {
+    addGeo(new THREE.SphereGeometry(r, 12, 10), matTRS(p, [0, 0, 0], V3(1, 1, 1)), ao, armR);
+  }
+  function addScaledSphere(p, eul, s, wSeg, hSeg, ao, armR) {
+    addGeo(new THREE.SphereGeometry(1, wSeg || 14, hSeg || 10), matTRS(p, eul || [0, 0, 0], s), ao, armR);
+  }
+  function addTube(points, radius, tubular, radial, ao, armR) {
+    const curve = new THREE.CatmullRomCurve3(points);
+    addGeo(new THREE.TubeGeometry(curve, tubular || 20, radius, radial || 8, false), null, ao, armR);
+  }
+  // v6: эллиптическое сечение для рёбер (широкое вертикально, тонкое вглубь) — кастомный tube.
+  function addEllipticalTube(points, ry, rz, tubular, radial, ao, armR) {
+    const curve = new THREE.CatmullRomCurve3(points);
+    const frames = curve.computeFrenetFrames(tubular || 24, false);
+    const posA = [], norA = [], uvA = [], idxA = [];
+    const P = new THREE.Vector3(), N = new THREE.Vector3(), B = new THREE.Vector3(), nrm = new THREE.Vector3(), vtx = new THREE.Vector3();
+    const tub = tubular || 24, rad = radial || 10;
+    for (let i = 0; i <= tub; i++) {
+      curve.getPointAt(i / tub, P);
+      N.copy(frames.normals[Math.min(i, tub)]); B.copy(frames.binormals[Math.min(i, tub)]);
+      for (let j = 0; j <= rad; j++) {
+        const a = j / rad * Math.PI * 2;
+        const cy = Math.cos(a), sz = Math.sin(a);
+        // локальные оси: N ~ вертикаль сечения, B ~ толщина; эллипс ry (высота) x rz (глубина).
+        nrm.set(0,0,0).addScaledVector(N, cy / Math.max(ry, 1e-5)).addScaledVector(B, sz / Math.max(rz, 1e-5)).normalize();
+        vtx.copy(P).addScaledVector(N, cy * ry).addScaledVector(B, sz * rz);
+        posA.push(vtx.x, vtx.y, vtx.z); norA.push(nrm.x, nrm.y, nrm.z); uvA.push(i / tub, j / rad);
+      }
+    }
+    for (let i = 0; i < tub; i++) for (let j = 0; j < rad; j++) {
+      const a = (rad + 1) * i + j, b = (rad + 1) * (i + 1) + j, c = b + 1, d = a + 1;
+      idxA.push(a, d, b, b, d, c); // v6.3: winding под фазу (cos,sin) — иначе нормали внутрь и пересвет
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(posA, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(norA, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uvA, 2));
+    g.setIndex(idxA);
+    addGeo(g, null, ao, armR);
+  }
+  // v6: двухдольковый мыщелок сустава (knobby epiphysis) — две сферы side-by-side + центральный вал.
+  function addCondylePair(center, axisX, axisY, axisZ, r, gap, ao, armR) {
+    const ax = V3(axisX, axisY, axisZ).normalize();
+    const p1 = center.clone().add(ax.clone().multiplyScalar(-gap * 0.5));
+    const p2 = center.clone().add(ax.clone().multiplyScalar(gap * 0.5));
+    addScaledSphere(p1, [0,0,0], V3(r, r * 0.92, r * 0.95), 14, 10, ao, armR);
+    addScaledSphere(p2, [0,0,0], V3(r, r * 0.92, r * 0.95), 14, 10, ao, armR);
+    addScaledSphere(center, [0,0,0], V3(r * 1.05, r * 0.80, r * 0.85), 12, 10, Math.max(0.2, ao - 0.06), armR);
+  }
+
+  // ===== PHASE 2-4 (v7): реконструированная анатомия от LM122/ANAT122 =====
+  function radiusAt122(prof, t) {
+    if (t <= prof[0][0]) return prof[0].slice(1);
+    for (let i = 1; i < prof.length; i++) {
+      if (t <= prof[i][0]) {
+        const t0 = prof[i - 1][0], t1 = prof[i][0], f = t1 > t0 ? (t - t0) / (t1 - t0) : 0;
+        return [prof[i - 1][1] + (prof[i][1] - prof[i - 1][1]) * f, prof[i - 1][2] + (prof[i][2] - prof[i - 1][2]) * f];
+      }
+    }
+    return prof[prof.length - 1].slice(1);
+  }
+  // swept-кость: CatmullRom центрлайн + эллиптический профиль по t, торцы закрыты веерами
+  function addSweptProfile(points, prof, tubular, radial, ao, armR) {
+    const curve = new THREE.CatmullRomCurve3(points);
+    const tub = tubular || 18, rad = radial || 12;
+    const frames = curve.computeFrenetFrames(tub, false);
+    const posA = [], norA = [], uvA = [], idxA = [];
+    const P = new THREE.Vector3(), N = new THREE.Vector3(), B = new THREE.Vector3(), T = new THREE.Vector3(), nrm = new THREE.Vector3(), vtx = new THREE.Vector3();
+    for (let i = 0; i <= tub; i++) {
+      const t = i / tub;
+      curve.getPointAt(t, P); curve.getTangentAt(t, T);
+      N.copy(frames.normals[Math.min(i, tub)]); B.copy(frames.binormals[Math.min(i, tub)]);
+      const rr = radiusAt122(prof, t), ry = Math.max(rr[0], 1e-4), rz = Math.max(rr[1], 1e-4);
+      for (let j = 0; j <= rad; j++) {
+        const a = j / rad * Math.PI * 2, cy = Math.cos(a), sz = Math.sin(a);
+        nrm.set(0, 0, 0).addScaledVector(N, cy / ry).addScaledVector(B, sz / rz).normalize();
+        vtx.copy(P).addScaledVector(N, cy * ry).addScaledVector(B, sz * rz);
+        posA.push(vtx.x, vtx.y, vtx.z); norA.push(nrm.x, nrm.y, nrm.z); uvA.push(t, j / rad);
+      }
+    }
+    for (let i = 0; i < tub; i++) for (let j = 0; j < rad; j++) {
+      const a = (rad + 1) * i + j, b = (rad + 1) * (i + 1) + j, c = b + 1, d = a + 1;
+      idxA.push(a, d, b, b, d, c);
+    }
+    const capStart = posA.length / 3;
+    curve.getPointAt(0, P); curve.getTangentAt(0, T);
+    posA.push(P.x, P.y, P.z); norA.push(-T.x, -T.y, -T.z); uvA.push(0, 0.5);
+    for (let j = 0; j < rad; j++) idxA.push(capStart, j + 1, j);
+    const capEnd = posA.length / 3, ringEnd = tub * (rad + 1);
+    curve.getPointAt(1, P); curve.getTangentAt(1, T);
+    posA.push(P.x, P.y, P.z); norA.push(T.x, T.y, T.z); uvA.push(1, 0.5);
+    for (let j = 0; j < rad; j++) idxA.push(capEnd, ringEnd + j, ringEnd + j + 1);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(posA, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(norA, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uvA, 2));
+    g.setIndex(idxA);
+    addGeo(g, null, ao, armR);
+  }
+  function addSweptBone(a, mid, b, rA, rMid, rB, ao, armR) {
+    const pts = mid ? [a, mid, b] : [a, a.clone().add(b).multiplyScalar(0.5), b];
+    addSweptProfile(pts, [[0, rA, rA * 0.92], [0.18, rMid * 1.14, rMid * 1.05], [0.5, rMid, rMid * 0.92], [0.82, rMid * 1.14, rMid * 1.05], [1, rB, rB * 0.92]], 18, 12, ao, armR);
+  }
+  function addVertebra(y, z, r, h, procLen, ao) {
+    addGeo(new THREE.CylinderGeometry(r, r * 1.05, h, 16), matTRS(V3(0, y, z), [0, 0, 0], V3(1.18, 1, 0.88)), ao, 0);
+    addGeo(new THREE.BoxGeometry(r * 1.5, h * 0.8, r * 0.9), matTRS(V3(0, y, z - r * 0.95), [0, 0, 0], V3(1, 1, 1)), Math.max(0.3, ao - 0.12), 0);
+    addGeo(new THREE.ConeGeometry(r * 0.34, procLen, 8), matTRS(V3(0, y - procLen * 0.18, z - r * 0.95 - procLen * 0.42), [2.25, 0, 0], V3(1, 1, 1)), Math.max(0.3, ao - 0.1), 0);
+    [-1, 1].forEach(s => addGeo(new THREE.ConeGeometry(r * 0.22, r * 1.5, 7), matTRS(V3(s * r * 1.35, y, z - r * 0.75), [0, 0, -s * 1.85], V3(1, 1, 1)), Math.max(0.3, ao - 0.14), 0));
+  }
+
+  // ---------- ЧЕРЕП v7: параметрический свод+лицо 0.225x0.155x0.185, орбиты, скулы, челюсть, зубы ----------
+  {
+    const cyC = (ANAT122.skull.top + ANAT122.skull.base) / 2, czC = -0.004;
+    const RX = ANAT122.skull.w / 2, RY = ANAT122.skull.h / 2, RZ = ANAT122.skull.d / 2;
+    const POL = 30, RAD = 40;
+    const posA = [], uvA = [], idxA = [];
+    const vv = new THREE.Vector3();
+    const gss = (cx, cy, cz, r) => { const dx = vv.x - cx, dy = vv.y - cy, dz = vv.z - cz; return Math.exp(-(dx * dx + dy * dy + dz * dz) / (r * r)); };
+    for (let i = 0; i <= POL; i++) {
+      const phi = i / POL * Math.PI;
+      for (let j = 0; j <= RAD; j++) {
+        const th = j / RAD * Math.PI * 2;
+        vv.set(Math.sin(phi) * Math.cos(th), Math.cos(phi), Math.sin(phi) * Math.sin(th));
+        let push = 0;
+        push += 0.10 * (gss(0.40, 0.14, 0.82, 0.38) + gss(-0.40, 0.14, 0.82, 0.38)); // v7.1 бровь над орбитами 1.674
+        push -= 0.34 * (gss(0.42, -0.10, 0.92, 0.26) + gss(-0.42, -0.10, 0.92, 0.26)); // v7.1 глазницы на 1.674
+        push -= 0.10 * (gss(0.96, 0.30, -0.05, 0.40) + gss(-0.96, 0.30, -0.05, 0.40));
+        push += 0.12 * (gss(0.74, -0.22, 0.62, 0.30) + gss(-0.74, -0.22, 0.62, 0.30)); // v7.1 скулы 1.66
+        push += 0.07 * gss(0, 0.08, 0.99, 0.20);
+        push -= 0.26 * gss(0, -0.52, 0.92, 0.15); // v7.1 нос 1.624
+        push -= 0.10 * (gss(0.05, -0.58, 0.90, 0.11) + gss(-0.05, -0.58, 0.90, 0.11)); // v7.1
+        vv.multiplyScalar(1 + push);
+        let px = vv.x * RX, py = vv.y * RY * 0.92 + cyC, pz = vv.z * RZ + czC; // v7.2 чуть ниже свод (top ~1.79)
+        const fy = clamp122((cyC - py) / RY, 0, 1);
+        if (py < cyC) px *= (1 - 0.32 * fy * fy);
+        if (pz > czC && py < cyC) pz += 0.007 * fy;
+        if (pz < czC && py < cyC - 0.05) py *= 1.0;
+        posA.push(px, py, pz); uvA.push(j / RAD, 1 - i / POL);
+      }
+    }
+    const W = RAD + 1;
+    for (let i = 0; i < POL; i++) for (let j = 0; j < RAD; j++) {
+      const a = i * W + j, b = a + 1, c = a + W, d = c + 1;
+      idxA.push(a, b, c, b, d, c);
+    }
+    const hg = new THREE.BufferGeometry();
+    hg.setAttribute('position', new THREE.Float32BufferAttribute(posA, 3));
+    hg.setAttribute('uv', new THREE.Float32BufferAttribute(uvA, 2));
+    hg.setIndex(idxA);
+    hg.computeVertexNormals();
+    headXformGeo(hg);
+    addGeo(hg, null, 1.0, 0);
+  }
+  // орбиты: тёмная внутренняя геометрия (окна 0.038x0.045, глубина за стенкой черепа)
+  [-1, 1].forEach(s => {
+    addScaledSphere(hyr(s * 0.032, 1.674, 0.070), [HEAD_PITCH122, HEAD_YAW122, 0], V3(0.019, 0.0225, 0.0125), 16, 12, 0.04, 0);
+  });
+  addScaledSphere(hyr(0, 1.624, 0.080), [HEAD_PITCH122, HEAD_YAW122, 0], V3(0.011, 0.016, 0.009), 12, 10, 0.04, 0);
+  addScaledSphere(hyr(0, 1.606, 0.048), [HEAD_PITCH122, HEAD_YAW122, 0], V3(0.042, 0.022, 0.032), 14, 10, 0.92, 0); // v7.2 maxilla компактнее
+  [-1, 1].forEach(s => {
+    addTube([hyr(s * 0.056, 1.662, 0.040), hyr(s * 0.064, 1.658, -0.004), hyr(s * 0.056, 1.654, -0.034)], 0.006, 12, 7, 0.88, 0);
+  });
+  // зубы: разнокалиберные блоки по дуге (детерминированная вариация)
+  for (let i = 0; i < 12; i++) {
+    const fx = (i - 5.5) / 5.5;
+    const tw = 0.0082 + ((i * 37) % 5) * 0.0007, th2 = 0.017 + ((i * 53) % 5) * 0.0016;
+    const tg = new THREE.BoxGeometry(tw, th2, 0.009);
+    tg.rotateY(-fx * 0.42); tg.translate(fx * 0.038, 1.606 - Math.abs(fx) * 0.006, 0.066 - Math.abs(fx) * 0.013);
+    headXformGeo(tg);
+    addGeo(tg, null, 1.0, 0);
+  }
+  {
+    const raw = [V3(-0.052, 1.618, -0.005), V3(-0.058, 1.594, 0.026), V3(-0.044, 1.578, 0.062), V3(0, 1.576, 0.074), V3(0.044, 1.578, 0.062), V3(0.058, 1.594, 0.026), V3(0.052, 1.618, -0.005)];
+    const pts = raw.map(p => { const j = jawOpenPoint(p); return hyr(j.x, j.y, j.z); });
+    addTube(pts, 0.0115, 24, 8, 0.90, 0); // v7.2 тело челюсти массивнее
+    [-1, 1].forEach(s => {
+      const jp = jawOpenPoint(V3(s * 0.052, 1.616, -0.002));
+      addScaledSphere(hyr(jp.x, jp.y, jp.z), [HEAD_PITCH122, HEAD_YAW122, 0], V3(0.015, 0.021, 0.017), 12, 10, 0.88, 0);
+    });
+    for (let i = 0; i < 12; i++) {
+      const fx = (i - 5.5) / 5.5;
+      const tw = 0.0078 + ((i * 29) % 5) * 0.0006, th2 = 0.014 + ((i * 41) % 5) * 0.0013;
+      const tg = new THREE.BoxGeometry(tw, th2, 0.0085);
+      tg.rotateY(-fx * 0.42); tg.translate(fx * 0.036, 1.590 - Math.abs(fx) * 0.005, 0.062 - Math.abs(fx) * 0.011);
+      jawOpenGeo(tg); headXformGeo(tg);
+      addGeo(tg, null, 0.98, 0);
+    }
+  }
+
+  // ---------- ПОЗВОНОЧНИК v7: 7 cervical + 12 thoracic + 5 lumbar ----------
+  {
+    for (let i = 0; i < 7; i++) addVertebra(1.4625 - i * 0.015, -0.026 - i * 0.0008, 0.0125, 0.010, 0.020, i % 2 ? 0.62 : 0.88);
+    for (let i = 0; i < 12; i++) {
+      const t = i / 11, r = 0.015 + t * 0.004;
+      addVertebra(1.45875 - i * 0.0225, -0.032 - 0.018 * Math.sin(Math.PI * (0.15 + t * 0.7)), r, 0.016, 0.030, i % 2 ? 0.62 : 0.90);
+    }
+    for (let i = 0; i < 5; i++) {
+      const t = i / 4, r = 0.020 + t * 0.005;
+      addVertebra(1.184 - i * 0.032, -0.050 + t * 0.008, r, 0.024, 0.026, i % 2 ? 0.64 : 0.92);
+    }
+  }
+  // ---------- РЁБРА v7: 12 пар, индивидуальные дуги, сечение FULL 0.018-0.022 x 0.010-0.014 ----------
+  {
+    const halfW = [0.118, 0.126, 0.150, 0.160, 0.165, 0.158, 0.149, 0.140, 0.124, 0.113, 0.091, 0.079];
+    const secH = [0.016, 0.017, 0.020, 0.021, 0.022, 0.021, 0.020, 0.020, 0.018, 0.017, 0.016, 0.015];
+    const secT = [0.010, 0.011, 0.013, 0.014, 0.014, 0.013, 0.013, 0.012, 0.012, 0.011, 0.010, 0.010];
+    for (let i = 0; i < 12; i++) {
+      const yv = 1.469 - (i + 0.5) * 0.0225;
+      const w = halfW[i], d = Math.min(w * 0.68, 0.1175);
+      const drop = 0.052 + i * 0.0045, dropF = 0.088 + i * 0.006;
+      [-1, 1].forEach(s => {
+        const pts = [
+          V3(s * 0.034, yv, -0.052),
+          V3(s * w * 0.68, yv - drop * 0.35, -d * 0.72),
+          V3(s * w, yv - drop, -d * 0.08),
+          V3(s * w * 0.62, yv - dropF, d * 0.86)
+        ];
+        if (i < 7) pts.push(V3(s * 0.030, LM122.sternumTop.y - 0.02 - i * 0.030, 0.126)); // v7.1 к передней грудине
+        else if (i < 10) pts.push(V3(s * w * 0.70, yv - dropF - 0.018, d * 0.72));
+        else pts.push(V3(s * w * 0.78, yv - dropF - 0.006, d * 0.42));
+        addEllipticalTube(pts, secH[i] * 0.68, secT[i] * 0.62, 26, 10, 0.74, 0); // v7.1 полуоси: FULL ~0.020-0.030 виз. масса (спека 1.3 пример — компромисс читаемости)
+      });
+    }
+  }
+  // грудина v7: manubrium + тело + xiphoid (0.255 длина суммарно)
+  addScaledSphere(V3(0, 1.437, 0.132), [0.08, 0, 0], V3(0.0225, 0.028, 0.0125), 14, 10, 0.94, 0); // v7.1 manubrium W0.045
+  addScaledSphere(V3(0, 1.330, 0.136), [0.10, 0, 0], V3(0.018, 0.082, 0.011), 14, 12, 0.96, 0); // v7.1 тело грудины
+  addGeo(new THREE.ConeGeometry(0.009, 0.034, 10), matTRS(V3(0, 1.224, 0.124), [Math.PI + 0.15, 0, 0], V3(1, 1, 0.6)), 0.88, 0); // v7.1 xiphoid
+  // ключицы v7: span 0.390 (концы ±0.195), Ø ~0.020
+  [-1, 1].forEach(s => {
+    addTube([V3(s * 0.022, 1.470, 0.118), V3(s * 0.102, 1.510, 0.096), V3(s * 0.195, 1.507, 0.072)], 0.010, 14, 8, 0.95, 0); // v7.1 med к manubrium
+  });
+  // лопатки v7: тело + spine + acromion + coracoid
+  [-1, 1].forEach(s => {
+    const shp = new THREE.Shape();
+    shp.moveTo(0, 0.100);
+    shp.quadraticCurveTo(0.075, 0.030, 0.078, -0.045);
+    shp.quadraticCurveTo(0.050, -0.100, 0.008, -0.115);
+    shp.quadraticCurveTo(-0.045, -0.060, -0.055, 0.020);
+    shp.quadraticCurveTo(-0.040, 0.085, 0, 0.100);
+    const eg = new THREE.ExtrudeGeometry(shp, { depth: 0.010, bevelEnabled: true, bevelThickness: 0.006, bevelSize: 0.005, bevelSegments: 1, curveSegments: 10 });
+    eg.translate(0, 0, -0.005);
+    addGeo(eg, matTRS(V3(s * 0.100, 1.392, -0.130), [-0.15, s * 0.35, -s * 0.20], V3(0.82, 0.88, 0.38)), 0.62, 0); // v7.2 лопатка меньше/ниже/прижата
+    addTube([V3(s * 0.060, 1.452, -0.132), V3(s * 0.128, 1.466, -0.118), V3(s * 0.185, 1.505, -0.060)], 0.008, 10, 7, 0.85, 0); // v7.2 spine лопатки ниже
+    addScaledSphere(V3(s * 0.190, 1.508, -0.045), [0, 0, 0], V3(0.020, 0.014, 0.020), 10, 8, 0.85, 0);
+    addTube([V3(s * 0.185, 1.500, -0.040), V3(s * 0.150, 1.488, 0.020), V3(s * 0.120, 1.480, 0.055)], 0.008, 10, 7, 0.82, 0);
+  });
+
+  // ---------- ТАЗ v7: объёмный 0.305x0.205x0.145, foramina, гребни, sacrum/coccyx, acetabula ----------
+  {
+    const shp = new THREE.Shape();
+    shp.moveTo(-0.141, 0.070);
+    shp.quadraticCurveTo(-0.092, 0.1025, 0, 0.097);
+    shp.quadraticCurveTo(0.092, 0.1025, 0.141, 0.070);
+    shp.quadraticCurveTo(0.150, 0.018, 0.123, -0.032);
+    shp.quadraticCurveTo(0.100, -0.079, 0.050, -0.087);
+    shp.quadraticCurveTo(0, -0.096, -0.050, -0.087);
+    shp.quadraticCurveTo(-0.100, -0.079, -0.123, -0.032);
+    shp.quadraticCurveTo(-0.150, 0.018, -0.141, 0.070);
+    [-1, 1].forEach(s => {
+      const hole = new THREE.Path();
+      hole.absellipse(s * 0.076, -0.050, 0.023, 0.031, 0, Math.PI * 2, true, -s * 0.35);
+      shp.holes.push(hole);
+    });
+    const eg = new THREE.ExtrudeGeometry(shp, { depth: 0.115, bevelEnabled: true, bevelThickness: 0.014, bevelSize: 0.012, bevelSegments: 2, curveSegments: 16 });
+    eg.translate(0, ANAT122.pelvis.centerY, -0.062);
+    addGeo(eg, null, 0.82, 0);
+    addGeo(new THREE.CylinderGeometry(0.046, 0.020, 0.140, 12), matTRS(V3(0, 1.022, -0.062), [0.25, 0, 0], V3(1, 1, 0.55)), 0.68, 0);
+    addGeo(new THREE.ConeGeometry(0.016, 0.055, 10), matTRS(V3(0, 0.935, -0.078), [2.75, 0, 0], V3(1, 1, 0.7)), 0.70, 0);
+    [-1, 1].forEach(s => {
+      addTube([V3(s * 0.138, 1.062, -0.005), V3(s * 0.085, 1.092, -0.035), V3(s * 0.010, 1.088, -0.045)], 0.010, 12, 7, 0.90, 0);
+      addScaledSphere(V3(s * 0.0925, 0.965, -0.004), [0, 0, 0], V3(0.030, 0.030, 0.022), 12, 10, 0.30, 0);
+    });
+    addTube([V3(0, 1.040, 0.045), V3(0, 0.975, 0.058), V3(0, 0.915, 0.046)], 0.012, 10, 8, 0.88, 0);
+  }
+
+  // ---------- НОГИ v7: femur swept + head/neck/trochanters/condyles, tibia crest, fibula, ankle, ступня полная ----------
+  [-1, 1].forEach(s => {
+    const hipJ = V3(s * ANAT122.legs.hipX, ANAT122.legs.hipY, 0.000);
+    const knee = V3(s * ANAT122.legs.kneeX, ANAT122.legs.kneeY, 0.020);
+    const ankle = V3(s * ANAT122.legs.ankleX, ANAT122.legs.ankleY, 0.010);
+    const femHead = V3(s * 0.085, 0.972, 0.002);
+    const femMid = V3(s * 0.148, 0.762, 0.016);
+    addSweptProfile([femHead, V3(s * 0.112, 0.945, 0.002), femMid, knee], [[0, 0.026, 0.024], [0.16, 0.023, 0.021], [0.38, 0.016, 0.015], [0.72, 0.017, 0.016], [0.92, 0.028, 0.026], [1, 0.030, 0.027]], 22, 14, 0.90, 0);
+    addScaledSphere(femHead, [0, 0, 0], V3(0.027, 0.027, 0.027), 14, 10, 0.92, 0);
+    addScaledSphere(V3(s * 0.110, 0.948, -0.004), [0, 0, s * 0.3], V3(0.023, 0.031, 0.024), 12, 10, 0.88, 0);
+    addScaledSphere(V3(s * 0.088, 0.928, -0.012), [0, 0, 0], V3(0.014, 0.017, 0.014), 10, 8, 0.80, 0);
+    [-1, 1].forEach(m => addScaledSphere(V3(knee.x + m * 0.0175, knee.y - 0.002, knee.z + 0.002), [0, 0, 0], V3(0.020, 0.025, 0.0275), 14, 10, 0.92, 0));
+    addScaledSphere(V3(knee.x, knee.y + 0.010, knee.z + 0.034), [0, 0, 0], V3(0.0175, 0.0225, 0.010), 14, 10, 0.98, 0);
+    addScaledSphere(V3(knee.x, knee.y - 0.020, knee.z + 0.002), [0, 0, 0], V3(0.032, 0.016, 0.028), 14, 10, 0.90, 0);
+    const tibA = V3(knee.x - s * 0.010, knee.y - 0.026, knee.z + 0.004), tibB = V3(ankle.x - s * 0.007, ankle.y + 0.008, ankle.z + 0.003);
+    const tibMid = tibA.clone().add(tibB).multiplyScalar(0.5); tibMid.z += 0.004;
+    addSweptBone(tibA, tibMid, tibB, 0.027, 0.014, 0.021, 0.90, 0);
+    addTube([V3(tibA.x, tibA.y - 0.03, tibA.z + 0.020), V3(tibMid.x, tibMid.y + 0.02, tibMid.z + 0.016), V3(tibB.x + s * 0.006, tibB.y + 0.07, tibB.z + 0.013)], 0.0055, 12, 6, 0.92, 0);
+    const fibA = V3(knee.x + s * 0.040, knee.y - 0.034, knee.z - 0.008), fibB = V3(ankle.x + s * 0.030, ankle.y + 0.004, ankle.z - 0.004);
+    addScaledSphere(fibA, [0, 0, 0], V3(0.0125, 0.0125, 0.0125), 10, 8, 0.86, 0);
+    addSweptBone(fibA, fibA.clone().add(fibB).multiplyScalar(0.5), fibB, 0.010, 0.007, 0.011, 0.82, 0);
+    addScaledSphere(V3(fibB.x, fibB.y - 0.014, fibB.z), [0, 0, 0], V3(0.0125, 0.017, 0.013), 10, 8, 0.90, 0);
+    addScaledSphere(V3(ankle.x - s * 0.022, ankle.y - 0.010, ankle.z + 0.002), [0, 0, 0], V3(0.015, 0.022, 0.016), 12, 10, 0.92, 0);
+    addJointSphere(ankle, 0.024, 0.88, 0);
+    // ступня: calcaneus/talus/navicular/cuboid/3 cuneiform/5 metatarsals/пальцы 3 сегмента, длина ~0.255
+    const fyaw = s * 0.38;
+    const fwd = V3(Math.sin(fyaw), 0, Math.cos(fyaw)), rgt = V3(Math.cos(fyaw), 0, -Math.sin(fyaw));
+    const FP = (along, side, y) => V3(ankle.x + fwd.x * along + rgt.x * side, y, ankle.z + fwd.z * along + rgt.z * side);
+    addScaledSphere(FP(-0.030, 0, 0.040), [0.5, fyaw, 0], V3(0.026, 0.032, 0.044), 12, 10, 0.82, 0);
+    addScaledSphere(FP(0.016, 0, 0.054), [0, fyaw, 0], V3(0.029, 0.026, 0.037), 12, 10, 0.88, 0);
+    addScaledSphere(FP(0.058, 0, 0.046), [0, fyaw, 0], V3(0.025, 0.019, 0.021), 10, 8, 0.86, 0);
+    addScaledSphere(FP(0.062, -s * 0.030, 0.040), [0, fyaw, 0], V3(0.021, 0.017, 0.023), 10, 8, 0.84, 0);
+    for (let ci = 0; ci < 3; ci++) addScaledSphere(FP(0.096, (ci - 1) * 0.024, 0.038), [0, fyaw, 0], V3(0.013, 0.012, 0.017), 10, 8, 0.88, 0);
+    const toeLen = [0.088, 0.076, 0.068, 0.057, 0.046];
+    for (let ti = 0; ti < 5; ti++) {
+      const off = -s * (0.030 - ti * 0.015);
+      const mBase = FP(0.048, off * 0.8, 0.042), mTip = FP(0.138, off, 0.018);
+      addLatheBone(mBase, mTip, 0.0095, 0.0125, 0.0105, 8, 0.88, 0);
+      const base = FP(0.138, off, 0.016);
+      const d1 = fwd.clone().multiplyScalar(0.88).add(rgt.clone().multiplyScalar(off * 1.1)).normalize();
+      const j1 = base.clone().add(d1.clone().multiplyScalar(toeLen[ti] * 0.46)); j1.y = 0.013;
+      const d2 = fwd.clone().multiplyScalar(0.94).add(rgt.clone().multiplyScalar(off * 1.6)).normalize();
+      const j2 = j1.clone().add(d2.clone().multiplyScalar(toeLen[ti] * 0.32)); j2.y = 0.010;
+      const tip = j2.clone().add(d2.multiplyScalar(toeLen[ti] * 0.22)); tip.y = 0.009;
+      addLatheBone(base, j1, 0.0085, 0.0105, 0.008, 8, 0.88, 0);
+      addLatheBone(j1, j2, 0.0068, 0.008, 0.0062, 8, 0.90, 0);
+      addLatheBone(j2, tip, 0.0052, 0.0062, 0.0038, 8, 0.92, 0);
+    }
+  });
+
+  // ---------- РУКИ v7: знак-фрейм как раньше, humerus swept, elbow assembly, radius/ulna, кисти carpals+metacarpals+фаланги ----------
+  const signQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.06, 0.15, 0.28));
+  const sX = V3(1, 0, 0).applyQuaternion(signQ), sY = V3(0, 1, 0).applyQuaternion(signQ), sZ = V3(0, 0, 1).applyQuaternion(signQ);
+  const signC = V3(0.50, 0.84, 0.21);
+  const signTopC = signC.clone().add(sY.clone().multiplyScalar(0.18));
+  const gripC = signTopC.clone().add(sX.clone().multiplyScalar(-0.10));
+  const palmL = gripC.clone().add(sZ.clone().multiplyScalar(-0.018)).add(sY.clone().multiplyScalar(-0.040));
+  const wrL = palmL.clone().add(V3(0.015, 0.052, -0.035));
+  LM122.wristLeft = wrL.clone();
+  const shR = LM122.shoulderRight.clone(), elR = LM122.elbowRight.clone(), wrR = LM122.wristRight.clone();
+  const shL = LM122.shoulderLeft.clone(), elL = LM122.elbowLeft.clone();
+  // поднятая правая рука
+  addScaledSphere(shR, [0, 0, 0], V3(0.024, 0.024, 0.024), 14, 10, 0.92, 1);
+  addScaledSphere(V3(shR.x - 0.012, shR.y + 0.014, shR.z - 0.004), [0, 0, 0], V3(0.016, 0.020, 0.018), 12, 10, 0.90, 1);
+  addScaledSphere(V3(shR.x + 0.010, shR.y + 0.002, shR.z + 0.014), [0, 0, 0], V3(0.012, 0.015, 0.013), 10, 8, 0.88, 1);
+  addSweptBone(shR, shR.clone().add(elR).multiplyScalar(0.5), elR, 0.022, 0.0135, 0.020, 0.90, 1);
+  {
+    const dir = wrR.clone().sub(elR).normalize();
+    let perp = V3(0, 0, 1).cross(dir).clone(); if (perp.lengthSq() < 0.01) perp = V3(1, 0, 0); perp.normalize();
+    [-0.0135, 0.0135].forEach(off => addScaledSphere(elR.clone().add(perp.clone().multiplyScalar(off)).add(V3(0, 0, 0.004)), [0, 0, 0], V3(0.014, 0.014, 0.015), 12, 10, 0.92, 1));
+    addScaledSphere(elR.clone().add(dir.clone().multiplyScalar(-0.012)).add(V3(0, 0, -0.010)), [0, 0, 0], V3(0.013, 0.017, 0.013), 12, 10, 0.90, 1);
+    const rA = elR.clone().add(perp.clone().multiplyScalar(0.016)), rB = wrR.clone().add(perp.clone().multiplyScalar(0.013));
+    const uA = elR.clone().add(perp.clone().multiplyScalar(-0.016)), uB = wrR.clone().add(perp.clone().multiplyScalar(-0.013));
+    addSweptBone(rA, rA.clone().add(rB).multiplyScalar(0.5), rB, 0.011, 0.009, 0.0175, 0.90, 1);
+    addSweptBone(uA, uA.clone().add(uB).multiplyScalar(0.5), uB, 0.013, 0.010, 0.011, 0.88, 1);
+    addScaledSphere(uA.clone().add(dir.clone().multiplyScalar(-0.010)), [0, 0, 0], V3(0.014, 0.018, 0.014), 12, 10, 0.90, 1);
+    addScaledSphere(rA.clone().add(dir.clone().multiplyScalar(0.006)), [0, 0, 0], V3(0.011, 0.010, 0.011), 10, 8, 0.92, 1);
+  }
+  { // правая кисть: carpals + metacarpals + 3-сегментные пальцы + thumb
+    const dir = wrR.clone().sub(elR).normalize();
+    const palmC = wrR.clone().add(dir.clone().multiplyScalar(0.045));
+    const q = new THREE.Quaternion().setFromUnitVectors(V3(0, 1, 0), dir);
+    addGeo(new THREE.SphereGeometry(1, 14, 10), new THREE.Matrix4().compose(palmC, q, V3(0.043, 0.055, 0.018)), 0.90, 1);
+    const spread = V3(-dir.y, dir.x, 0).normalize();
+    [[-0.014, 0], [0.002, 0.006], [0.016, -0.004]].forEach(cc => addScaledSphere(wrR.clone().add(dir.clone().multiplyScalar(0.018)).add(spread.clone().multiplyScalar(cc[0])).add(V3(0, 0, cc[1])), [0, 0, 0], V3(0.011, 0.011, 0.010), 10, 8, 0.88, 1));
+    const flen = [[0.030, 0.026, 0.020], [0.034, 0.028, 0.022], [0.032, 0.026, 0.020], [0.026, 0.022, 0.017]];
+    for (let i = 0; i < 4; i++) {
+      const off = (i - 1.5) * 0.016;
+      const mc0 = palmC.clone().add(dir.clone().multiplyScalar(0.028)).add(spread.clone().multiplyScalar(off));
+      const mc1 = mc0.clone().add(dir.clone().multiplyScalar(0.030)).add(spread.clone().multiplyScalar(off * 0.35));
+      addLatheBone(mc0, mc1, 0.0072, 0.0088, 0.0078, 8, 0.92, 1);
+      const d1 = dir.clone().add(spread.clone().multiplyScalar(off * 2.0)).normalize();
+      const j1 = mc1.clone().add(d1.clone().multiplyScalar(flen[i][0]));
+      const d2 = d1.clone().add(V3(0, 0, 0.28)).normalize();
+      const j2 = j1.clone().add(d2.clone().multiplyScalar(flen[i][1]));
+      const tip = j2.clone().add(d2.multiplyScalar(flen[i][2]));
+      addLatheBone(mc1, j1, 0.0070, 0.0088, 0.0068, 8, 0.92, 1);
+      addLatheBone(j1, j2, 0.0058, 0.0068, 0.0054, 8, 0.92, 1);
+      addLatheBone(j2, tip, 0.0050, 0.0054, 0.0036, 8, 0.92, 1);
+    }
+    const medial = spread.clone().multiplyScalar(-1);
+    const th0 = palmC.clone().add(medial.clone().multiplyScalar(0.038)).add(V3(0, 0, 0.008));
+    const thDir = dir.clone().multiplyScalar(0.5).add(medial.clone().multiplyScalar(0.85)).add(V3(0, 0, 0.20)).normalize();
+    const th1 = th0.clone().add(thDir.clone().multiplyScalar(0.030));
+    const th2 = th1.clone().add(thDir.clone().multiplyScalar(0.026));
+    const thTip = th2.clone().add(thDir.clone().multiplyScalar(0.020));
+    addLatheBone(th0, th1, 0.0082, 0.0102, 0.0088, 8, 0.92, 1);
+    addLatheBone(th1, th2, 0.0068, 0.0078, 0.0064, 8, 0.92, 1);
+    addLatheBone(th2, thTip, 0.0056, 0.0062, 0.0040, 8, 0.92, 1);
+  }
+  // опущенная левая рука
+  const leftArmStart = ARM.length;
+  addScaledSphere(shL, [0, 0, 0], V3(0.024, 0.024, 0.024), 14, 10, 0.92, 0);
+  addScaledSphere(V3(shL.x + 0.012, shL.y + 0.014, shL.z - 0.004), [0, 0, 0], V3(0.016, 0.020, 0.018), 12, 10, 0.90, 0);
+  addScaledSphere(V3(shL.x - 0.010, shL.y + 0.002, shL.z + 0.014), [0, 0, 0], V3(0.012, 0.015, 0.013), 10, 8, 0.88, 0);
+  addSweptBone(shL, shL.clone().add(elL).multiplyScalar(0.5), elL, 0.022, 0.0135, 0.020, 0.90, 0);
+  {
+    const dir = wrL.clone().sub(elL).normalize();
+    let perp = V3(0, 0, 1).cross(dir).clone(); if (perp.lengthSq() < 0.01) perp = V3(1, 0, 0); perp.normalize();
+    [-0.0135, 0.0135].forEach(off => addScaledSphere(elL.clone().add(perp.clone().multiplyScalar(off)).add(V3(0, 0, 0.004)), [0, 0, 0], V3(0.014, 0.014, 0.015), 12, 10, 0.92, 0));
+    addScaledSphere(elL.clone().add(dir.clone().multiplyScalar(-0.012)).add(V3(0, 0, -0.010)), [0, 0, 0], V3(0.013, 0.017, 0.013), 12, 10, 0.90, 0);
+    const rA = elL.clone().add(perp.clone().multiplyScalar(0.016)), rB = wrL.clone().add(perp.clone().multiplyScalar(0.013));
+    const uA = elL.clone().add(perp.clone().multiplyScalar(-0.016)), uB = wrL.clone().add(perp.clone().multiplyScalar(-0.013));
+    addSweptBone(rA, rA.clone().add(rB).multiplyScalar(0.5), rB, 0.011, 0.009, 0.0175, 0.90, 0);
+    addSweptBone(uA, uA.clone().add(uB).multiplyScalar(0.5), uB, 0.013, 0.010, 0.011, 0.88, 0);
+    addScaledSphere(uA.clone().add(dir.clone().multiplyScalar(-0.010)), [0, 0, 0], V3(0.014, 0.018, 0.014), 12, 10, 0.90, 0);
+    addScaledSphere(rA.clone().add(dir.clone().multiplyScalar(0.006)), [0, 0, 0], V3(0.011, 0.010, 0.011), 10, 8, 0.92, 0);
+    [[-0.013, 0], [0.002, 0.005], [0.015, -0.003]].forEach(cc => addScaledSphere(wrL.clone().add(dir.clone().multiplyScalar(0.016)).add(perp.clone().multiplyScalar(cc[0])).add(V3(0, 0, cc[1])), [0, 0, 0], V3(0.010, 0.010, 0.009), 10, 8, 0.88, 0));
+  }
+  addScaledSphere(palmL, [HEAD_PITCH122, 0, 0], V3(0.040, 0.050, 0.019), 14, 10, 0.90, 0);
+  for (let i = 0; i < 4; i++) {
+    const fx = (i - 1.5) * 0.019;
+    const mc0 = palmL.clone().add(sX.clone().multiplyScalar(fx)).add(sY.clone().multiplyScalar(0.018)).add(sZ.clone().multiplyScalar(-0.004));
+    const base = gripC.clone().add(sX.clone().multiplyScalar(fx)).add(sZ.clone().multiplyScalar(0.008)).add(sY.clone().multiplyScalar(-0.014));
+    addLatheBone(mc0, base, 0.0070, 0.0086, 0.0076, 8, 0.92, 0);
+    const joint = base.clone().add(sZ.clone().multiplyScalar(0.026)).add(sY.clone().multiplyScalar(-0.010));
+    const mid2 = joint.clone().add(sY.clone().multiplyScalar(-0.026)).add(sZ.clone().multiplyScalar(0.004));
+    const tip = mid2.clone().add(sY.clone().multiplyScalar(-0.026)).add(sX.clone().multiplyScalar(0.004));
+    addLatheBone(base, joint, 0.0072, 0.0090, 0.0068, 8, 0.92, 0);
+    addLatheBone(joint, mid2, 0.0058, 0.0068, 0.0054, 8, 0.92, 0);
+    addLatheBone(mid2, tip, 0.0050, 0.0054, 0.0036, 8, 0.92, 0);
+  }
+  {
+    const base = gripC.clone().add(sX.clone().multiplyScalar(-0.055)).add(sZ.clone().multiplyScalar(-0.016)).add(sY.clone().multiplyScalar(-0.010));
+    const mid2 = base.clone().add(sY.clone().multiplyScalar(0.030)).add(sZ.clone().multiplyScalar(0.002));
+    const tip = mid2.clone().add(sY.clone().multiplyScalar(0.028)).add(sZ.clone().multiplyScalar(0.004));
+    addLatheBone(base, mid2, 0.0078, 0.0098, 0.0076, 8, 0.92, 0);
+    addLatheBone(mid2, tip, 0.0062, 0.0070, 0.0044, 8, 0.92, 0);
+  }
+  ARM.fill(-1,leftArmStart);
+
+  // ---------- AO пост-обработка: глазницы/нос/рот + внутренняя клетка рёбер ----------
+  {
+    const spots = [
+      { c: hyr(0.032, 1.672, 0.078), r: 0.036, f: 0.985 }, // v7 орбиты по спеке
+      { c: hyr(-0.032, 1.672, 0.078), r: 0.036, f: 0.985 }, // v7
+      { c: hyr(0, 1.622, 0.086), r: 0.024, f: 0.985 }, // v7 нос
+      { c: hyr(0, 1.600, 0.075), r: 0.044, f: 0.88 } // v6 рот глубже
+    ];
+    for (let i = 0; i < POS.length; i += 3) {
+      const x = POS[i], y = POS[i + 1], z = POS[i + 2];
+      let mul = 1;
+      for (const sp of spots) {
+        const dd = Math.hypot(x - sp.c.x, y - sp.c.y, z - sp.c.z);
+        if (dd < sp.r) { const t = 1 - dd / sp.r; mul *= (1 - sp.f * t * t); }
+      }
+      if (y > 1.10 && y < 1.54 && z < -0.015 && Math.abs(x) < 0.17) mul *= 0.34; // v6: клетка/позвоночник ~#080709
+      if (y > 1.00 && y < 1.56 && Math.abs(x) < 0.045 && z < -0.020) mul *= 0.55; // v6: межпозвоночные щели темнее
+      if (y > 0.885 && y < 1.00 && Math.abs(Math.abs(x) - 0.076) < 0.028 && Math.abs(y - 0.942) < 0.036 && z > -0.07 && z < 0.06) mul *= 0.42; // v7 foramina
+      if (mul !== 1) { COL[i] *= mul; COL[i + 1] *= mul; COL[i + 2] *= mul; }
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(POS, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(NOR, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(COL, 3));
+  geo.setAttribute('aSeed', new THREE.Float32BufferAttribute(SED, 1));
+  geo.setAttribute('aArmR', new THREE.Float32BufferAttribute(ARM, 1));
+  if (UV.length) geo.setAttribute('uv', new THREE.Float32BufferAttribute(UV, 2)); // v6: UV под PBR-карты
+  geo.setIndex(IDX);
+  geo.computeBoundingBox(); geo.computeBoundingSphere();
+  const tris122 = Math.round(IDX.length / 3);
+
+  // ---------- ШЕЙДЕРНЫЙ groove (prepare под InstancedMesh: displacement до instanceMatrix) ----------
+  const U122 = { uTime: { value: 0 }, uKick: { value: 0 }, uSnare: { value: 0 }, uFlameIntensity: { value: 0 }, uWalk: { value: 0 }, uWalkPhase: { value: 0 } }; // v7.6: ходьба (показ)
+  const heroVert122 = [
+    '#include <begin_vertex>',
+    'float heroH122 = clamp(position.y / 1.80, 0.0, 1.0);',
+    'vHeroLocal122 = position; vHeroH122 = heroH122; vHeroArmR122 = aArmR; vHeroSeed122 = aSeed;',
+    'float heroPh122 = aSeed * 6.28318;',
+    'transformed.y -= uKick * 0.18 * smoothstep(0.10, 0.45, heroH122);', // foot-lock: при h<=0.10 сдвига нет
+    'transformed.z += uKick * 0.16 * pow(heroH122, 1.6);', // headbang/pitch корпуса вперёд
+    'float heroArmM122 = max(0.0,aArmR) * smoothstep(0.65, 0.80, heroH122);',
+    'float heroPump122 = clamp(uSnare * 0.85 + uKick * 0.55, 0.0, 1.15);',
+    'transformed.y += heroPump122 * 0.055 * heroArmM122 * (0.75 + 0.25 * sin(uTime * 9.0 + heroPh122));',
+    'transformed.x += heroPump122 * 0.030 * heroArmM122 * sin(uTime * 7.3 + heroPh122 * 1.7);',
+    'transformed.x += sin(uTime * 0.9 + heroPh122) * 0.006 * smoothstep(0.3, 1.0, heroH122);',
+    'transformed.z += sin(uTime * 0.7 + heroPh122 * 1.3) * 0.004 * heroH122;',
+    'float walkSide122 = position.x > 0.0 ? 0.0 : 3.14159;', // v7.6: чередование ног (левая/правая фазы)
+    'float walkLift122 = (1.0 - smoothstep(0.86, 0.98, position.y)) * (1.0 - smoothstep(0.30, 0.42, abs(position.x)));', // только ноги, не знак/корпус
+    'transformed.x += uWalk * 0.17 * sin(uWalkPhase + walkSide122) * walkLift122;',
+    'transformed.y += uWalk * 0.075 * max(0.0, sin(uWalkPhase + walkSide122 + 1.5708)) * walkLift122;'
+  ].join('\n');
+  const heroVertHead122 = [
+    'attribute float aSeed; attribute float aArmR;',
+    'uniform float uTime; uniform float uKick; uniform float uSnare; uniform float uFlameIntensity; uniform float uWalk; uniform float uWalkPhase;',
+    'varying vec3 vHeroLocal122; varying float vHeroH122; varying float vHeroArmR122; varying float vHeroSeed122;'
+  ].join('\n');
+  function injectGroove122(shader, rim122) {
+    shader.uniforms.uTime = U122.uTime; shader.uniforms.uKick = U122.uKick; shader.uniforms.uSnare = U122.uSnare; shader.uniforms.uFlameIntensity = U122.uFlameIntensity; shader.uniforms.uWalk = U122.uWalk; shader.uniforms.uWalkPhase = U122.uWalkPhase;
+    shader.vertexShader = heroVertHead122 + '\n' + shader.vertexShader.replace('#include <begin_vertex>', heroVert122);
+    if (rim122) {
+      shader.fragmentShader = [
+        'uniform float uTime; uniform float uKick; uniform float uSnare; uniform float uFlameIntensity;',
+        'varying vec3 vHeroLocal122; varying float vHeroH122; varying float vHeroArmR122; varying float vHeroSeed122;',
+        'float heroGrain122(vec3 p){ float g1 = sin(p.x * 121.0 + sin(p.y * 97.0) * 1.7 + sin(p.z * 131.0) * 1.7); float g2 = sin(dot(floor(p * 46.0), vec3(12.9898, 78.233, 37.719)) * 43758.5453); return clamp(0.5 + 0.32 * g1 + 0.18 * g2, 0.0, 1.0); }'
+      ].join('\n') + '\n' + shader.fragmentShader
+        .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = clamp(roughnessFactor + (heroGrain122(vHeroLocal122) - 0.5) * 0.12, 0.38, 1.0); // v6.2: полishing condyles, без зеркального пересвета рёбер')
+        .replace('#include <emissivemap_fragment>', [
+          '#include <emissivemap_fragment>',
+          '{',
+          '  vec3 heroN122 = normalize(normal);',
+          '  vec3 heroV122 = normalize(vViewPosition);',
+          '  float heroRim122 = pow(1.0 - max(dot(heroN122, heroV122), 0.0), 2.8);',
+          '  float heroSide122 = smoothstep(0.45, -0.45, heroN122.x); // экранно-левая грань: crimson, правая: cool steel',
+          '  vec3 heroRimCol122 = mix(vec3(0.35, 0.45, 0.65), vec3(1.0, 0.14, 0.08), heroSide122); // v6: crimson per ref',
+          '  float heroRimI122 = clamp((0.65 + 0.50 * clamp(uKick, 0.0, 1.0) + 0.40 * clamp(uFlameIntensity, 0.0, 1.0)) * mix(0.45, 1.45, heroSide122), 0.0, 1.6);', // v5: rim жёстче
+          '  float heroKey122 = pow(max(dot(normalize(normal), normalize(vec3(0.25, 0.75, 0.65))), 0.0), 3.0);', // v6 front-top cool key (view-ish approx via local normal)
+          '  totalEmissiveRadiance += vec3(0.75, 0.78, 0.85) * heroKey122 * 0.055 * (0.75 + 0.25 * heroGrain122(vHeroLocal122)); // v6.1 не пересвечивать рёбра',
+          '  totalEmissiveRadiance += heroRimCol122 * heroRim122 * heroRimI122;',
+          '  vec3 heroEyeP122 = vHeroLocal122;', // v7.3: горящие глаза — обратная развёртка позы головы (yaw 0.42/pitch -0.17) в head-local
+          '  { float ep122 = 0.17; float ey122 = heroEyeP122.y - 1.575; float ez122 = heroEyeP122.z - 0.010;',
+          '    heroEyeP122.y = 1.575 + ey122 * cos(ep122) - ez122 * sin(ep122);',
+          '    heroEyeP122.z = 0.010 + ey122 * sin(ep122) + ez122 * cos(ep122); }',
+          '  { float ew122 = 0.42; float ex122 = heroEyeP122.x; float ez122 = heroEyeP122.z - 0.004;',
+          '    heroEyeP122.x = ex122 * cos(ew122) - ez122 * sin(ew122);',
+          '    heroEyeP122.z = 0.004 + ex122 * sin(ew122) + ez122 * cos(ew122); }',
+          '  float heroEyeBoost122 = (0.85 + 0.15 * sin(uTime * 21.0 + vHeroSeed122 * 40.0) + 0.08 * sin(uTime * 47.0)) * (1.10 + 0.55 * clamp(uKick, 0.0, 1.0) + 0.35 * clamp(uFlameIntensity, 0.0, 1.0));',
+          '  for (int ei122 = 0; ei122 < 2; ei122++) {',
+          '    float es122 = ei122 == 0 ? -1.0 : 1.0;',
+          '    float eph122 = heroEyeBoost122 + (ei122 == 0 ? 0.10 * sin(uTime * 29.0) : 0.10 * sin(uTime * 29.0 + 2.1));',
+          '    vec3 ed122 = (heroEyeP122 - vec3(es122 * 0.032, 1.674, 0.070)) / vec3(0.030, 0.034, 0.045);',
+          '    float em122 = smoothstep(1.05, 0.25, length(ed122));',
+          '    vec3 ec122 = (heroEyeP122 - vec3(es122 * 0.032, 1.674, 0.072)) / vec3(0.016, 0.019, 0.026);',
+          '    float ek122 = smoothstep(1.0, 0.15, length(ec122));',
+          '    totalEmissiveRadiance += vec3(1.0, 0.16, 0.03) * em122 * 1.35 * eph122;', // край гнезда: тёмно-красное пламя
+          '    totalEmissiveRadiance += vec3(1.0, 0.55, 0.10) * ek122 * 2.6 * eph122;', // ядро: горячий оранжевый
+          '  }',
+          '}'
+        ].join('\n'));
+    }
+  }
+
+  // ---------- v6: процедурные PBR-карты кости 1024 (albedo/normal/bump/rough/ao) ----------
+  function makeHeroBoneMaps122() {
+    if (!mkCanvas || !mkTex) return null;
+    try {
+      const S6 = 1024; // v7.20: 2048 отклонены — CPU-генерация нормали вешает загрузку (проверено CDP, таймаут)
+      // детерминированный RNG (стабильность билда/превью)
+      let sd6 = 987654321;
+      const rnd6 = () => { sd6 = (sd6 * 16807) % 2147483647; return sd6 / 2147483647; };
+      function canvas6(){ return mkCanvas(S6, S6); }
+      function ctx6(cv){ return cv.getContext('2d'); }
+      function makeNormalFromHeight6(hc, strength) {
+        const w = hc.width, h = hc.height;
+        const src = hc.getContext('2d').getImageData(0, 0, w, h).data;
+        const out = mkCanvas(w, h), g = out.getContext('2d');
+        const img = g.createImageData(w, h), dst = img.data;
+        const hv = (x, y) => src[((((y + h) % h) * w) + ((x + w) % w)) * 4] / 255;
+        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+          const dx = (hv(x + 1, y) - hv(x - 1, y)) * strength;
+          const dy = (hv(x, y + 1) - hv(x, y - 1)) * strength;
+          const inv = 1 / Math.sqrt(dx * dx + dy * dy + 1);
+          const j = (y * w + x) * 4;
+          dst[j] = (-dx * inv * 0.5 + 0.5) * 255;
+          dst[j + 1] = (dy * inv * 0.5 + 0.5) * 255;
+          dst[j + 2] = inv * 255;
+          dst[j + 3] = 255;
+        }
+        g.putImageData(img, 0, 0);
+        return out;
+      }
+      // --- height: трабекулярное зерно + продольные борозды + поры + швы черепа ---
+      const heightCv = canvas6(), hg = ctx6(heightCv);
+      hg.fillStyle = '#8a8a8a'; hg.fillRect(0, 0, S6, S6);
+      // многооктавные пятна
+      for (let o = 0; o < 4; o++) {
+        const n = 900 - o * 160, rad = 26 - o * 5;
+        for (let i = 0; i < n; i++) {
+          const x = rnd6() * S6, y = rnd6() * S6, r = 2 + rnd6() * rad;
+          const gr = hg.createRadialGradient(x, y, 0, x, y, r);
+          const dark = rnd6() < 0.5;
+          gr.addColorStop(0, dark ? 'rgba(52,52,52,0.20)' : 'rgba(215,215,215,0.16)');
+          gr.addColorStop(1, 'rgba(128,128,128,0)');
+          hg.fillStyle = gr; hg.beginPath(); hg.arc(x, y, r, 0, 6.283); hg.fill();
+        }
+      }
+      // продольные страпы (вдоль U — для lathe/tube это вдоль кости)
+      hg.lineWidth = 1;
+      for (let i = 0; i < 1400; i++) {
+        const x = rnd6() * S6, y = rnd6() * S6, len = 20 + rnd6() * 140;
+        hg.strokeStyle = rnd6() < 0.55 ? 'rgba(60,60,60,0.13)' : 'rgba(205,205,205,0.10)';
+        hg.beginPath(); hg.moveTo(x, y);
+        hg.lineTo(x + (rnd6() - 0.5) * 10, y + len); hg.stroke();
+      }
+      // сосудистые поры: тёмные ямки с бликом рядом
+      for (let i = 0; i < 2600; i++) {
+        const x = rnd6() * S6, y = rnd6() * S6, r = 0.8 + rnd6() * 3.2;
+        hg.fillStyle = 'rgba(28,28,28,0.55)';
+        hg.beginPath(); hg.arc(x, y, r, 0, 6.283); hg.fill();
+        hg.fillStyle = 'rgba(220,220,220,0.28)';
+        hg.beginPath(); hg.arc(x + r * 0.7, y - r * 0.7, r * 0.45, 0, 6.283); hg.fill();
+      }
+      // микротрещины
+      hg.lineWidth = 1;
+      for (let i = 0; i < 240; i++) {
+        let x = rnd6() * S6, y = rnd6() * S6;
+        hg.strokeStyle = 'rgba(35,35,35,0.5)';
+        hg.beginPath(); hg.moveTo(x, y);
+        const seg = 3 + (rnd6() * 5 | 0);
+        for (let k = 0; k < seg; k++) { x += (rnd6() - 0.5) * 46; y += (rnd6() - 0.5) * 46; hg.lineTo(x, y); }
+        hg.stroke();
+      }
+      // черепные швы: зигзаг-линии (попадают в основном на череп UV-области; на костях дают тонкую фактуру)
+      hg.strokeStyle = 'rgba(40,40,40,0.65)'; hg.lineWidth = 2;
+      function suture6(x0, y0, x1, y1, amp, step) {
+        hg.beginPath(); hg.moveTo(x0, y0);
+        const dx = x1 - x0, dy = y1 - y0, len = Math.hypot(dx, dy) || 1;
+        const nx = -dy / len, ny = dx / len, nseg = Math.max(2, Math.floor(len / step));
+        for (let i = 1; i <= nseg; i++) {
+          const t = i / nseg, off = (i % 2 ? amp : -amp) * (0.4 + rnd6() * 0.6);
+          hg.lineTo(x0 + dx * t + nx * off, y0 + dy * t + ny * off);
+        }
+        hg.stroke();
+      }
+      // v7: швы ТОЛЬКО в черепном UV-острове (canvas rect x40..470, y560..980; flipY учтён диапазоном)
+      suture6(60, 620, 460, 655, 8, 22);
+      suture6(255, 575, 248, 900, 7, 20);
+      suture6(90, 860, 440, 835, 7, 22);
+      const normalCv = makeNormalFromHeight6(heightCv, 2.6);
+      // --- albedo: aged ivory-ash -> charcoal-brown в углублениях (пятна + поры темнят) ---
+      const albCv = canvas6(), ag = ctx6(albCv);
+      ag.fillStyle = '#8c8884'; ag.fillRect(0, 0, S6, S6); // v7 main bone surface по спеке §12
+      for (let i = 0; i < 1500; i++) {
+        const x = rnd6() * S6, y = rnd6() * S6, r = 6 + rnd6() * 90;
+        const gr = ag.createRadialGradient(x, y, 0, x, y, r);
+        const pick = rnd6();
+        const col = pick < 0.38 ? 'rgba(162,154,144,' : (pick < 0.72 ? 'rgba(81,75,73,' : 'rgba(23,20,22,'); // v7 шкала: ridge #a29a90 / recess #514b49 / cavity #171416
+        gr.addColorStop(0, col + (0.05 + rnd6() * 0.16).toFixed(3) + ')');
+        gr.addColorStop(1, 'rgba(0,0,0,0)');
+        ag.fillStyle = gr; ag.beginPath(); ag.arc(x, y, r, 0, 6.283); ag.fill();
+      }
+      // тёмные сосудистые пятна/прожилки
+      for (let i = 0; i < 700; i++) {
+        const x = rnd6() * S6, y = rnd6() * S6, len = 16 + rnd6() * 120;
+        ag.strokeStyle = 'rgba(24,20,20,' + (0.05 + rnd6() * 0.16).toFixed(3) + ')';
+        ag.lineWidth = 0.8 + rnd6() * 2.2;
+        ag.beginPath(); ag.moveTo(x, y); ag.lineTo(x + (rnd6() - 0.5) * 22, y + len); ag.stroke();
+      }
+      // поры темнят albedo синхронно с height
+      for (let i = 0; i < 2200; i++) {
+        const x = rnd6() * S6, y = rnd6() * S6, r = 0.8 + rnd6() * 3.0;
+        ag.fillStyle = 'rgba(18,16,16,0.34)';
+        ag.beginPath(); ag.arc(x, y, r, 0, 6.283); ag.fill();
+      }
+      // --- roughness: condyles глянцевее (тёмные области), shafts матовые (светлые) ---
+      const rghCv = canvas6(), rg = ctx6(rghCv);
+      rg.fillStyle = '#c8c8c8'; rg.fillRect(0, 0, S6, S6); // ~0.78 matte base
+      for (let i = 0; i < 1200; i++) {
+        const x = rnd6() * S6, y = rnd6() * S6, r = 4 + rnd6() * 70;
+        const gr = rg.createRadialGradient(x, y, 0, x, y, r);
+        const polished = rnd6() < 0.38;
+        gr.addColorStop(0, polished ? 'rgba(70,70,70,0.28)' : 'rgba(235,235,235,0.20)');
+        gr.addColorStop(1, 'rgba(128,128,128,0)');
+        rg.fillStyle = gr; rg.beginPath(); rg.arc(x, y, r, 0, 6.283); rg.fill();
+      }
+      // продольные полированные дорожки (как на condyle-бликах)
+      for (let i = 0; i < 260; i++) {
+        const x = rnd6() * S6, y = rnd6() * S6, len = 30 + rnd6() * 160;
+        rg.strokeStyle = 'rgba(80,80,80,' + (0.10 + rnd6() * 0.22).toFixed(3) + ')';
+        rg.lineWidth = 1 + rnd6() * 4;
+        rg.beginPath(); rg.moveTo(x, y); rg.lineTo(x + (rnd6() - 0.5) * 14, y + len); rg.stroke();
+      }
+      // --- AO-карта (умножается на vertex AO): крупное пятнистое затемнение углублений ---
+      const aoCv = canvas6(), aoG = ctx6(aoCv);
+      aoG.fillStyle = '#f2f2f2'; aoG.fillRect(0, 0, S6, S6);
+      for (let i = 0; i < 800; i++) {
+        const x = rnd6() * S6, y = rnd6() * S6, r = 8 + rnd6() * 110;
+        const gr = aoG.createRadialGradient(x, y, 0, x, y, r);
+        gr.addColorStop(0, 'rgba(8,7,9,' + (0.04 + rnd6() * 0.22).toFixed(3) + ')');
+        gr.addColorStop(1, 'rgba(0,0,0,0)');
+        aoG.fillStyle = gr; aoG.beginPath(); aoG.arc(x, y, r, 0, 6.283); aoG.fill();
+      }
+      function tex6(cv, srgb, rep) {
+        const t = mkTex(cv, !!srgb, 16); // v7.16: анизотропия карт героя 8->16 (аудит-2027 §6)
+        t.wrapS = t.wrapT = THREE.RepeatWrapping;
+        if (rep) t.repeat.set(rep[0], rep[1]);
+        return t;
+      }
+      return {
+        map: tex6(albCv, true, [1, 1]),
+        normalMap: tex6(normalCv, false, [1, 1]),
+        bumpMap: tex6(heightCv, false, [1, 1]),
+        roughnessMap: tex6(rghCv, false, [1, 1]),
+        aoMap: tex6(aoCv, false, [1, 1])
+      }; // v7: repeat 1 — UV-острова не повторяются
+    } catch (e) { return null; }
+  }
+  const heroBoneMaps122 = makeHeroBoneMaps122();
+  const boneMat122 = new THREE.MeshStandardMaterial({
+    color: heroBoneMaps122 ? 0xffffff : new THREE.Color(0x8c8884), // v7: палитра §12 живёт в albedo, мультипликатор белый
+    map: heroBoneMaps122 ? heroBoneMaps122.map : null,
+    normalMap: heroBoneMaps122 ? heroBoneMaps122.normalMap : null,
+    normalScale: new THREE.Vector2(0.9, 0.9), // v7.20: деталь 2048-карт читается сильнее; v6.1 была 0.7
+    bumpMap: heroBoneMaps122 ? heroBoneMaps122.bumpMap : null,
+    bumpScale: 0.02, // v7.20
+    roughnessMap: heroBoneMaps122 ? heroBoneMaps122.roughnessMap : null,
+    roughness: 0.85, metalness: 0.0, vertexColors: true, flatShading: false, side: THREE.DoubleSide, envMapIntensity: 0.55, // v7.20 MAX++: богаче IBL-отражения кости
+    aoMap: heroBoneMaps122 ? heroBoneMaps122.aoMap : null,
+    aoMapIntensity: 0.7
+  });
+  boneMat122.onBeforeCompile = (sh) => injectGroove122(sh, true);
+  boneMat122.customProgramCacheKey = () => 'heroSkeleton122v7';
+  const mesh = new THREE.Mesh(geo, boneMat122);
+  mesh.castShadow = true; mesh.receiveShadow = true; mesh.frustumCulled = false;
+  mesh.name = 'heroSkeleton';
+
+  // ---------- БАННЕР AMWAPOSOL 0.82x0.36: только текст, рамка emissive #ff1e2e x1.5 (проп, отдельно от tris скелета) ----------
+  let signMesh = null, signMat122 = null;
+  try {
+    let signTex122 = null, signEmissiveTex122 = null;
+    if (mkCanvas && mkTex) {
+      const cv = mkCanvas(1024, 512); const c2 = cv.getContext('2d');
+      c2.fillStyle = '#0a0a0b'; c2.fillRect(0, 0, 1024, 512);
+      c2.shadowColor = '#ff1e2e'; c2.shadowBlur = 18; c2.strokeStyle = '#ff1e2e'; c2.lineWidth = 5;
+      c2.strokeRect(16, 16, 992, 480); c2.shadowBlur = 0;
+      c2.fillStyle = '#f4f4ef'; c2.textAlign = 'center'; c2.textBaseline = 'middle';
+      let fs122 = 168; c2.font = '900 ' + fs122 + 'px "Arial Narrow", Arial, sans-serif';
+      while (c2.measureText && c2.measureText('AMWAPOSOL').width > 920 && fs122 > 40) { fs122 -= 6; c2.font = '900 ' + fs122 + 'px "Arial Narrow", Arial, sans-serif'; }
+      c2.fillText('AMWAPOSOL', 512, 262);
+      signTex122 = mkTex(cv, true, 4);
+      const ev = mkCanvas(1024, 512); const eg = ev.getContext('2d');
+      eg.fillStyle = '#000000'; eg.fillRect(0, 0, 1024, 512);
+      eg.shadowColor = '#ffffff'; eg.shadowBlur = 14; eg.strokeStyle = '#ffffff'; eg.lineWidth = 6;
+      eg.strokeRect(16, 16, 992, 480);
+      signEmissiveTex122 = mkTex(ev, false, 4);
+    }
+    signMat122 = new THREE.MeshStandardMaterial({
+      map: signTex122, color: signTex122 ? 0xffffff : 0x0a0a0c,
+      emissive: 0xff1e2e, emissiveMap: signEmissiveTex122, emissiveIntensity: signEmissiveTex122 ? 1.5 : 0.0,
+      roughness: 0.38, metalness: 0.05, envMapIntensity: 0.8, side: THREE.DoubleSide
+    });
+    signMat122.onBeforeCompile = (sh) => injectGroove122(sh, false);
+    signMat122.customProgramCacheKey = () => 'heroSign122v4';
+    const signGeo = new THREE.BoxGeometry(0.82, 0.36, 0.015);
+    const sm = matTRS(signC, [-0.06, 0.15, 0.28], V3(1, 1, 1));
+    signGeo.applyMatrix4(sm);
+    const sCnt = signGeo.attributes.position.count;
+    signGeo.setAttribute('aSeed', new THREE.Float32BufferAttribute(new Float32Array(sCnt).fill(SEED122), 1));
+    signGeo.setAttribute('aArmR', new THREE.Float32BufferAttribute(new Float32Array(sCnt).fill(0), 1));
+    signMesh = new THREE.Mesh(signGeo, signMat122);
+    signMesh.castShadow = true; signMesh.frustumCulled = false; signMesh.name = 'heroSign';
+  } catch (e) { signMesh = null; }
+
+  // ---------- ФЛАГ ВЛАДЕЛЬЦА v7.5: багдроп-арт (deps.flagTexture) на развевающейся ткани, древко в поднятой руке ----------
+  let flagGroup122 = null, flagClothMat122 = null;
+  try {
+    const flagTexDep122 = hp.flagTexture || null;
+    if (flagTexDep122) {
+      const grip122 = new THREE.Vector3(-0.455, 2.045, 0.088); // ладонь поднятой (-X) руки
+      const poleDir122 = new THREE.Vector3(-0.22, 1, 0.10).normalize();
+      flagGroup122 = new THREE.Group(); flagGroup122.name = 'heroFlagGroup122';
+      const poleGeo122 = new THREE.CylinderGeometry(0.013, 0.015, 1.18, 10, 6);
+      poleGeo122.applyMatrix4(new THREE.Matrix4().compose(grip122.clone().add(poleDir122.clone().multiplyScalar(0.03)), new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), poleDir122), new THREE.Vector3(1, 1, 1)));
+      { const pc122 = poleGeo122.attributes.position.count;
+        poleGeo122.setAttribute('aSeed', new THREE.Float32BufferAttribute(new Float32Array(pc122).fill(SEED122), 1));
+        poleGeo122.setAttribute('aArmR', new THREE.Float32BufferAttribute(new Float32Array(pc122).fill(1), 1)); }
+      const poleMat122 = new THREE.MeshStandardMaterial({ color: 0x353b46, roughness: 0.38, metalness: 0.75 });
+      poleMat122.onBeforeCompile = (sh) => injectGroove122(sh, false); // тот же sway, что у кисти, — древко не отрывается от ладони
+      poleMat122.customProgramCacheKey = () => 'heroFlagPole122';
+      const poleMesh122 = new THREE.Mesh(poleGeo122, poleMat122);
+      poleMesh122.castShadow = true; poleMesh122.frustumCulled = false; poleMesh122.name = 'heroFlagPole';
+      flagGroup122.add(poleMesh122);
+      const clothVert122 = [
+        'uniform float uTime, uKick, uSnare, uFlameIntensity;',
+        'varying vec2 vUv75; varying vec3 vN75; varying vec3 vWp75;',
+        'vec3 dispAt75(vec2 q){',
+        '  float pin = q.x;',
+        '  float w1 = sin(q.x * 7.5 - uTime * 6.0) * 0.13;',
+        '  float wDiag = cos(q.y * 9.0 + q.x * 11.0 - uTime * 8.0) * 0.045;',
+        '  float lagPh = uTime * 3.2 - q.x * 3.2;',
+        '  float w2 = sin(lagPh) * (0.09 + 0.10 * clamp(uKick, 0.0, 1.0) + 0.06 * abs(sin(uTime * 7.3)));',
+        '  float zz = (w1 + wDiag + w2) * pin * pin;',
+        '  float droop = -pow(pin, 1.7) * 0.16 * (1.0 - uKick * 0.35);',
+        '  return vec3(q.x * 1.05 * (1.0 - 0.05 * pin), (q.y - 0.5) * 0.60 + droop, zz);',
+        '}',
+        'void main(){',
+        '  vUv75 = uv;',
+        '  vec3 p0 = dispAt75(uv);',
+        '  vec3 px = dispAt75(uv + vec2(1.0 / 28.0, 0.0));',
+        '  vec3 py = dispAt75(uv + vec2(0.0, 1.0 / 16.0));',
+        '  vec3 nrm = normalize(cross(px - p0, py - p0));',
+        '  vec4 world75 = modelMatrix * vec4(p0, 1.0);',
+        '  float heroH75 = clamp(world75.y / 1.80, 0.0, 1.0);', // group на y=0 в галерее/показе — sway как у кости
+        '  float ph75 = 2.3325;',
+        '  vec3 sway75 = vec3(sin(uTime * 0.9 + ph75) * 0.006 * smoothstep(0.3, 1.0, heroH75),',
+        '    -uKick * 0.18 * smoothstep(0.10, 0.45, heroH75) + clamp(uSnare * 0.85 + uKick * 0.55, 0.0, 1.15) * 0.055 * smoothstep(0.65, 0.80, heroH75) * (0.75 + 0.25 * sin(uTime * 9.0 + ph75)),',
+        '    uKick * 0.16 * pow(heroH75, 1.6) + sin(uTime * 0.7 + ph75 * 1.3) * 0.004 * heroH75);',
+        '  world75.xyz += sway75;',
+        '  vWp75 = world75.xyz;',
+        '  vN75 = normalize(mat3(modelMatrix) * nrm);',
+        '  gl_Position = projectionMatrix * viewMatrix * world75;',
+        '}'
+      ].join('\n');
+      const clothFrag122 = [
+        'uniform sampler2D uArtworkMap; uniform float uTime, uKick, uSnare, uFlameIntensity;',
+        'varying vec2 vUv75; varying vec3 vN75; varying vec3 vWp75;',
+        'void main(){',
+        '  vec2 fuv = vUv75; if (!gl_FrontFacing) fuv.x = 1.0 - fuv.x;',
+        '  vec3 tex = texture2D(uArtworkMap, fuv).rgb;',
+        '  vec3 N = normalize(vN75); if (!gl_FrontFacing) N = -N;',
+        '  vec3 V = normalize(cameraPosition - vWp75);',
+        '  vec3 L = normalize(vec3(0.35, 0.75, 0.55));',
+        '  float dif = max(dot(N, L), 0.0);',
+        '  vec3 col = tex * 0.98 * (0.52 + 0.48 * dif);',
+        '  float spec = pow(max(dot(reflect(-L, N), V), 0.0), 18.0);',
+        '  float sheen = pow(1.0 - abs(dot(N, V)), 2.4);',
+        '  col += vec3(1.0, 0.62, 0.38) * spec * 0.32 * (0.7 + uFlameIntensity * 0.5);',
+        '  col += vec3(0.85, 0.30, 0.18) * sheen * (0.10 + uFlameIntensity * 0.3 + uSnare * 0.1);',
+        '  gl_FragColor = vec4(col, 1.0);',
+        '  #include <tonemapping_fragment>',
+        '  #include <colorspace_fragment>',
+        '}'
+      ].join('\n');
+      flagClothMat122 = new THREE.ShaderMaterial({ uniforms: { uArtworkMap: { value: flagTexDep122 }, uTime: U122.uTime, uKick: U122.uKick, uSnare: U122.uSnare, uFlameIntensity: U122.uFlameIntensity }, vertexShader: clothVert122, fragmentShader: clothFrag122, side: THREE.DoubleSide });
+      const clothGeo122 = new THREE.PlaneGeometry(1, 1, 28, 16); clothGeo122.translate(0.5, 0, 0);
+      const clothMesh122 = new THREE.Mesh(clothGeo122, flagClothMat122);
+      clothMesh122.position.copy(grip122).add(poleDir122.clone().multiplyScalar(0.22));
+      { const fly122 = new THREE.Vector3(-1, 0, 0.18).normalize(); // ткань летит влево от древка, край полотна — строго вдоль древка
+        const zAx122 = new THREE.Vector3().crossVectors(fly122, poleDir122).normalize();
+        const xAx122 = new THREE.Vector3().crossVectors(poleDir122, zAx122).normalize();
+        clothMesh122.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(xAx122, poleDir122.clone(), zAx122)); }
+      clothMesh122.frustumCulled = false; clothMesh122.renderOrder = 4; clothMesh122.name = 'heroFlagCloth';
+      flagGroup122.add(clothMesh122);
+    }
+  } catch (e) { flagGroup122 = null; flagClothMat122 = null; }
+
+  // ---------- ЯЗЫКИ ПЛАМЕНИ ИЗ ГЛАЗ v7.4: латhe-капли по направлению взгляда, аним. длина/изгиб/мерцание ----------
+  let flameMesh = null, flameMat122 = null, flameGeoCrowd122 = null;
+  try {
+    const FL122 = 0.16;
+    const prof122 = [[0.0012, 0], [0.010, 0.012], [0.0175, 0.038], [0.0145, 0.072], [0.0085, 0.105], [0.0032, 0.132], [0.0006, 0.152]];
+    const oneFlame122 = new THREE.LatheGeometry(prof122.map(p => new THREE.Vector2(p[0], p[1])), 10);
+    {
+      const fp122 = oneFlame122.attributes.position, ft122 = new Float32Array(fp122.count);
+      for (let i = 0; i < fp122.count; i++) ft122[i] = Math.min(1, Math.max(0, fp122.getY(i) / FL122));
+      oneFlame122.setAttribute('aFlameT', new THREE.BufferAttribute(ft122, 1));
+    }
+    const parts122 = [];
+    [-1, 1].forEach((s, ei) => {
+      const g122 = oneFlame122.clone();
+      const n122 = g122.attributes.position.count;
+      const dir122 = new THREE.Vector3(s * 0.10, 0.42, 1).normalize();
+      dir122.applyAxisAngle(new THREE.Vector3(0, 1, 0), HEAD_YAW122);
+      dir122.applyAxisAngle(new THREE.Vector3(1, 0, 0), HEAD_PITCH122);
+      const pos122 = hyr(s * 0.032, 1.674, 0.074);
+      const quat122 = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir122);
+      g122.applyMatrix4(new THREE.Matrix4().compose(pos122, quat122, new THREE.Vector3(1, 1, 1)));
+      g122.setAttribute('aFlameSeed', new THREE.Float32BufferAttribute(new Float32Array(n122).fill(ei), 1));
+      g122.setAttribute('aSeed', new THREE.Float32BufferAttribute(new Float32Array(n122).fill(SEED122), 1));
+      { const fb122 = new Float32Array(n122 * 3), fd122 = new Float32Array(n122 * 3);
+        for (let i = 0; i < n122; i++) { fb122[i * 3] = pos122.x; fb122[i * 3 + 1] = pos122.y; fb122[i * 3 + 2] = pos122.z; fd122[i * 3] = dir122.x; fd122[i * 3 + 1] = dir122.y; fd122[i * 3 + 2] = dir122.z; }
+        g122.setAttribute('aFlameBase', new THREE.BufferAttribute(fb122, 3));
+        g122.setAttribute('aFlameDir', new THREE.BufferAttribute(fd122, 3)); }
+      parts122.push(g122);
+    });
+    const mergedFlame122 = new THREE.BufferGeometry();
+    {
+      const attrs122 = ['position', 'normal', 'uv', 'aFlameT', 'aFlameSeed', 'aSeed', 'aFlameBase', 'aFlameDir'];
+      const arrays122 = {}; attrs122.forEach(a => arrays122[a] = []);
+      const idx122 = []; let off122 = 0;
+      parts122.forEach(g122 => {
+        attrs122.forEach(a => { const arr = g122.attributes[a].array; for (let i = 0; i < arr.length; i++) arrays122[a].push(arr[i]); });
+        const ia122 = g122.index.array; for (let i = 0; i < ia122.length; i++) idx122.push(ia122[i] + off122);
+        off122 += g122.attributes.position.count;
+      });
+      const sz122 = { position: 3, normal: 3, uv: 2, aFlameT: 1, aFlameSeed: 1, aSeed: 1, aFlameBase: 3, aFlameDir: 3 };
+      attrs122.forEach(a => mergedFlame122.setAttribute(a, new THREE.Float32BufferAttribute(arrays122[a], sz122[a])));
+      mergedFlame122.setIndex(idx122);
+      mergedFlame122.computeBoundingBox(); mergedFlame122.computeBoundingSphere();
+    }
+    const flameVert122 = [
+      'attribute float aFlameT; attribute float aFlameSeed; attribute float aSeed;',
+      'attribute vec3 aFlameBase; attribute vec3 aFlameDir;',
+      'uniform float uTime; uniform float uKick; uniform float uFlameIntensity;',
+      'varying float vT122; varying float vFlick122; varying vec3 vNorm122; varying vec3 vView122;',
+      'void main(){',
+      '  vT122 = aFlameT;',
+      '  float ph122 = uTime * 15.0 + aSeed * 18.85 + aFlameSeed * 21.0;',
+      '  float lenS122 = 0.82 + 0.22 * sin(ph122) + 0.10 * sin(ph122 * 2.7 + 1.3) + 0.38 * clamp(uKick, 0.0, 1.0) + 0.25 * clamp(uFlameIntensity, 0.0, 1.0);',
+      '  vFlick122 = clamp(lenS122, 0.45, 1.9);',
+      '  vec3 p122 = position;',
+      '  float heroH122 = clamp(position.y / 1.80, 0.0, 1.0);', // v7.4: тот же sway/headbang, что у кости, — пламя сидит в глазницах
+      '  float heroPh122 = aSeed * 6.28318;',
+      '  p122.y -= uKick * 0.18 * smoothstep(0.10, 0.45, heroH122);',
+      '  p122.z += uKick * 0.16 * pow(heroH122, 1.6);',
+      '  p122.x += sin(uTime * 0.9 + heroPh122) * 0.006 * smoothstep(0.3, 1.0, heroH122);',
+      '  p122.z += sin(uTime * 0.7 + heroPh122 * 1.3) * 0.004 * heroH122;',
+      '  float along122 = dot(position - aFlameBase, aFlameDir);',
+      '  p122 += aFlameDir * (along122 * (lenS122 - 1.0));', // длина языка от базы глаза
+      '  float bend122 = aFlameT * aFlameT;',
+      '  p122.x += sin(uTime * 11.0 + ph122 * 0.7 + aFlameT * 7.0) * 0.016 * bend122;', // изгиб кончика
+      '  p122.z += cos(uTime * 9.0 + ph122 * 0.6 + aFlameT * 6.0) * 0.011 * bend122;',
+      '  #ifdef USE_INSTANCING',
+      '    vec4 wp122 = modelMatrix * instanceMatrix * vec4(p122, 1.0);',
+      '  #else',
+      '    vec4 wp122 = modelMatrix * vec4(p122, 1.0);',
+      '  #endif',
+      '  vNorm122 = normalize(mat3(modelMatrix) * normal);',
+      '  vec4 mv122 = viewMatrix * wp122;',
+      '  vView122 = -mv122.xyz;',
+      '  gl_Position = projectionMatrix * mv122;',
+      '}'
+    ].join('\n');
+    const flameFrag122 = [
+      'uniform float uTime; uniform float uKick; uniform float uFlameIntensity;',
+      'varying float vT122; varying float vFlick122; varying vec3 vNorm122; varying vec3 vView122;',
+      'void main(){',
+      '  float core122 = pow(clamp(1.0 - vT122, 0.0, 1.0), 1.35);',
+      '  vec3 col122 = mix(vec3(1.0, 0.82, 0.38), vec3(1.0, 0.42, 0.07), smoothstep(0.0, 0.55, vT122));',
+      '  col122 = mix(col122, vec3(0.85, 0.10, 0.02), smoothstep(0.5, 1.0, vT122));',
+      '  float soft122 = pow(abs(dot(normalize(vNorm122), normalize(vView122))), 0.65);',
+      '  float a122 = core122 * (0.35 + 0.65 * soft122) * clamp(vFlick122, 0.0, 1.6);',
+      '  gl_FragColor = vec4(col122 * (0.75 + 0.9 * vFlick122), a122);',
+      '  #include <tonemapping_fragment>',
+      '  #include <colorspace_fragment>',
+      '}'
+    ].join('\n');
+    flameMat122 = new THREE.ShaderMaterial({ uniforms: { uTime: U122.uTime, uKick: U122.uKick, uSnare: U122.uSnare, uFlameIntensity: U122.uFlameIntensity }, vertexShader: flameVert122, fragmentShader: flameFrag122, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide });
+    flameMesh = new THREE.Mesh(mergedFlame122, flameMat122);
+    flameMesh.renderOrder = 9; flameMesh.frustumCulled = false; flameMesh.name = 'heroEyeFlames';
+    flameGeoCrowd122 = mergedFlame122.clone();
+  } catch (e) { flameMesh = null; flameMat122 = null; flameGeoCrowd122 = null; }
+
+  // ---------- ТЛЕЮЩИЕ ИСКРЫ: 20 точек 0.015м от плеч/черепа вверх ----------
+  let emberPts = null, emberMat122 = null;
+  try {
+    const EN = 20, ePos = [], eSeed = [];
+    let es = 1234567; const ernd = () => { es = (es * 16807) % 2147483647; return (es - 1) / 2147483646; };
+    for (let i = 0; i < EN; i++) {
+      const top = i < 6;
+      ePos.push(top ? (ernd() - 0.5) * 0.16 : (ernd() < 0.5 ? -1 : 1) * (0.10 + ernd() * 0.16),
+        top ? 1.72 + ernd() * 0.08 : 1.44 + ernd() * 0.16,
+        (ernd() - 0.5) * 0.16);
+      eSeed.push(ernd());
+    }
+    const eGeo = new THREE.BufferGeometry();
+    eGeo.setAttribute('position', new THREE.Float32BufferAttribute(ePos, 3));
+    eGeo.setAttribute('aSeed', new THREE.Float32BufferAttribute(eSeed, 1));
+    emberMat122 = new THREE.ShaderMaterial({
+      uniforms: { uTime: U122.uTime, uKick: U122.uKick, uScale: { value: 900 } },
+      vertexShader: [
+        'attribute float aSeed;',
+        'uniform float uTime; uniform float uKick; uniform float uScale;',
+        'varying float vLife; varying float vSeed;',
+        'void main(){',
+        '  float speed = 0.045 + fract(aSeed * 7.31) * 0.040;',
+        '  float life = fract(uTime * speed + aSeed * 9.17);',
+        '  vLife = life; vSeed = aSeed;',
+        '  vec3 p = position;',
+        '  p.y += life * (0.40 + fract(aSeed * 3.7) * 0.28);',
+        '  p.x += sin(uTime * (0.8 + fract(aSeed * 5.3)) + aSeed * 40.0 + life * 5.0) * 0.035 * life;',
+        '  p.z += cos(uTime * 0.7 + aSeed * 31.0) * 0.025 * life;',
+        '  float hE = clamp(p.y / 1.80, 0.0, 1.0);',
+        '  p.y -= uKick * 0.11 * smoothstep(0.10, 0.45, hE);',
+        '  vec4 mv = modelViewMatrix * vec4(p, 1.0);',
+        '  gl_PointSize = clamp(uScale * 0.015 * (1.0 - life * 0.55) / max(0.1, -mv.z), 1.0, 16.0);',
+        '  gl_Position = projectionMatrix * mv;',
+        '}'
+      ].join('\n'),
+      fragmentShader: [
+        'uniform float uKick;',
+        'varying float vLife; varying float vSeed;',
+        'void main(){',
+        '  vec2 cE = gl_PointCoord - 0.5;',
+        '  float aE = smoothstep(0.5, 0.05, length(cE));',
+        '  float fadeE = smoothstep(0.0, 0.15, vLife) * (1.0 - smoothstep(0.55, 1.0, vLife));',
+        '  vec3 colE = mix(vec3(1.0, 0.16, 0.04), vec3(1.0, 0.62, 0.12), fract(vSeed * 13.7));',
+        '  colE *= 0.75 + uKick * 0.9;',
+        '  gl_FragColor = vec4(colE, aE * fadeE * 0.85);',
+        '  #include <tonemapping_fragment>',
+        '  #include <colorspace_fragment>',
+        '}'
+      ].join('\n'),
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
+    });
+    emberPts = new THREE.Points(eGeo, emberMat122);
+    emberPts.frustumCulled = false; emberPts.renderOrder = 8; emberPts.name = 'heroEmbers';
+  } catch (e) { emberPts = null; }
+
+  // ---------- контактная тень + рубиновое отражение баннера на мокром асфальте ----------
+  let shadowMesh = null, reflectMesh = null;
+  try {
+    if (mkCanvas && mkTex) {
+      const sc2 = mkCanvas(128, 128); const sg = sc2.getContext('2d');
+      const grd = sg.createRadialGradient(64, 64, 4, 64, 64, 62);
+      grd.addColorStop(0, 'rgba(0,0,0,0.62)'); grd.addColorStop(0.6, 'rgba(0,0,0,0.30)'); grd.addColorStop(1, 'rgba(0,0,0,0)');
+      sg.fillStyle = grd; sg.fillRect(0, 0, 128, 128);
+      const sGeo = new THREE.PlaneGeometry(1.25, 0.85); sGeo.rotateX(-Math.PI / 2);
+      shadowMesh = new THREE.Mesh(sGeo, new THREE.MeshBasicMaterial({ map: mkTex(sc2, false, 4), transparent: true, depthWrite: false, opacity: 0.9 }));
+      shadowMesh.position.set(0, 0.006, 0.07); shadowMesh.renderOrder = 1; shadowMesh.name = 'heroContactShadow';
+      const rcv = mkCanvas(128, 128); const rg2 = rcv.getContext('2d');
+      const rgrd = rg2.createRadialGradient(64, 64, 2, 64, 64, 62);
+      rgrd.addColorStop(0, 'rgba(255,26,42,0.50)'); rgrd.addColorStop(0.55, 'rgba(255,26,42,0.16)'); rgrd.addColorStop(1, 'rgba(255,26,42,0)');
+      rg2.fillStyle = rgrd; rg2.fillRect(0, 0, 128, 128);
+      const rGeo = new THREE.PlaneGeometry(1.30, 0.80); rGeo.rotateX(-Math.PI / 2);
+      reflectMesh = new THREE.Mesh(rGeo, new THREE.MeshBasicMaterial({ map: mkTex(rcv, false, 4), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.85 }));
+      reflectMesh.position.set(0.48, 0.009, 0.30); reflectMesh.renderOrder = 2; reflectMesh.name = 'heroSignReflection';
+    }
+  } catch (e) { shadowMesh = null; reflectMesh = null; }
+
+  const group = new THREE.Group();
+  group.name = 'heroSkeletonGroup';
+  group.add(mesh);
+  if (signMesh) group.add(signMesh);
+  if (flameMesh) group.add(flameMesh);
+  if (flagGroup122) group.add(flagGroup122);
+  if (emberPts) group.add(emberPts);
+  if (shadowMesh) group.add(shadowMesh);
+  if (reflectMesh) group.add(reflectMesh);
+  group.scale.set(1, 1, 1); // v7 Phase1: корень 1.0, геометрия сразу на 1.800
+  const bb = geo.boundingBox;
+  return {
+    group, mesh, signMesh, embers: emberPts, emberMat: emberMat122, shadowMesh, reflectMesh,
+    material: boneMat122, signMaterial: signMat122, uniforms: U122, boneMaps: heroBoneMaps122, flameMesh, flameMat: flameMat122, flameGeoCrowd: flameGeoCrowd122, flagGroup: flagGroup122, flagClothMat: flagClothMat122, // v6 PBR
+    info: {
+      tris: tris122,
+      height: bb ? +((bb.max.y - bb.min.y)).toFixed(3) : 0, // v7: bbox без скейла (поднятая кисть выше анатомической высоты)
+      topY: bb ? +(bb.max.y).toFixed(3) : 0,
+      width: bb ? +(bb.max.x - bb.min.x).toFixed(3) : 0,
+      depth: bb ? +(bb.max.z - bb.min.z).toFixed(3) : 0,
+      signTris: signMesh ? Math.round((signMesh.geometry.index ? signMesh.geometry.index.count : signMesh.geometry.attributes.position.count) / 3) : 0,
+      embers: emberPts ? emberPts.geometry.attributes.position.count : 0
+    }
+  };
+}
+
+  // === PATCH122 HERO BUILDER END ===
   function buildCityEnvironmentTex() {
     try {
       const sc = new THREE.Scene();
@@ -1980,6 +3164,330 @@
   let soulMat = null, soulPoints = null; // патч31: эфирная толпа частиц
   let flameMat = null, flamePoints = null; // патч43/48: билборд-пламя удалено патчем48 (debug flames=0)
   let shellMat = null, ghostMesh = null, glowMesh = null;
+
+  // Joint-local geometry: the three meshes for any part share exactly the same pivots.
+  function makeAudience(level) {
+    const fine=level===2, near=level>0, n=[5,8,14][level];
+    const parts={}, V=(...a)=>new THREE.Vector3(...a);
+    let part;
+    function start(name){part=parts[name]={p:[],n:[],a:[],idx:[]};}
+    function add(g,x=0,y=0,z=0,shade=1,rx=0,ry=0,rz=0){
+      g.rotateX(rx);g.rotateY(ry);g.rotateZ(rz);g.translate(x,y,z);
+      const pa=g.attributes.position,na=g.attributes.normal,off=part.p.length/3;
+      for(let i=0;i<pa.count;i++){
+        part.p.push(pa.getX(i),pa.getY(i),pa.getZ(i));
+        part.n.push(na.getX(i),na.getY(i),na.getZ(i));part.a.push(shade);
+      }
+      const ii=g.index;
+      for(let i=0;i<(ii?ii.count:pa.count);i++)part.idx.push(off+(ii?ii.getX(i):i));
+      g.dispose();
+    }
+    function bulb(x,y,z,w,h,d,shade=1,tilt=0,seg=n){
+      add(new THREE.SphereGeometry(1,seg,Math.max(3,Math.floor(seg*.67))).scale(w,h,d),x,y,z,shade,0,0,tilt);
+    }
+    function curve(points,r,shade=1,steps=near?8:4,rad=fine?8:near?5:3){
+      add(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points.map(q=>V(...q))),steps,r,rad,false),0,0,0,shade);
+    }
+    function shaft(x,z,len,r,end,shade=1,slant=0){
+      const shape=near?[[0,0],[end*.88,0],[end,.045],[end*.8,.105],[r,.24],[r*.89,.55],[r,.77],[end*.85,.91],[end,.96],[end*.78,1],[0,1]]:[[end,0],[r,.22],[r,.76],[end,1]];
+      const g=new THREE.LatheGeometry(shape.map(([w,y])=>new THREE.Vector2(w,len*y)),n);
+      const pa=g.attributes.position;
+      for(let i=0;i<pa.count;i++){
+        const f=pa.getY(i)/len;pa.setX(i,pa.getX(i)+Math.sin(f*Math.PI)*slant);
+        pa.setZ(i,pa.getZ(i)*.88+Math.sin(f*Math.PI)*r*.34);
+      }
+      add(g,x,0,z,shade);
+    }
+    start('skull');
+    // Sculpted cranial vault, recessed orbits, temples, zygomatic arches and nasal aperture.
+    const rad=[12,24,52][level], vault=new THREE.SphereGeometry(1,rad,Math.floor(rad*.76));
+    const pos=vault.attributes.position;
+    for(let i=0;i<pos.count;i++){
+      const x=pos.getX(i),y=pos.getY(i),z=pos.getZ(i),ax=Math.abs(x);
+      const bell=(a,b,w,h)=>Math.exp(-((ax-a)**2/w**2+(y-b)**2/h**2))*Math.max(z,0);
+      const eye=bell(.41,-.16,.31,.26),brow=bell(.43,.11,.44,.17),temple=bell(.82,-.10,.28,.26);
+      const chin=Math.max(0,-y-.18);
+      pos.setXYZ(i,x*(.091-.032*chin-.012*temple),.125+y*.107,
+        -.018+z*.108+.013*brow-.045*eye+.014*bell(.68,-.38,.26,.18)-.023*bell(0,-.49,.18,.26)+.035*chin);
+    }
+    vault.computeVertexNormals();add(vault);
+    for(const s of [-1,1]){
+      bulb(.036*s,.107,.068,.025,.024,.016,.045,-s*.13);
+      bulb(.036*s,.106,.084,.0075,.009,.005,-1);
+      if(near){
+        curve([[.009*s,.125,.089],[.034*s,.136,.092],[.057*s,.127,.078],[.066*s,.107,.063]],.007,1.04);
+        curve([[.009*s,.108,.086],[.022*s,.085,.085],[.051*s,.084,.078],[.067*s,.097,.063],[.073*s,.092,.012]],.0065,.88);
+        curve([[.069*s,.11,.008],[.079*s,.079,.031],[.063*s,.069,.056],[.036*s,.062,.073]],.009,.9);
+        bulb(s*.077,.08,-.021,.012,.02,.016,.65);
+      }
+      bulb(s*.008,.074,.092,.008,.015,.006,.05,s*.24);
+      if(fine){
+        curve([[s*.006,.207,-.078],[s*.036,.181,-.096],[s*.042,.175,-.095],[s*.053,.157,-.099],[s*.071,.142,-.081]],.0011,.39,15,4);
+        curve([[s*.01,.171,-.117],[s*.023,.16,-.116],[s*.044,.13,-.111],[s*.064,.096,-.085]],.001,.5,14,4);
+      }
+    }
+    bulb(0,.098,.089,.009,.024,.011,.97);
+    bulb(0,.058,.068,.044,.019,.027,.88);
+    bulb(0,.036,.056,.046,.023,.023,.08);
+    if(fine)curve([[0,.231,-.028],[.004,.218,-.07],[-.002,.199,-.097],[.004,.177,-.114],[-.002,.161,-.12],[0,.146,-.124]],.001,.43,20,4);
+    for(let row=0;row<2;row++){
+      if(row){
+        start('jaw');
+        curve([[-.063,.083,0],[-.062,.039,.017],[-.044,.016,.051],[0,.008,.082],[.044,.016,.051],[.062,.039,.017],[.063,.083,0]],.011,.86,near?24:8);
+        bulb(0,.011,.078,.028,.013,.012,.96);
+      }
+      if(near)for(let k=-6;k<6;k++){
+        const a=(k+.5)*.181;
+        bulb(Math.sin(a)*.045,row?.024:.042,.052+.037*Math.cos(a),.0043,.009,.005,1.14,0,fine?8:5);
+      }
+    }
+    start('chest');
+    // Ribs sweep from the thoracic vertebrae down to the sternum.
+    const count=fine?12:near?11:9;
+    for(let i=0;i<count;i++){
+      const u=i/(count-1),y=.373-u*.241,w=.094+.09*Math.sin(.28+u*2.35),d=.084+.044*Math.sin(u*2.55);
+      for(const s of [-1,1]){
+        const rib=[[s*.014,y,-.074],[s*w*.61,y+.004,-d*.83],[s*w,y-.032,-.01],[s*w*.82,y-.062,d*.64],[s*(u>.75?w*.52:.017),y-.07-u*.026,d*.96]];
+        curve(rib,near?.0082:.0101,.78+.17*Math.sin(u*3.1),[5,10,19][level]);
+      }
+    }
+    for(let i=0;i<(near?18:9);i++){
+      const u=i/(near?17:8),y=-.087+u*.571,z=-.049-.04*Math.sin(u*3.4);
+      bulb(0,y,z,.027-u*.01,near?.019:.036,.022,.78,0,fine?10:6);
+      if(near){
+        bulb(0,y,z-.024,.01,.012,.023,.93,0,7);
+        if(fine)bulb(0,y,z-.007,.038,.009,.011,.83,0,8);
+      }
+    }
+    bulb(0,.239,.116,.021,.111,.014,1);
+    for(const s of [-1,1]){
+      curve([[0,.342,.107],[s*.088,.371,.086],[s*.164,.393,.038],[s*.203,.37,.002]],.012,.98);
+      bulb(s*.201,.373,0,.03,.028,.028,.84);
+      if(near){
+        const blade=new THREE.Shape();blade.moveTo(-.051,.045);blade.quadraticCurveTo(-.06,.02,-.018,-.103);blade.quadraticCurveTo(.019,-.054,.064,.043);blade.quadraticCurveTo(.026,.066,-.051,.045);
+        const bg=new THREE.ExtrudeGeometry(blade,{depth:.008,bevelSegments:2,bevelThickness:.004,bevelSize:.004,curveSegments:fine?6:3});
+        bg.scale(s,1,1);add(bg,s*.097,.303,-.111,.84,0,s*.32,s*-.16);
+        curve([[s*.048,.321,-.135],[s*.106,.326,-.121],[s*.156,.35,-.091],[s*.195,.373,-.032]],.009,1.05);
+      }
+    }
+    start('hips');
+    for(const s of [-1,1]){
+      bulb(s*.093,.042,-.023,.074,.075,.025,.88,-s*.5);
+      curve([[s*.039,.071,-.034],[s*.121,.096,-.031],[s*.143,.049,.004],[s*.112,-.013,.018],[s*.067,-.063,.057],[0,-.037,.067]],.018,.92,near?16:6);
+      curve([[s*.113,.004,.002],[s*.052,.004,.045],[0,-.037,.067]],.014,.72);
+    }
+    bulb(0,.042,-.043,.05,.074,.023,.68);
+    start('upper');shaft(0,0,.298,.0145,.024,1,.005);bulb(0,.296,0,.024,.02,.022,.87);
+    start('lower');shaft(-.012,0,.259,.009,.014,.96,-.006);shaft(.012,.002,.259,.009,.013,.84,.005);
+    start('thigh');shaft(0,0,.441,.019,.031,.96,.01);bulb(0,.44,0,.036,.029,.03,.98);
+    start('shin');shaft(-.006,0,.451,.017,.025,.95);shaft(.019,-.009,.451,.008,.012,.79,.006);
+    start('foot');bulb(0,-.034,0,.038,.037,.057,.83);
+    for(let i=0;i<5;i++){const x=(i-2)*.017;curve([[x*.43,-.024,.012],[x,-.045,.103],[x*1.14,-.066,.18-Math.abs(x)]],.008,.91,3,4);}
+    for(let fist=0;fist<3;fist++){
+      start(fist===2?'horns':fist?'grasp':'hand');
+      bulb(0,.008,0,.028,.018,.019,.9);
+      for(let i=0;i<4;i++){
+        const x=(i-1.5)*.016,tip=.137-.012*Math.abs(i-1);
+        curve([[x*.62,.01,0],[x,.048,0],[x,.067,0]],.0066,.98,3,5);
+        const folded=fist===1 || (fist===2 && (i===1 || i===2));
+        const path=folded?[[x,.064,0],[x,.084,.026],[x,.076,.05],[x,.049,.046]]:[[x,.064,0],[x*1.32,.097,.009],[x*1.56,tip,.027]];
+        curve(path,.0059,1,near?6:3,5);
+        if(near){bulb(x,.065,0,.009,.009,.009,1,0,6);bulb(...path[1],.007,.007,.007,.91,0,6);}
+      }
+      curve([[.019,.018,0],[.041,.039,.019],[fist?.018:.059,.063,.029]],.008,.89,5,5);
+    }
+    const result={};
+    for(const [name,b] of Object.entries(parts)){
+      const geo=new THREE.BufferGeometry();
+      geo.setAttribute('position',new THREE.Float32BufferAttribute(b.p,3));
+      geo.setAttribute('normal',new THREE.Float32BufferAttribute(b.n,3));
+      geo.setAttribute('mineral',new THREE.Float32BufferAttribute(b.a,1));geo.setIndex(b.idx);
+      geo.computeBoundingSphere();result[name]=geo;
+    }
+    return result;
+  }
+
+  let audienceRig=null;
+  function buildAudienceRig(){
+    const cv=makeCanvas(512,512),ctx=cv.getContext('2d'),im=ctx.createImageData(512,512);
+    let seed=127;
+    function random(){seed=(1664525*seed+1013904223)>>>0;return seed/4294967296;}
+    const field=new Float32Array(512*512);
+    for(const scale of [64,32,16,8,4,2,1]){
+      const size=512/scale, cells=Float32Array.from({length:size*size},random);
+      const sample=(x,y)=>cells[(y%size)*size+x%size];
+      for(let y=0;y<512;y++)for(let x=0;x<512;x++){
+        const i=Math.floor(x/scale),j=Math.floor(y/scale),u=x/scale-i,v=y/scale-j;
+        field[y*512+x]+=lerp(lerp(sample(i,j),sample(i+1,j),u),lerp(sample(i,j+1),sample(i+1,j+1),u),v)-.5;
+      }
+    }
+    for(let i=0;i<field.length;i++){
+      const pore=random();
+      im.data.set([clamp(181+field[i]*39,0,255),pore<.047?38:clamp(218+field[i]*25+20*pore,0,255),0,255],i*4);
+    }
+    ctx.putImageData(im,0,0);
+    for(let i=0;i<56;i++){
+      let x=random()*512,y=random()*512,angle=random()*6.28;
+      ctx.beginPath();ctx.moveTo(x,y);
+      for(let j=0;j<13;j++){angle+=random()-.5;x+=Math.cos(angle)*4;y+=Math.sin(angle)*4;ctx.lineTo(x,y);}
+      ctx.lineWidth=.5+random();ctx.strokeStyle='rgba(43,38,0,0.42)';ctx.stroke();
+    }
+    const map=new THREE.CanvasTexture(cv);map.wrapS=map.wrapT=THREE.RepeatWrapping;
+    const material=new THREE.ShaderMaterial({uniforms:{patina:{value:map},pulse:{value:0},fire:{value:0}},side:THREE.DoubleSide,
+      vertexShader:"attribute float mineral;\nvarying vec3 vLocal,vSurface,vNormalW,vPoint;\nvarying float vBone;\nvoid main(){\n  vec4 wp=modelMatrix*instanceMatrix*vec4(position,1.);\n  vPoint=wp.xyz;\n  vLocal=position;vSurface=normal;\n  vNormalW=normalize(mat3(modelMatrix)*mat3(instanceMatrix)*normal);\n  vBone=mineral;\n  gl_Position=projectionMatrix*viewMatrix*wp;\n}",fragmentShader:"uniform sampler2D patina;\nuniform float pulse, fire;\nvarying vec3 vLocal,vSurface,vNormalW,vPoint;\nvarying float vBone;\nvoid main(){\n  vec3 n=normalize(vNormalW)*(gl_FrontFacing?1.:-1.);\n  vec3 viewDir=normalize(cameraPosition-vPoint);\n  vec3 weights=pow(abs(vSurface),vec3(3.));\n  weights/=max(dot(weights,vec3(1.)),.001);\n  vec3 q=vLocal*5.2;\n  vec3 detail=texture2D(patina,q.xy).rgb*weights.z+texture2D(patina,q.yz).rgb*weights.x+texture2D(patina,q.zx).rgb*weights.y;\n  vec3 alabaster=mix(vec3(.255,.205,.152),vec3(.80,.78,.70),detail.r);\n  alabaster*=mix(.48,1.05,detail.g);\n  float occlusion=clamp(vBone,0.,1.15);\n  float facing=max(dot(n,viewDir),0.);\n  float rim=pow(1.-facing,3.);\n  vec3 key=normalize(vec3(-.48,.88,-.36));\n  vec3 back=normalize(vec3(.32,.54,.91));\n  float a=max(dot(n,key),0.),b=max(dot(n,back),0.);\n  vec3 cold=vec3(.48,.66,1.);\n  vec3 hot=vec3(1.,.21,.055);\n  float stage=.55+.47*pulse+.24*fire;\n  vec3 indirect=mix(vec3(.045,.033,.036),vec3(.225,.247,.305),clamp(.5+.5*n.y,0.,1.));\n  vec3 c=alabaster*occlusion*(indirect+cold*a*.91+hot*b*stage*.80);\n  c+=occlusion*(.22*cold*pow(max(dot(n,normalize(key+viewDir)),0.),20.)+rim*(.21*cold+.67*hot*b*stage));\n  if(vBone<0.)c=vec3(1.,.14,.012)*(1.6+pulse*1.35)+vec3(1.,.65,.21)*pow(facing,4.);\n  float dist=length(cameraPosition-vPoint);\n  c=mix(c,vec3(.035,.025,.032),.42*smoothstep(9.,31.,dist));\n  gl_FragColor=vec4(c,1.);\n  #include <tonemapping_fragment>\n  #include <colorspace_fragment>\n}"});
+    const levels=[];
+    for(let level=0;level<3;level++){
+      const meshes={};
+      for(const [name,geo] of Object.entries(makeAudience(level))){
+        const m=new THREE.InstancedMesh(geo,material,2*crowdPersons.length);
+        m.name='Audience '+name+' '+level;m.count=0;m.frustumCulled=false;
+        m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);cityGroup.add(m);meshes[name]=m;
+      }
+      levels.push(meshes);
+    }
+    if(ghostMesh)ghostMesh.visible=false;
+    if(glowMesh)glowMesh.visible=false;
+    const stats={count:crowdPersons.length,visible:0,levels:[0,0,0]};
+    window.__heroCrowd122=stats;
+    return {levels,material,stats};
+  }
+
+  function poseAudience(t){
+    if(!audienceRig)return;
+    const {levels,material}=audienceRig,g=groove;
+    const state=poseAudience.pool||(poseAudience.pool={
+      m:Array.from({length:16},()=>new THREE.Matrix4()),e:new THREE.Euler(),
+      v:Array.from({length:10},()=>new THREE.Vector3()), q:new THREE.Quaternion(),up:new THREE.Vector3(0,1,0),
+      one:new THREE.Vector3(1,1,1),local:new THREE.Matrix4(),dir:new THREE.Vector3(),cam:new THREE.Vector3()
+    });
+    const [root,pelvis,chest,head,jaw,upper,lower,hand,leg,foot,prop,cloth,turn]=state.m;
+    const [hip,ankle,knee,mid,bend,grip,axis]=state.v;
+    const {local,q,e,dir}=state;
+    for(const tier of levels)for(const m of Object.values(tier))m.count=0;
+    material.uniforms.pulse.value=g.kick*.74+g.clap*.26;
+    material.uniforms.fire.value=flameEnvGlobal||0;
+    const wave=flagClothMesh?.geometry.attributes.aWave;
+    const direction=camera?camera.getWorldDirection(state.cam):state.cam.set(0,0,1);
+    const eye=camera?camera.position:state.up;
+    const fovScale=camera?Math.tan(camera.fov*Math.PI/360)*camera.aspect+.28:2;
+    const music=.22+.78*g.drive;
+    const clock=g.phase*Math.PI;
+    let group;
+    function put(name,matrix){const mesh=group[name];mesh.setMatrixAt(mesh.count++,matrix);}
+    function joint(out,parent,x,y,z,rx=0,ry=0,rz=0){
+      local.makeRotationFromEuler(e.set(rx,ry,rz,'YXZ')).setPosition(x,y,z);
+      return out.multiplyMatrices(parent,local);
+    }
+    function limb(start,end,name){
+      dir.subVectors(end,start).normalize();q.setFromUnitVectors(state.up,dir);
+      local.compose(start,q,state.one);leg.multiplyMatrices(root,local);put(name,leg);
+    }
+    for(let i=0;i<crowdPersons.length;i++){
+      const p=crowdPersons[i],s=(i*.61803398875)%1,style=i%6;
+      const dx=p.x-eye.x,dz=p.z-eye.z,dist=Math.hypot(dx,dz);
+      const alongView=dx*direction.x+dz*direction.z;
+      const sideView=Math.abs(dx*direction.z-dz*direction.x);
+      const visible=alongView>-1.2 && sideView<1.6+Math.max(0,alongView+1.25)*fovScale;
+      const carrier=p.flagIdx93!==undefined, poster=p.posterIdx!==undefined;
+      if(!visible&&!carrier&&!poster)continue;
+      let level=dist<(mobileLite?1.7:3.4)?2:dist<(mobileLite?5:8.5)?1:0;
+      if(p.rigLevel!==undefined&&Math.abs(dist-(level===2||p.rigLevel===2?(mobileLite?1.7:3.4):(mobileLite?5:8.5)))<.24)level=p.rigLevel;
+      p.rigLevel=level; group=levels[level];
+      const ph=clock-(.035*(88-p.z)+.28*s),beat=ph*2;
+      const waveLR=Math.sin(ph), peak=.5+.5*Math.cos(beat-.25);
+      const grooveHit=music*(.68*peak+.32*g.kick);
+      const counter=Math.sin(ph*.5+p.ph);
+      const push=music*(.38+.62*(.5+.5*Math.sin(ph*.25+p.ph)));
+      const weight=.049*waveLR*music+.013*counter;
+      const yaw=p.ry+.15*counter+.12*Math.sin(ph*.5+i)*music;
+      root.makeRotationY(yaw).scale(axis.set(p.sXZ,p.sY,p.sXZ)).setPosition(p.x,p.baseY||0,p.z);
+      const y=.925-(.057+.058*s)*grooveHit-.014*(1+counter);
+      joint(pelvis,root,weight,y,0,.03,0,-.055*waveLR*music);put('hips',pelvis);
+      for(let side=-1;side<=1;side+=2){
+        hip.set(.096*side,0,0).applyAxisAngle(axis.set(0,0,1),-.055*waveLR*music);hip.x+=weight;hip.y+=y;
+        ankle.set(side*(.174+.045*s),.073,side*.052*Math.sin(i));
+        axis.subVectors(ankle,hip);const length=axis.length();axis.normalize();
+        const along=(length*length+.441*.441-.451*.451)/(2*length);
+        mid.copy(hip).addScaledVector(axis,along);
+        bend.set(side*.24,0,1);bend.addScaledVector(axis,-bend.dot(axis)).normalize();
+        knee.copy(mid).addScaledVector(bend,Math.sqrt(Math.max(0,.441*.441-along*along)));
+        limb(hip,knee,'thigh');limb(knee,ankle,'shin');
+        joint(foot,root,ankle.x,ankle.y,ankle.z,0,side*.15);put('foot',foot);
+      }
+      const torso=.075+grooveHit*(style===2?.32:.16)+.055*counter;
+      joint(chest,pelvis,0,.16,0,torso,.17*waveLR*music,-.084*waveLR*music);put('chest',chest);
+      const look=(s-.5)*.8+.41*Math.sin(ph*.27+p.ph)+(style===3?.47*counter:0);
+      joint(head,chest,0,.463,-.036,-.17+.24*music*Math.cos(beat-.66)+.055*counter,look,.085*counter);put('skull',head);
+      joint(turn,head,0,.08,0,.045+.20*push*peak+.12*g.clap);
+      joint(jaw,turn,0,-.08,0);put('jaw',jaw);
+      for(let side=-1;side<=1;side+=2){
+        const holding=side<0&&(carrier||poster);
+        if(style===5 && !carrier && !poster){
+          // Solve a two-link chain from the shoulder to the palm. Hands touch on the downbeat.
+          const open=(1-Math.pow(.5+.5*Math.cos(beat),3))*music;
+          hip.set(side*.201,.373,0);
+          ankle.set(side*(.021+.293*open),.522+.054*counter,.371-.12*open);
+          axis.subVectors(ankle,hip);
+          const length=axis.length(),along=(length*length+.298*.298-.259*.259)/(2*length);
+          axis.normalize();bend.set(side*.85,-1,.12);bend.addScaledVector(axis,-bend.dot(axis)).normalize();
+          mid.copy(hip).addScaledVector(axis,along).addScaledVector(bend,Math.sqrt(Math.max(0,.298*.298-along*along)));
+          dir.subVectors(mid,hip).normalize();q.setFromUnitVectors(state.up,dir);
+          local.compose(hip,q,state.one);upper.multiplyMatrices(chest,local);put('upper',upper);
+          dir.subVectors(ankle,mid).normalize();q.setFromUnitVectors(state.up,dir);
+          local.compose(mid,q,state.one);lower.multiplyMatrices(chest,local);put('lower',lower);
+          joint(hand,chest,ankle.x,ankle.y,ankle.z,.17,-side*1.57,side*.08);put('hand',hand);continue;
+        }
+        const swing=side*waveLR;
+        let lift=.25+.42*(1-push),forward=.20+.18*counter,flex=.22+.4*(1-peak);
+        if(holding){
+          lift=.26+.26*music+.19*swing;forward=.23+.17*music*Math.sin(ph+.32);flex=.36+.23*peak;
+        }else if(style===0){
+          lift=.34+.59*(1-peak)*music;forward=.29+.28*swing*music;flex=.24+.91*(1-peak)*music;
+        }else if(style===1||style===5){
+          const drive=.5+.5*Math.cos(ph+(side>0?Math.PI:0));
+          lift=.30+1.54*(1-drive)*music;forward=.39+.33*drive;flex=.32+.91*(1-drive);
+        }else if(style===2){
+          lift=1.44+.62*swing*music;forward=.68+.23*counter;flex=1.12+.36*peak;
+        }else if(style===3){
+          lift=.55+.47*music*Math.sin(ph+.6*side);forward=.34+.39*Math.sin(beat-.35)*music;flex=.45+.4*peak;
+        }else{
+          lift=.34+.78*(1-peak);forward=.22+.24*peak;flex=.36+.58*(1-peak);
+        }
+        // All segments pivot rigidly at the end of their parent bone.
+        joint(upper,chest,side*.201,.373,0,forward,0,-side*lift);put('upper',upper);
+        joint(lower,upper,0,.298,0,-flex*.50,0,side*flex*.87);put('lower',lower);
+        joint(hand,lower,0,.259,0,.19*Math.sin(beat-.35),side*.16,side*.1*counter);
+        put(holding || style===1?'grasp':(style===3 || (side>0 && style===0))?'horns':'hand',hand);
+        if(!holding)continue;
+        grip.set(0,.058,.022).applyMatrix4(hand);
+        if(!p.grip)p.grip=new THREE.Vector3();p.grip.copy(grip);
+        const sideFlag=p.flagSide93||1;
+        const tilt=carrier?sideFlag*.16+music*(.46*Math.sin(ph-.38)+.13*Math.sin(beat-.62)):music*.23*waveLR;
+        prop.makeRotationFromEuler(e.set(.08+.18*music*Math.sin(ph+.7),yaw+.10*counter,tilt,'YXZ'));
+        prop.scale(axis.set(p.sXZ,p.sY,p.sXZ)).setPosition(grip);
+        if(carrier&&flagPoleMesh&&flagClothMesh){
+          const delta=clamp(t-(p.lastFlagTime??t),.006,.14);
+          const vel=clamp((tilt-(p.lastTilt??tilt))/delta,-4,4);
+          p.lastFlagTime=t;p.lastTilt=tilt;
+          p.flow=lerp(p.flow||0,vel,1-Math.exp(-delta*9));
+          if(wave)wave.setX(p.flagIdx93,p.flow);
+          joint(cloth,prop,0,-.12,0);flagPoleMesh.setMatrixAt(p.flagIdx93,cloth);
+          joint(cloth,prop,0,1.955,0);flagClothMesh.setMatrixAt(p.flagIdx93,cloth);
+        }else if(poster&&crowdPoster){
+          joint(cloth,prop,0,.18,0);crowdPoster.setMatrixAt(p.posterIdx,cloth);
+        }
+      }
+    }
+    for(const tier of levels)for(const mesh of Object.values(tier)){
+      mesh.visible=mesh.count>0;
+      if(mesh.visible)mesh.instanceMatrix.needsUpdate=true;
+    }
+    for(let i=0;i<levels.length;i++)audienceRig.stats.levels[i]=levels[i].skull.count;
+    audienceRig.stats.visible=levels[0].skull.count+levels[1].skull.count+levels[2].skull.count;
+    if(wave)wave.needsUpdate=true;
+    for(const mesh of [crowdPoster,flagPoleMesh,flagClothMesh])if(mesh)mesh.instanceMatrix.needsUpdate=true;
+  }
+
   let crowdMistTexs = []; // патч35: текстуры красного тумана у ног толпы // патч32: призрачная Fresnel-оболочка + свет под ногами
   function buildFinale(maxAniso) {
     const axisX = sectionAt(160).cx;
@@ -1993,10 +3501,10 @@
       };
       const g = new THREE.PlaneGeometry(96, 84);
       const uv = g.attributes.uv;
-      if (uv && uv.setXY) for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 30, uv.getY(i) * 26);
+      if (uv && uv.setXY) for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 46, uv.getY(i) * 40); // v7.17: мельче тексель площади — резче камень
       const ground = new THREE.Mesh(g, new THREE.MeshStandardMaterial({
         map: stoneMaps.map, normalMap: stoneMaps.normalMap, roughnessMap: stoneMaps.roughnessMap,
-        color: 0x4c4a45, roughness: 0.75, metalness: 0.0, envMapIntensity: 0.85,
+        color: 0x4c4a45, roughness: 0.82, metalness: 0.0, envMapIntensity: 0.5, // v7.17: площадь не выбивается в розово-белое
         aoMap: cityNoiseTexture(), aoMapIntensity: 0.35, bumpMap: cityNoiseTexture(), bumpScale: 0.15,
       }));
       ground.rotation.x = -Math.PI / 2;
@@ -2034,8 +3542,39 @@
     const roofMat = new THREE.MeshStandardMaterial({ color: 0x39423e, roughness: 0.82, metalness: 0.08, envMapIntensity: 0.4, fog: false });
     const glassMat = new THREE.MeshStandardMaterial({ color: 0x11161d, roughness: 0.12, metalness: 0.1, envMapIntensity: 1.4 });
     const glassList = [], litList = [];
+    // Rounded bevels with continuous normals and planar UVs. Reuse identical parts.
+    const bevelCache = new Map();
+    function bevelBox(w,h,d) {
+      const key = [w,h,d].join('/');
+      if (bevelCache.has(key)) return bevelCache.get(key);
+      const n = mobileLite ? 3 : 7;
+      const g = new THREE.BoxGeometry(w,h,d,n,n,n);
+      const half = [w/2,h/2,d/2], r = Math.min(0.095, Math.min(w,h,d)*0.115);
+      const {position,normal,uv} = g.attributes;
+      const v = new THREE.Vector3(), core = v.clone(), dir = v.clone();
+      for (let i=0; i<position.count; i++) {
+        v.fromBufferAttribute(position,i);
+        for (let j=0;j<3;j++) {
+          const t = v.getComponent(j), s = Math.sign(t);
+          const k = Math.round((1-Math.abs(t)/half[j])*n/2);
+          const edge = s*(half[j]-r);
+          core.setComponent(j, edge);
+          dir.setComponent(j, s*(1-2*k/(n-1)));
+        }
+        dir.normalize();
+        v.copy(core).addScaledVector(dir,r);
+        position.setXYZ(i,v.x,v.y,v.z);
+        const face = Math.floor(i/((n+1)*(n+1)));
+        const a = face<2 ? 2 : 0, b = face===2 || face===3 ? 2 : 1;
+        uv.setXY(i,0.5+[ -1,1,1,1,1,-1 ][face]*v.getComponent(a)/(2*half[a]),
+          0.5+(face===2?-1:1)*v.getComponent(b)/(2*half[b]));
+        normal.setXYZ(i,dir.x,dir.y,dir.z);
+      }
+      bevelCache.set(key,g);
+      return g;
+    }
     function fbox(parent, w, h, d, x, y, z, mat) {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      const m = new THREE.Mesh(bevelBox(w, h, d), mat);
       m.position.set(x, y, z);
       m.receiveShadow = true; m.castShadow = true;
       parent.add(m);
@@ -2079,22 +3618,22 @@
     /* --- Исаакиевский собор (главная визуальная ось финала) --- */
     (function cathedral() {
       cathedralGroup = new THREE.Group();
-      cathedralGroup.position.set(axisX, 0, 202);
+      cathedralGroup.position.set(axisX, 0, 202); // v7.22: позиция/масштаб собора возвращены — колонны больше не закрывают LED-экран; увеличены только купола
       cathedralGroup.scale.set(1.08, 1.08, 1.08);
       cityGroup.add(cathedralGroup);
       const cathSpot = new THREE.SpotLight(0xffd9a8, 210, 170, 0.34, 0.5, 1.4);
       cathSpot.position.set(axisX - 18, 4, 168);
-      cathSpot.target.position.set(axisX, 56, 202);
+      cathSpot.target.position.set(axisX, 42, 202);
       cityGroup.add(cathSpot); cityGroup.add(cathSpot.target);
       clubLights.spots.push(cathSpot); cathSpot.userData.base = 210; cathSpot.userData.clubMix = 0.38; // патч47
       const cathSpot2 = new THREE.SpotLight(0xffe2b8, 170, 170, 0.34, 0.55, 1.4);
       cathSpot2.position.set(axisX + 18, 4, 168);
-      cathSpot2.target.position.set(axisX, 56, 202);
+      cathSpot2.target.position.set(axisX, 42, 202);
       cityGroup.add(cathSpot2); cityGroup.add(cathSpot2.target);
       clubLights.spots.push(cathSpot2); cathSpot2.userData.base = 170; cathSpot2.userData.clubMix = 0.38; // патч47
       const cathRim = new THREE.SpotLight(0xcfe0ff, 260, 220, 0.42, 0.6, 1.3);
       cathRim.position.set(axisX + 34, 64, 232);
-      cathRim.target.position.set(axisX, 48, 202);
+      cathRim.target.position.set(axisX, 38, 202);
       cityGroup.add(cathRim); cityGroup.add(cathRim.target);
       clubLights.spots.push(cathRim); cathRim.userData.base = 260; cathRim.userData.clubMix = 0.5; // патч47
       [-11, 0, 11].forEach(ux => {
@@ -2145,39 +3684,42 @@
       fbox(G, 54, 1.0, 46, 0, 0.5, 0, graniteMat);
       fbox(G, 50, 1.0, 42, 0, 1.5, 0, graniteMat);
       fbox(G, 46, 1.4, 38, 0, 2.7, 0, graniteMat);
-      fbox(G, 40, 25, 34, 0, 15.9, 0, cathStoneMat);
+      fbox(G, 40, 12, 34, 0, 10.9, 0, cathStoneMat); // v7.23: стена между фронтоном и куполами убрана
       fbox(G, 40.6, 3, 34.6, 0, 4.9, 0, graniteMat);
-      fbox(G, 41.6, 1.8, 35.6, 0, 29.3, 0, marbleMat);
-      fbox(G, 35, 8, 29, 0, 34.2, 0, cathStoneMat);
-      fbox(G, 36.4, 1.3, 30.4, 0, 38.85, 0, marbleMat);
+      fbox(G, 41.6, 1.8, 35.6, 0, 17.8, 0, marbleMat); // v7.23
+      // v7.23: верхний объём убран — купола сразу за треугольником
+      fbox(G, 30, 1.2, 26, 0, 19.3, 0, marbleMat); // v7.23 терраса барабана
       const drumBase = new THREE.Mesh(new THREE.CylinderGeometry(9.6, 9.9, 3, 8), cathStoneMat);
-      drumBase.position.set(0, 41.0, 0); drumBase.rotation.y = Math.PI / 8;
+      drumBase.position.set(0, 20.5, 0); drumBase.rotation.y = Math.PI / 8; drumBase.scale.set(1.22, 1, 1.22); // v7.21 шире барабан
       drumBase.castShadow = true; G.add(drumBase);
-      const drum = new THREE.Mesh(new THREE.CylinderGeometry(8.2, 8.6, 8.5, 28), cathStoneMat);
-      drum.position.set(0, 46.75, 0); drum.castShadow = true; G.add(drum);
-      const domeProfile = [[8.6, 0], [8.75, 1.0], [8.55, 2.6], [8.0, 4.6], [7.0, 6.8], [5.7, 8.8], [4.3, 10.6], [3.0, 12.0], [2.35, 13.0]]
+      const drum = new THREE.Mesh(new THREE.CylinderGeometry(8.2, 8.6, 8.5, 64), cathStoneMat);
+      drum.position.set(0, 26.5, 0); drum.scale.set(1.3, 1.12, 1.3); drum.castShadow = true; G.add(drum); // v7.21 барабан шире под увеличенный купол
+      const domeControl = [[8.6, 0], [8.75, 1.0], [8.55, 2.6], [8.0, 4.6], [7.0, 6.8], [5.7, 8.8], [4.3, 10.6], [3.0, 12.0], [2.35, 13.0]]
         .map(p => new THREE.Vector2(p[0], p[1]));
-      const dome = new THREE.Mesh(new THREE.LatheGeometry(domeProfile, 36), goldMat);
-      dome.position.set(0, 51.0, 0); dome.castShadow = true; G.add(dome);
+      const domeProfile = new THREE.SplineCurve(domeControl).getPoints(mobileLite ? 16 : 36);
+      const dome = new THREE.Mesh(new THREE.LatheGeometry(domeProfile, mobileLite ? 48 : 96), goldMat);
+      dome.position.set(0, 31.5, 0); dome.scale.set(1.38, 1.38, 1.38); dome.castShadow = true; G.add(dome); // v7.21 главный купол x1.38 — виден после колон и треугольника
       const lantern = new THREE.Mesh(new THREE.CylinderGeometry(2.5, 2.7, 2.2, 16), marbleMat);
-      lantern.position.set(0, 65.1, 0); G.add(lantern);
-      const lantDome = new THREE.Mesh(new THREE.SphereGeometry(2.5, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2), goldMat);
-      lantDome.position.set(0, 66.2, 0); lantDome.scale.set(1, 1.3, 1); G.add(lantDome);
-      fbox(G, 0.16, 3.6, 0.16, 0, 70.6, 0, goldMat);
-      fbox(G, 1.7, 0.16, 0.16, 0, 71.0, 0, goldMat);
+      lantern.position.set(0, 50.4, 0); lantern.scale.set(1.3, 1.15, 1.3); G.add(lantern); // v7.21 фонарь на выросшем куполе
+      const lantDome = new THREE.Mesh(new THREE.SphereGeometry(2.5, 48, 20, 0, Math.PI * 2, 0, Math.PI / 2), goldMat);
+      lantDome.position.set(0, 51.5, 0); lantDome.scale.set(1.3, 1.55, 1.3); G.add(lantDome); // v7.21
+      fbox(G, 0.2, 4.2, 0.2, 0, 56.9, 0, goldMat); // v7.23
+      fbox(G, 2.2, 0.2, 0.2, 0, 57.5, 0, goldMat); // v7.23
       [[-14.3, -11.3], [14.3, -11.3], [-14.3, 11.3], [14.3, 11.3]].forEach(cn => {
         const d = new THREE.Mesh(new THREE.CylinderGeometry(3.3, 3.6, 3.6, 18), cathStoneMat);
-        d.position.set(cn[0], 41.6, cn[1]); d.castShadow = true; G.add(d);
-        const sd = new THREE.Mesh(new THREE.LatheGeometry(domeProfile.map(p => new THREE.Vector2(p.x * 0.42, p.y * 0.42)), 24), goldMat);
-        sd.position.set(cn[0], 43.4, cn[1]); sd.castShadow = true; G.add(sd);
-        fbox(G, 0.1, 1.8, 0.1, cn[0], 49.6, cn[1], goldMat);
-        fbox(G, 0.9, 0.1, 0.1, cn[0], 49.9, cn[1], goldMat);
+        d.position.set(cn[0], 20.8, cn[1]); d.castShadow = true; G.add(d);
+        const sd = new THREE.Mesh(new THREE.LatheGeometry(domeProfile.map(p => new THREE.Vector2(p.x * 0.52, p.y * 0.52)), mobileLite ? 32 : 56), goldMat);
+        sd.position.set(cn[0], 22.6, cn[1]); sd.castShadow = true; G.add(sd);
+        const crown=new THREE.Mesh(new THREE.CylinderGeometry(0.78,1.28,0.52,28),goldMat);
+        crown.position.set(cn[0],29.53,cn[1]);G.add(crown);
+        fbox(G, 0.12, 2.0, 0.12, cn[0], 30.6, cn[1], goldMat); // v7.23
+        fbox(G, 1.1, 0.12, 0.12, cn[0], 31.1, cn[1], goldMat); // v7.23
       });
-      fbox(G, 36.6, 0.5, 30.6, 0, 39.75, 0, roofMat);
+      // v7.23 крыша убрана вместе со стеной
       /* колоннады и портики */
-      const colGeo = new THREE.CylinderGeometry(0.85, 0.95, 11.5, 14);
+      const colGeo = new THREE.CylinderGeometry(0.85, 0.95, 11.5, 36);
       colGeo.translate(0, 5.75, 0);
-      const capGeo2 = new THREE.CylinderGeometry(1.08, 0.95, 0.55, 14);
+      const capGeo2 = new THREE.CylinderGeometry(1.08, 0.95, 0.55, 36);
       const porticoCols = [];
       function portico(dir, axis) {
         const isSide = axis === 'x';
@@ -2237,37 +3779,37 @@
       colsMesh.castShadow = true;
       G.add(colsMesh); G.add(capsMesh);
       /* верхняя колоннада вокруг верхнего объёма */
-      const smallColGeo = new THREE.CylinderGeometry(0.3, 0.34, 5.2, 10);
+      const smallColGeo = new THREE.CylinderGeometry(0.3, 0.34, 5.2, 20);
       const smallList = [];
       for (let x = -16; x <= 16.01; x += 2.3) { smallList.push([x, 14.9]); smallList.push([x, -14.9]); }
       for (let z = -13.6; z <= 13.61; z += 2.3) { smallList.push([17.9, z]); smallList.push([-17.9, z]); }
       const smallMesh = new THREE.InstancedMesh(smallColGeo, marbleMat, Math.max(1, smallList.length));
       smallList.forEach((p, i) => {
-        dummy.position.set(p[0], 33.0, p[1]);
+        dummy.position.set(p[0], 19.8, p[1]);
         dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1);
         dummy.updateMatrix(); smallMesh.setMatrixAt(i, dummy.matrix);
       });
       G.add(smallMesh);
       /* патч25: колоннада барабана (красный гранит) между окнами, балюстрада со статуями, бронзовый рельеф фронтона */
       {
-        const drumColGeo = new THREE.CylinderGeometry(0.40, 0.44, 6.4, 12);
+        const drumColGeo = new THREE.CylinderGeometry(0.40, 0.44, 6.4, 24);
         const drumCols = new THREE.InstancedMesh(drumColGeo, cathGraniteMat, 16);
         for (let i = 0; i < 16; i++) {
           const a = (i / 16) * Math.PI * 2 + Math.PI / 16;
-          dummy.position.set(Math.sin(a) * 9.0, 47.6, Math.cos(a) * 9.0);
+          dummy.position.set(Math.sin(a) * 11.3, 27.4, Math.cos(a) * 11.3);
           dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
           drumCols.setMatrixAt(i, dummy.matrix);
         }
         drumCols.castShadow = true; G.add(drumCols);
-        const plat = new THREE.Mesh(new THREE.CylinderGeometry(10.0, 9.8, 0.6, 32), cathStoneMat);
-        plat.position.set(0, 50.9, 0); plat.castShadow = true; G.add(plat);
-        const balRing = new THREE.Mesh(new THREE.TorusGeometry(9.5, 0.20, 8, 40), cathStoneMat);
-        balRing.rotation.x = Math.PI / 2; balRing.position.set(0, 51.55, 0); G.add(balRing);
+        const plat = new THREE.Mesh(new THREE.CylinderGeometry(12.2, 12.0, 0.6, 80), cathStoneMat);
+        plat.position.set(0, 32.0, 0); plat.castShadow = true; G.add(plat);
+        const balRing = new THREE.Mesh(new THREE.TorusGeometry(11.8, 0.20, 8, 96), cathStoneMat);
+        balRing.rotation.x = Math.PI / 2; balRing.position.set(0, 32.6, 0); G.add(balRing);
         const balGeoS = new THREE.CylinderGeometry(0.07, 0.09, 0.95, 6);
         const bals = new THREE.InstancedMesh(balGeoS, cathStoneMat, 36);
         for (let i = 0; i < 36; i++) {
           const a = (i / 36) * Math.PI * 2;
-          dummy.position.set(Math.sin(a) * 9.5, 51.05, Math.cos(a) * 9.5);
+          dummy.position.set(Math.sin(a) * 11.8, 32.1, Math.cos(a) * 11.8);
           dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
           bals.setMatrixAt(i, dummy.matrix);
         }
@@ -2275,7 +3817,7 @@
         for (let i = 0; i < 12; i++) {
           const a = (i / 12) * Math.PI * 2 + Math.PI / 12;
           const st = new THREE.Group();
-          st.position.set(Math.sin(a) * 9.5, 51.2, Math.cos(a) * 9.5);
+          st.position.set(Math.sin(a) * 11.8, 32.3, Math.cos(a) * 11.8);
           st.rotation.y = a;
           const robe = new THREE.Mesh(new THREE.CylinderGeometry(0.20, 0.46, 1.7, 10), cathReliefMat); robe.position.y = 0.85; st.add(robe);
           const chest = new THREE.Mesh(new THREE.SphereGeometry(0.30, 10, 8), cathReliefMat); chest.position.y = 1.82; chest.scale.set(1, 1.15, 0.85); st.add(chest);
@@ -2293,12 +3835,12 @@
       const winL = [];
       for (let i = 0; i < 16; i++) {
         const a = (i / 16) * Math.PI * 2;
-        winL.push({ x: Math.sin(a) * 8.45, y: 47.5, z: Math.cos(a) * 8.45, ry: a, sx: 1.1, sy: 3.2, lit: i % 7 === 0 });
+        winL.push({ x: Math.sin(a) * 10.94, y: 27.3, z: Math.cos(a) * 10.94, ry: a, sx: 1.1, sy: 3.2, lit: i % 7 === 0 }); // v7.23
       }
       for (let wx = -14; wx <= 14.01; wx += 4) {
         winL.push({ x: wx, y: 13, z: -17.06, ry: Math.PI, sx: 1.6, sy: 5, lit: wx === -2 });
         winL.push({ x: wx, y: 13, z: 17.06, ry: 0, sx: 1.6, sy: 5, lit: false });
-        winL.push({ x: wx, y: 22.5, z: -17.06, ry: Math.PI, sx: 1.3, sy: 2.6, lit: false });
+        // v7.23: верхний ряд окон убран вместе со стеной
       }
       for (let wz = -12; wz <= 12.01; wz += 4) {
         winL.push({ x: -20.06, y: 13, z: wz, ry: -Math.PI / 2, sx: 1.6, sy: 5, lit: false });
@@ -2322,9 +3864,60 @@
       });
       if (cGlass.instanceColor) cGlass.instanceColor.needsUpdate = true;
       G.add(cFrame); G.add(cGlass);
+      // Architectural details are shared across bays; no per-frame mesh creation.
+      {
+        const trim = new THREE.MeshStandardMaterial({color:0xc49143, metalness:0.76, roughness:0.32,envMapIntensity:1.18,fog:false});
+        const shadowBronze = new THREE.MeshStandardMaterial({color:0x493729, metalness:0.58, roughness:0.48,fog:false});
+        const detailRoot=new THREE.Group(); detailRoot.name='Isaac architectural detail'; G.add(detailRoot);
+        function bays(geo,mat,n,pose){
+          const mesh=new THREE.InstancedMesh(geo,mat,n), o=new THREE.Object3D();
+          for(let i=0;i<n;i++){
+            const a=i*Math.PI*2/n;
+            o.position.set(0,0,0);o.rotation.set(0,a,0);o.scale.setScalar(1);
+            pose(o,a,i);o.updateMatrix();mesh.setMatrixAt(i,o.matrix);
+          }
+          detailRoot.add(mesh);
+        }
+        const ring=(radius,y,tube,mat)=>{
+          const band=new THREE.Mesh(new THREE.TorusGeometry(radius,tube,8,mobileLite?64:112),mat);
+          band.rotation.x=Math.PI/2;band.position.y=y;detailRoot.add(band);
+        };
+        const meridian=new THREE.CatmullRomCurve3(domeProfile.map(q=>new THREE.Vector3(0,31.5+q.y*1.38,q.x*1.38+0.035)));
+        bays(new THREE.TubeGeometry(meridian,mobileLite?20:42,0.082,6,false),trim,32,()=>{});
+        ring(12.03,32.85,0.13,trim);ring(3.43,49.34,0.16,trim);
+        ring(3.36,51.47,0.13,trim);
+        ring(11.62,30.77,0.32,marbleMat);ring(11.74,31.23,0.15,shadowBronze);
+        ring(11.63,24.07,0.24,marbleMat);ring(11.5,23.64,0.13,shadowBronze);
+        const radial=(r,y)=>(o,a)=>o.position.set(Math.sin(a)*r,y,Math.cos(a)*r);
+        const arch=new THREE.TorusGeometry(0.75,0.115,7,24,Math.PI);
+        bays(arch,marbleMat,16,radial(10.98,28.82));
+        bays(new THREE.CircleGeometry(0.67,24,0,Math.PI),cathDarkGlassMat,16,radial(10.96,28.82));
+        for(const dx of [-0.74,0,0.74]){
+          const mullion=new THREE.BoxGeometry(dx?0.16:0.065,3.38,0.14);
+          mullion.translate(dx,0,0);
+          bays(mullion,dx?marbleMat:shadowBronze,16,radial(11.01,27.18));
+        }
+        bays(new THREE.BoxGeometry(1.86,0.19,0.39),marbleMat,16,radial(11.04,25.46));
+        bays(new THREE.BoxGeometry(0.21,0.31,0.41),marbleMat,96,radial(11.74,30.35));
+        bays(new THREE.CylinderGeometry(0.12,0.15,1.94,12),trim,12,radial(3.41,50.43));
+        bays(new THREE.BoxGeometry(0.61,1.43,0.14),cathDarkGlassMat,12,(o,a)=>{
+          const b=a+Math.PI/12;o.rotation.y=b;o.position.set(3.43*Math.sin(b),50.43,3.43*Math.cos(b));
+        });
+        function turned(profile){
+          return new THREE.LatheGeometry(profile.map(p=>new THREE.Vector2(...p)),mobileLite?20:36);
+        }
+        const capital=turned([[0.89,-1.02],[0.94,-0.98],[0.94,-0.90],[0.87,-0.87],[0.94,-0.56],[1.08,-0.27],[1.18,-0.2],[1.2,-0.10],[1.1,-0.06],[1.1,0]]);
+        const plinth=turned([[1.18,0],[1.18,0.22],[1.04,0.28],[1.1,0.36],[1.1,0.46],[0.96,0.58],[0.99,0.67],[0.93,0.72]]);
+        for(const piece of [capital,plinth])bays(piece,shadowBronze,ncol,(o,a,i)=>{
+          const c=porticoCols[i];o.position.set(c.x,c.y+(piece===capital?c.h:0),c.z);o.scale.setScalar(c.r/0.85);
+        });
+        bays(capital,trim,16,(o,a)=>{
+          const b=a+Math.PI/16;o.position.set(11.3*Math.sin(b),30.52,11.3*Math.cos(b));o.scale.setScalar(0.52);
+        });
+      }
     })();
     /* --- сцена --- */
-    const stageParts = [];
+
     (function stage() {
       const S = new THREE.Group();
       S.position.set(axisX, 0, 167);
@@ -2362,7 +3955,7 @@
       d.castShadow = true;
       const screenTex = new THREE.TextureLoader().load('media/posolosop/posoloson_backdrop.png', t93 => { try { console.log('LED_ARTWORK_LOADED:', t93.image.width, t93.image.height); } catch (e93l) {} }); // патч96: арт экрана, лог загрузки по ТЗ
       screenTex.colorSpace = THREE.SRGBColorSpace;
-      screenTex.anisotropy = 8; // патч96: ТЗ — anisotropy 8
+      screenTex.anisotropy = 16; // v7.17 // патч96: ТЗ — anisotropy 8
       screenTex.minFilter = THREE.LinearMipmapLinearFilter; // патч96: ТЗ — мип-фильтр
       const fascia = new THREE.Mesh(new THREE.PlaneGeometry(16.6, 0.85),
         new THREE.MeshBasicMaterial({ map: screenTex, color: 0x777777 }));
@@ -2390,51 +3983,38 @@
             float isBlackLiquid = (1.0 - smoothstep(0.05, 0.22, luma0)) * (1.0 - centerMask);
             vec2 logoUv = (zuv - 0.5) * (1.0 - uKick * 0.14 * centerMask) + 0.5; // патч97: база — зумнутая координата
             float snrGate = smoothstep(0.45, 0.62, uSnare);
-            logoUv.x += sin(floor(vUv.y * 28.0) + uTime * 40.0) * 0.015 * uSnare * snrGate * centerMask;
+            logoUv.x += sin(floor(vUv.y * 28.0) + uTime * 40.0) * 0.004 * uSnare * snrGate * centerMask;
             vec2 fluidOffset = curlN(zuv * 5.0 + vec2(uTime * 0.4, -uTime * 0.3)) * (0.012 + uKick * 0.022) * isBlackLiquid; // патч97
             vec3 tex = texture2D(uArtworkMap, logoUv + fluidOffset).rgb;
             float lumW = lum92(tex);
-            float edge = clamp(length(fwidth(lumW)) * 6.0, 0.0, 1.0) * centerMask;
+            float edge = smoothstep(0.06,0.65,fwidth(lumW)) * centerMask;
             vec3 col = tex;
             float redWave = 0.85 + 0.35 * uKick * sin((vUv.x + vUv.y) * 6.0 - uTime * 2.5);
             float redMask = smoothstep(0.25, 0.42, tex.r);
             col *= mix(1.0, redWave, redMask);
-            col += vec3(1.0, 0.32, 0.04) * edge * (0.5 + uKick * 2.4);
+            col += vec3(1.0,0.25,0.035)*edge*(0.12+uKick*0.52);
             col = min(col, vec3(1.45));
-            float diode = smoothstep(0.15, 0.48, length(fract(vUv * vec2(340.0, 190.0)) - 0.5));
-            col *= mix(1.0, diode, 0.35);
+            vec2 grid = vUv * vec2(520.0,228.0);
+            vec2 footprint=fwidth(grid);
+            float resolved=1.0-smoothstep(0.22,0.64,max(footprint.x,footprint.y));
+            float diode=1.0-smoothstep(0.22,0.49,length(fract(grid)-0.5));
+            col *= 1.0+resolved*(diode-0.42)*0.20;
             gl_FragColor = vec4(col, 1.0);
             #include <tonemapping_fragment>
             #include <colorspace_fragment>
           }`,
         extensions: { derivatives: true }
       });
-      const scr = new THREE.Mesh(new THREE.PlaneGeometry(13, 4.6), ledScreenMat91);
-      scr.position.set(0, 4.7, 4.35); scr.rotation.y = Math.PI;
+      const scr = new THREE.Mesh(new THREE.PlaneGeometry(16.4, 7.2), ledScreenMat91); // v7.23: LED-экран во всю ширину колоннады (между стойками ферм)
+      scr.position.set(0, 4.95, 4.35); scr.rotation.y = Math.PI;
       S.add(scr);
-      fbox(S, 13.5, 5.1, 0.3, 0, 4.7, 4.55, steel);
+      fbox(S, 16.9, 7.6, 0.3, 0, 4.95, 4.55, steel); // v7.23 корпус под большой экран
       [[-8, -3.8], [8, -3.8], [-8, 3.8], [8, 3.8]].forEach(cn => {
         fbox(S, 0.38, 8.6, 0.38, cn[0], 4.3, cn[1], steel);
       });
-      fbox(S, 17, 0.45, 0.45, 0, 8.7, -3.8, steel);
-      fbox(S, 17, 0.45, 0.45, 0, 8.7, 3.8, steel);
-      fbox(S, 0.45, 0.45, 8.4, -8, 8.7, 0, steel);
-      fbox(S, 0.45, 0.45, 8.4, 8, 8.7, 0, steel);
-      fbox(S, 17, 0.35, 0.35, 0, 7.45, -3.8, steel);
-      fbox(S, 17, 0.35, 0.35, 0, 7.45, 3.8, steel);
-      for (let i = 0; i < 12; i++) {
-        const bx = -7.4 + i * 1.35;
-        stageParts.push({ x: bx, y: 8.07, z: -3.8, sx: 0.12, sy: 0.12, sz: 0.12, rz: (i % 2 ? 1 : -1) * 0.82, len: 1.7, diag: true });
-      }
-      const trussMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.12, 1, 0.12), steel, Math.max(1, stageParts.length));
-      const dummy = new THREE.Object3D();
-      stageParts.forEach((p, i) => {
-        dummy.position.set(p.x, p.y, p.z);
-        dummy.rotation.set(0, 0, p.rz || 0);
-        dummy.scale.set(1, p.len * 1.05, 1);
-        dummy.updateMatrix(); trussMesh.setMatrixAt(i, dummy.matrix);
-      });
-      S.add(trussMesh);
+      // Keep the entire front and top of the LED clear. Rear header behind the casing.
+      fbox(S,17,0.28,0.32,0,8.52,4.84,steel);
+      for(const x of [-8,8]) fbox(S,0.26,0.28,8.65,x,8.64,0.45,steel);
       const canMat = new THREE.MeshStandardMaterial({ color: 0x1c1e22, roughness: 0.35, metalness: 0.85 });
       const lensMat = new THREE.MeshBasicMaterial({ color: 0xfff0c0 });
       const coneMat = makeVolumetricMat58(0xffd9a0, 0.045); // патч58+91: Fresnel-конусы moving-heads, пульс — clubLights по биту
@@ -2443,7 +4023,7 @@
       for (let i = 0; i < 8; i++) {
         const cxp = -7.35 + i * 2.1;
         const headG91 = new THREE.Group();
-        headG91.position.set(cxp, 8.35, -3.8);
+        headG91.position.set((i<4?-1:1)*7.94,8.34,-3.45+(i%4)*2.12);
         headG91.rotation.order = 'YXZ';
         const can = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.19, 0.42, 10), canMat);
         can.rotation.x = 0.9; headG91.add(can);
@@ -2458,13 +4038,31 @@
         movingHeads91.push(headG91); // патч91: 8 голов, анимация пан/тилт в updateCrowd
       }
       const spkMat91 = (() => { try { const gcv91 = makeCanvas(256, 256), gg91 = gcv91.getContext('2d'); gg91.fillStyle = '#808080'; gg91.fillRect(0, 0, 256, 256); gg91.fillStyle = '#2a2a2a'; for (let gy91 = 0; gy91 < 16; gy91++) for (let gx91 = 0; gx91 < 16; gx91++) { gg91.beginPath(); gg91.arc(8 + gx91 * 16 + (gy91 % 2 ? 4 : 0), 8 + gy91 * 16, 3.2, 0, 6.3); gg91.fill(); } const gt91 = canvasTex(gcv91, false, 4); gt91.wrapS = THREE.RepeatWrapping; gt91.wrapT = THREE.RepeatWrapping; gt91.repeat.set(3, 2); return new THREE.MeshStandardMaterial({ color: 0x17181a, roughness: 0.4, metalness: 0.55, bumpMap: gt91, bumpScale: 0.4 }); } catch (e) { return new THREE.MeshStandardMaterial({ color: 0x17181a, roughness: 0.4, metalness: 0.55 }); } })(); // патч91: перфорированная решётка (bump) + rough0.4
+      // Shared coaxial drivers, facing the audience along local -Z.
+      const drivers = [];
+      function registerCabinet(mesh,w,h,d){
+        mesh.updateMatrix();
+        for(const side of [-1,1]){
+          const local = new THREE.Matrix4().makeTranslation(side*w*0.25,0,-d*0.5-0.002);
+          drivers.push(mesh.matrix.clone().multiply(local).multiply(new THREE.Matrix4().makeScale(h,h,h)));
+        }
+      }
       [-10.6, 10.6].forEach(sx => {
         for (let i = 0; i < 3; i++) {
           const spk = fbox(S, 2.1, 1.05, 1.5, sx, 0.55 + i * 1.08, -2.6, spkMat91);
-          spk.rotation.y = sx < 0 ? 0.3 : -0.3;
+          spk.rotation.y = sx < 0 ? 0.3 : -0.3; registerCabinet(spk,2.1,1.05,1.5);
         }
-        fbox(S, 2.4, 1.0, 1.8, sx * 0.74, 0.5, -4.3, spkMat91);
+        registerCabinet(fbox(S, 2.4, 1.0, 1.8, sx * 0.74, 0.5, -4.3, spkMat91),2.4,1,1.8);
       });
+      {
+        const profile = [[0,0.055],[0.06,0.045],[0.105,0.014],[0.12,0.01],[0.295,0.043],[0.315,0.058],[0.332,0.06],[0.353,0.046],[0.365,0.018],[0.39,0.018],[0.39,0]];
+        const cone = new THREE.LatheGeometry(profile.slice().reverse().map(q=>new THREE.Vector2(...q)),mobileLite?24:48);
+        cone.rotateX(-Math.PI/2);
+        const cones = new THREE.InstancedMesh(cone,new THREE.MeshStandardMaterial({color:0x202126,roughness:0.54,metalness:0.18,side:THREE.DoubleSide}),drivers.length);
+        const rings = new THREE.InstancedMesh(new THREE.TorusGeometry(0.38,0.012,6,mobileLite?24:48).translate(0,0,-0.021),steel,drivers.length);
+        drivers.forEach((m,i)=>{cones.setMatrixAt(i,m);rings.setMatrixAt(i,m);});
+        S.add(cones,rings);
+      }
       [-5.95, -2.1, 2.1, 5.95].forEach(mx => { // патч91: 4 wedge-монитора между соплами по фронту
         const mon = fbox(S, 0.75, 0.42, 0.55, mx, 1.32, -3.4, spkMat91);
         mon.rotation.x = -0.5;
@@ -2473,19 +4071,41 @@
         fbox(S, 1.3, 0.85, 0.65, ap[0], 1.52, 3.4, deckMat);
       });
       // патч91: статичная пара конусов удалена — лучи теперь у 8 moving-heads выше
-      const spot = new THREE.SpotLight(0xffe6c0, 150, 44, 0.34, 0.6, 1.6);
+      const spot = new THREE.SpotLight(0xffe6c0, 105, 48, 0.42, 0.9, 1.4) // v7.17: мягче/шире/без горячего пятна;
       spot.position.set(0, 8.4, -3.5);
       spot.target.position.set(0, 1.6, -1.0);
       S.add(spot); S.add(spot.target);
-      clubLights.spots.push(spot); spot.userData.base = 150; spot.userData.clubMix = 0.62; // патч47
+      // Static cool cross-light on the artist and front of the stage.
+      if (!mobileLite) {
+        const fill = new THREE.SpotLight(0xb7d9ff,68,17,0.65,0.85,1.65);
+        fill.position.set(-5.4,6.1,-4.1);
+        fill.target.position.set(0,2.1,-1.0);
+        S.add(fill,fill.target);
+      }
+      clubLights.spots.push(spot); spot.userData.base = 118; spot.userData.clubMix = 0.62; // патч47
     })();
     /* --- исполнитель: нейтральный плейсхолдер до получения фотографий пользователя --- */
     (function performer() {
       performerGrp = new THREE.Group();
-      performerGrp.position.set(axisX, 1.1, 166.2);
+      performerGrp.position.set(axisX, 1.1, 93.2);
       performerBaseX = axisX;
       performerGrp.rotation.y = Math.PI;
       cityGroup.add(performerGrp);
+      const footCV=makeCanvas(128,128), footCtx=footCV.getContext('2d');
+      const footFade=footCtx.createRadialGradient(64,64,0,64,64,64);
+      footFade.addColorStop(0,'rgba(0,0,0,0.92)');
+      footFade.addColorStop(0.42,'rgba(0,0,0,0.64)');
+      footFade.addColorStop(1,'rgba(0,0,0,0)');
+      footCtx.fillStyle=footFade; footCtx.fillRect(0,0,128,128);
+      const footMap=new THREE.CanvasTexture(footCV);
+      const contactPlane=new THREE.PlaneGeometry(0.42,0.69);
+      performerGrp.userData.contactPads=[0,1].map(()=>{
+        const pad=new THREE.Mesh(contactPlane,new THREE.MeshBasicMaterial({
+          map:footMap,transparent:true,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1
+        }));
+        pad.visible=false; pad.rotation.x=-Math.PI/2;
+        cityGroup.add(pad); return pad;
+      });
       perfRimLight = new THREE.SpotLight(0xff6a30, 170, 46, 0.46, 0.65, 1.6); // патч50: Rim Light артиста (контровой оранжево-красный сзади-сверху)
       perfRimLight.position.set(axisX, 9.6, 173.5);
       cityGroup.add(perfRimLight); cityGroup.add(perfRimLight.target);
@@ -2525,11 +4145,11 @@
             gr2.fillStyle = 'rgb(' + v + ',' + v + ',' + v + ')';
             gr2.fillRect(rndH() * 256, rndH() * 256, 2, 2);
           }
-          const rough = canvasTex(cvR, true, 4); rough.repeat.set(3, 3);
+          const rough = canvasTex(cvR, false, 4); rough.repeat.set(3, 3);
           return { map: map, rough: rough, bump: map };
         } catch (e) { return null; }
       })();
-      const skinMatHero = new THREE.MeshPhysicalMaterial({ color: 0xffffff, map: skinTexHero ? skinTexHero.map : null, bumpMap: skinTexHero ? skinTexHero.bump : null, bumpScale: 0.12, roughnessMap: skinTexHero ? skinTexHero.rough : null, roughness: 1.0, metalness: 0.0, sheen: 0.35, sheenRoughness: 0.55, sheenColor: new THREE.Color(0xff9a6a), envMapIntensity: 0.55 });
+      const skinMatHero = new THREE.MeshPhysicalMaterial({ color: 0xffffff, map: skinTexHero ? skinTexHero.map : null, bumpMap: skinTexHero ? skinTexHero.bump : null, bumpScale: 0.012, roughnessMap: skinTexHero ? skinTexHero.rough : null, roughness: 1.0, metalness: 0.0, sheen: 0.12, sheenRoughness: 0.55, sheenColor: new THREE.Color(0xff9a6a), envMapIntensity: 0.55 });
       const irisTexHero = (() => {
         try {
           const cv = makeCanvas(128, 128); const g2 = cv.getContext('2d');
@@ -2549,7 +4169,7 @@
       })();
       const skinMat = skinMatHero;
       const hairMatP = new THREE.MeshStandardMaterial({ color: 0x241a12, roughness: 0.92, metalness: 0.0 });
-      const skinPlainMat = new THREE.MeshPhysicalMaterial({ color: 0xffffff, map: skinTexHero ? skinTexHero.map : null, bumpMap: skinTexHero ? skinTexHero.bump : null, bumpScale: 0.1, roughness: 0.62, metalness: 0.0, sheen: 0.3, sheenRoughness: 0.55, sheenColor: new THREE.Color(0xff9a6a), envMapIntensity: 0.5 });
+      const skinPlainMat = new THREE.MeshPhysicalMaterial({ color: 0xffffff, map: skinTexHero ? skinTexHero.map : null, bumpMap: skinTexHero ? skinTexHero.bump : null, bumpScale: 0.012, roughness: 0.62, metalness: 0.0, sheen: 0.12, sheenRoughness: 0.55, sheenColor: new THREE.Color(0xff9a6a), envMapIntensity: 0.5 });
       const normalFromHeight71 = (cv71, strength71) => { // патч71: height-canvas -> normal (Sobel, тайлинг по краям)
         const w71 = cv71.width, h71 = cv71.height, g71 = cv71.getContext('2d');
         const src71 = g71.getImageData(0, 0, w71, h71).data, out71 = makeCanvas(w71, h71), og71 = out71.getContext('2d'), img71 = og71.createImageData(w71, h71);
@@ -2596,9 +4216,9 @@
         return { map: canvasTex(alb, true, 8), normalMap: canvasTex(normalFromHeight71(hgt, 2.0), false, 8), roughnessMap: canvasTex(rgh, false, 8) };
       } catch (e71) { return null; } };
       const jacketMaps71 = makeJacketMaps71(false, 1024);
-      const jacketMat = jacketMaps71 ? new THREE.MeshStandardMaterial({ map: jacketMaps71.map, normalMap: jacketMaps71.normalMap, normalScale: new THREE.Vector2(0.85, 0.85), roughnessMap: jacketMaps71.roughnessMap, roughness: 1.0, metalness: 0.05, envMapIntensity: 0.7, side: THREE.DoubleSide }) : new THREE.MeshStandardMaterial({ color: 0x23262b, roughness: 0.38, metalness: 0.05, envMapIntensity: 0.9 }); // патч71: технический нейлон, PBR 1024 (roughness база 0.48 картой)
+      const jacketMat = jacketMaps71 ? new THREE.MeshPhysicalMaterial({ sheen: mobileLite ? 0 : 0.24, sheenColor: new THREE.Color(0x677182), sheenRoughness: 0.78, map: jacketMaps71.map, normalMap: jacketMaps71.normalMap, normalScale: new THREE.Vector2(0.85, 0.85), roughnessMap: jacketMaps71.roughnessMap, roughness: 1.0, metalness: 0.05, envMapIntensity: 0.7, side: THREE.DoubleSide }) : new THREE.MeshStandardMaterial({ color: 0x23262b, roughness: 0.38, metalness: 0.05, envMapIntensity: 0.9 }); // патч71: технический нейлон, PBR 1024 (roughness база 0.48 картой)
       const jacketPlainMaps71 = makeJacketMaps71(true, 512);
-      const jacketPlainMat71 = jacketPlainMaps71 ? new THREE.MeshStandardMaterial({ map: jacketPlainMaps71.map, normalMap: jacketPlainMaps71.normalMap, normalScale: new THREE.Vector2(0.85, 0.85), roughnessMap: jacketPlainMaps71.roughnessMap, roughness: 1.0, metalness: 0.05, envMapIntensity: 0.7 }) : jacketMat; // патч71: рукава/капюшон/воротник — чистый рипстоп без молнии торса
+      const jacketPlainMat71 = jacketPlainMaps71 ? new THREE.MeshPhysicalMaterial({ sheen: mobileLite ? 0 : 0.24, sheenColor: new THREE.Color(0x677182), sheenRoughness: 0.78, map: jacketPlainMaps71.map, normalMap: jacketPlainMaps71.normalMap, normalScale: new THREE.Vector2(0.85, 0.85), roughnessMap: jacketPlainMaps71.roughnessMap, roughness: 1.0, metalness: 0.05, envMapIntensity: 0.7 }) : jacketMat; // патч71: рукава/капюшон/воротник — чистый рипстоп без молнии торса
       const makePantsMaps71 = (withLogo71) => { try { // патч71: PBR штанов 1024; withLogo — логотип на анатомическом левом бедре (u=0.25, верх)
         const S71 = 1024;
         const alb = makeCanvas(S71, S71), ag = alb.getContext('2d');
@@ -2616,9 +4236,9 @@
         return { map: canvasTex(alb, true, 8), normalMap: canvasTex(normalFromHeight71(hgt, 1.4), false, 8), roughnessMap: canvasTex(rgh, false, 8) };
       } catch (e71) { return null; } };
       const pantsMaps71 = makePantsMaps71(false);
-      const pantsMat = pantsMaps71 ? new THREE.MeshStandardMaterial({ map: pantsMaps71.map, normalMap: pantsMaps71.normalMap, normalScale: new THREE.Vector2(0.7, 0.7), roughnessMap: pantsMaps71.roughnessMap, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.5 }) : new THREE.MeshStandardMaterial({ color: 0x17181c, roughness: 0.82 }); // патч71: плотный матовый трикотаж 0.85 картой
+      const pantsMat = pantsMaps71 ? new THREE.MeshPhysicalMaterial({ sheen: mobileLite ? 0 : 0.24, sheenColor: new THREE.Color(0x677182), sheenRoughness: 0.78, map: pantsMaps71.map, normalMap: pantsMaps71.normalMap, normalScale: new THREE.Vector2(0.7, 0.7), roughnessMap: pantsMaps71.roughnessMap, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.5 }) : new THREE.MeshStandardMaterial({ color: 0x17181c, roughness: 0.82 }); // патч71: плотный матовый трикотаж 0.85 картой
       const pantsMapsL71 = makePantsMaps71(true);
-      const pantsMatL71 = pantsMapsL71 ? new THREE.MeshStandardMaterial({ map: pantsMapsL71.map, normalMap: pantsMapsL71.normalMap, normalScale: new THREE.Vector2(0.7, 0.7), roughnessMap: pantsMapsL71.roughnessMap, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.5 }) : pantsMat; // патч71: левое бедро (анатомич.) с логотипом
+      const pantsMatL71 = pantsMapsL71 ? new THREE.MeshPhysicalMaterial({ sheen: mobileLite ? 0 : 0.24, sheenColor: new THREE.Color(0x677182), sheenRoughness: 0.78, map: pantsMapsL71.map, normalMap: pantsMapsL71.normalMap, normalScale: new THREE.Vector2(0.7, 0.7), roughnessMap: pantsMapsL71.roughnessMap, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.5 }) : pantsMat; // патч71: левое бедро (анатомич.) с логотипом
       const shoeMat = new THREE.MeshStandardMaterial({ color: 0x0d0e11, roughness: 0.7, metalness: 0.05 });
       const limb = (r1, r2, len) => { const g = new THREE.CylinderGeometry(r1, r2, len, 10); g.translate(0, -len / 2, 0); return g; };
       performerLegs = [];
@@ -2789,9 +4409,10 @@
         handPartsL.push({ geo: new THREE.SphereGeometry(0.0082, 8, 6), x: thJH[0], y: thJH[1], z: thJH[2] });
         const handG = new THREE.Group(); handG.position.set(0, -0.30, 0); elG.add(handG); // патч66: кисть — дочерняя группа предплечья (запястье)
         const handM = new THREE.Mesh(mergeParts(handPartsL), handMat68); // патч68
-        handM.position.y = 0.30; handM.castShadow = true; handG.add(handM);
+        handM.position.y = 0.30; handM.castShadow = true; if (!withMic) handM.scale.x = -1; handG.add(handM); // патч116: ПРАВАЯ кисть отзеркалена (scale.x=-1, зеркало о плоскости x=0 в кадре handG — центр ладони и запястье на оси предплечья без сдвига) — была левая запечённая кисть без зеркала: большой палец НАРУЖУ (диагностика rhand dx=-29мм); теперь большой палец ВНУТРЬ к корпусу; левая микрофонная кисть (withMic) не тронута
         if (withMic) {
-          const micG = new THREE.Group(); micG.position.set(0.0383, 0.0724, -0.0359); micG.quaternion.x = -0.54479; micG.quaternion.y = 0.00447; micG.quaternion.z = 0.13863; micG.quaternion.w = 0.82702; handG.add(micG); // патч101: КОМПЕНСАЦИЯ — мировая трансформация микрофона прежняя (капсюль 5.83 см от рта), родитель — та же кисть (parent lock); было патч84: pos(0,-0.044,0.026) rot(-1.20,0,0.58) // патч84: FK по силуэту image-309 — микрофон горизонтально; патч82: add(micG) возвращён из комментария (патч69 съел его — микрофона не было в сцене) + микродоведка FK; капсюль сбоку/снизу от рта
+          const sleeveStub109 = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.022, 0.048, 12), handMat68); sleeveStub109.position.set(0, -0.270, 0); elG.add(sleeveStub109); // патч109в: кожный вкладыш внутри рукава, торец на 6мм вглубь от кромки рукава — манжета не пустая и без плоской крышки
+          const micG = new THREE.Group(); micG.position.set(0.0383, 0.0724, -0.0359); micG.quaternion.x = -0.13863; micG.quaternion.y = 0.82702; micG.quaternion.z = -0.54479; micG.quaternion.w = -0.00447; handG.add(micG); // патч110: кватернион микрофона перекатан на pi вокруг оси вала — кисть развёрнута тыльной стороной к залу, мировая трансформация микрофона прежняя (IK112, ошибка 0.000мм); патч101: КОМПЕНСАЦИЯ — мировая трансформация микрофона прежняя (капсюль 5.83 см от рта), родитель — та же кисть (parent lock); было патч84: pos(0,-0.044,0.026) rot(-1.20,0,0.58) // патч84: FK по силуэту image-309 — микрофон горизонтально; патч82: add(micG) возвращён из комментария (патч69 съел его — микрофона не было в сцене) + микродоведка FK; капсюль сбоку/снизу от рта
           const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.017, 0.16, 8), new THREE.MeshStandardMaterial({ color: 0x17181a, roughness: 0.45, metalness: 0.3 }));
           handle.position.set(0, -0.07, 0); micG.add(handle);
           const mhead = new THREE.Mesh(new THREE.SphereGeometry(0.033, 12, 10), new THREE.MeshStandardMaterial({ color: 0x232427, roughness: 0.9 }));
@@ -2801,24 +4422,25 @@
           const qBasis101 = (m00, m01, m02, m10, m11, m12, m20, m21, m22) => { const tr = m00 + m11 + m22; let qx, qy, qz, qw; if (tr > 0) { const sq = Math.sqrt(tr + 1) * 2; qw = sq / 4; qx = (m21 - m12) / sq; qy = (m02 - m20) / sq; qz = (m10 - m01) / sq; } else if (m00 > m11 && m00 > m22) { const sq = Math.sqrt(1 + m00 - m11 - m22) * 2; qw = (m21 - m12) / sq; qx = sq / 4; qy = (m01 + m10) / sq; qz = (m02 + m20) / sq; } else if (m11 > m22) { const sq = Math.sqrt(1 + m11 - m00 - m22) * 2; qw = (m02 - m20) / sq; qx = (m01 + m10) / sq; qy = sq / 4; qz = (m12 + m21) / sq; } else { const sq = Math.sqrt(1 + m22 - m00 - m11) * 2; qw = (m10 - m01) / sq; qx = (m02 + m20) / sq; qy = (m12 + m21) / sq; qz = sq / 4; } const ql = Math.hypot(qx, qy, qz, qw) || 1; return [qx / ql, qy / ql, qz / ql, qw / ql]; }; // патч101: матрица поворота (row-major) -> кватернион [x,y,z,w]
           const qSet101 = (obj101, q101) => { obj101.quaternion.x = q101[0]; obj101.quaternion.y = q101[1]; obj101.quaternion.z = q101[2]; obj101.quaternion.w = q101[3]; }; // патч101: запись кватерниона компонентами
           const axA101 = qRot101(0, -1, 0, micG.quaternion.x, micG.quaternion.y, micG.quaternion.z, micG.quaternion.w); const A101 = new THREE.Vector3(axA101[0], axA101[1], axA101[2]); // патч101: ось вала XLR->гриль в пространстве кисти
-          const G101 = micG.position.clone().addScaledVector(A101, 0.05); // патч102: точка захвата на валу (t_g=0.05 по IK-аудиту103 — середина рукояти)
+          const G101 = micG.position.clone().addScaledVector(A101, 0.07); // патч104: gripCenter — середина рукояти (s=0.07; рукоять s∈[-0.01,0.15], R_mic там 15.5 мм)
           const dY101 = -G101.x * A101.x - G101.y * A101.y - G101.z * A101.z; const Y101 = new THREE.Vector3(-G101.x - A101.x * dY101, -G101.y - A101.y * dY101, -G101.z - A101.z * dY101).normalize(); // патч101: направление к запястью, перпендикулярно валу
-          const Z101 = new THREE.Vector3(A101.y * Y101.z - A101.z * Y101.y, A101.z * Y101.x - A101.x * Y101.z, A101.x * Y101.y - A101.y * Y101.x).normalize(); if (Z101.z < 0) { Z101.x *= -1; Z101.y *= -1; Z101.z *= -1; } // патч101: фронт ладони (сторона сгиба пальцев)
-          const cg103 = Math.cos(0.2618), sg103 = Math.sin(0.2618); const Y103 = Y101.clone().multiplyScalar(cg103).addScaledVector(Z101, sg103); const Z103 = Z101.clone().multiplyScalar(cg103).addScaledVector(Y101, -sg103); // патч103: доворот grip на 15° вокруг вала к залу/микрофону (V1 выходит на азимут зрителя)
+          const Z101 = new THREE.Vector3(A101.y * Y101.z - A101.z * Y101.y, A101.z * Y101.x - A101.x * Y101.z, A101.x * Y101.y - A101.y * Y101.x).normalize(); // патч104: ПРАВЫЙ базис (A,Y,cross(A,Y)) БЕЗ переворота Z — переворот одной оси делал матрицу improper и grip уводило на 52° от вала (корень жалоб патчей101-103)
+          const cg103 = Math.cos(0.3316), sg103 = Math.sin(0.3316); const Y103 = Y101.clone().multiplyScalar(cg103).addScaledVector(Z101, sg103); const Z103 = Z101.clone().multiplyScalar(cg103).addScaledVector(Y101, -sg103); // патч104: доворот grip +19° вокруг вала в правом базисе (V1 среднего пальца на азимут зала 29.3°; перемычка ладонь-запястье 26.6 мм)
           const gripG101 = new THREE.Group(); gripG101.position.copy(G101); const gq101 = qBasis101(A101.x, Y103.x, Z103.x, A101.y, Y103.y, Z103.y, A101.z, Y103.z, Z103.z); qSet101(gripG101, gq101); handG.add(gripG101); // патч101+103: grip-фрейм кисти (X=вал к грилю, Y=к запястью, Z=фронт)
-          const palm101 = new THREE.Mesh(sculptGeo(new THREE.SphereGeometry(0.05, 20, 14), v101 => { v101.x *= 0.84; v101.y *= 1.12; v101.z *= 0.36; }), handMat68); palm101.position.set(0, 0.020, -0.034); palm101.castShadow = true; gripG101.add(palm101); // патч103: центр ладони в 3.9 см от оси вала — поверхность ладони в +2 мм от рукояти, без проваливания (границы тел соблюдены)
+          const palm101 = new THREE.Mesh(sculptGeo(new THREE.SphereGeometry(0.05, 20, 14), v101 => { const ny101 = v101.y / 0.05; v101.x *= 0.84 * (1 + 0.16 * Math.max(0, -ny101)); v101.y *= (v101.y > 0 ? 0.88 : 0.80); const eg101 = Math.min(1, Math.abs(ny101) * 1.3); v101.z *= (v101.z > 0 ? 0.36 : 0.27) * (1 - 0.28 * eg101); }), handMat68); palm101.position.set(0, 0, -0.0355); palm101.castShadow = true; gripG101.add(palm101); // патч109: ладонь-плита вместо шара: полюс к пальцам -40мм (было -56), спинка площе (z*0.27), шире у костяшек; фронт к валу прежний (зазор +2.0мм) // патч104: центр ладони строго напротив gripCenter: -(R_mic 15.5 + T_palm 18 + зазор 2) = -35.5 мм по -Zg; поверхность ладони в +2.0 мм от рукояти, без проваливания
           const orgA101 = qRot101(-G101.x, -G101.y, -G101.z, -gq101[0], -gq101[1], -gq101[2], gq101[3]); const org101 = new THREE.Vector3(orgA101[0], orgA101[1], orgA101[2]); // патч101: начало кисти (запястье) в grip-координатах
-          const wristBall101 = new THREE.Mesh(new THREE.SphereGeometry(0.030, 10, 8), handMat68); wristBall101.position.copy(org101); wristBall101.castShadow = true; gripG101.add(wristBall101); // патч101
-          const palmBack101 = new THREE.Vector3(0, 0.076, -0.034); // патч103: задний край ладони по новому центру
-          const bd101 = palmBack101.clone().sub(org101).normalize(); const bAx101 = bd101.z, bAz101 = -bd101.x, bAl101 = Math.hypot(bAx101, bAz101); const bTh101 = bAl101 < 1e-6 ? 0 : Math.acos(Math.max(-1, Math.min(1, bd101.y))); const bSn101 = bAl101 < 1e-6 ? 0 : Math.sin(bTh101 / 2) / bAl101; // патч101: кватернион перемычки из направления
-          const bridge101 = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.029, Math.max(0.004, org101.distanceTo(palmBack101)), 8), handMat68); bridge101.position.copy(org101).add(palmBack101).multiplyScalar(0.5); qSet101(bridge101, [bAx101 * bSn101, 0, bAz101 * bSn101, Math.cos(bTh101 / 2)]); gripG101.add(bridge101); // патч101: перемычка запястье->ладонь
-          const seg101 = (parent101, L101, rA101, rB101, ballPos101) => { const g101 = new THREE.CylinderGeometry(rB101, rA101, L101, 8); g101.translate(0, L101 / 2, 0); const m101 = new THREE.Mesh(g101, handMat68); m101.castShadow = true; parent101.add(m101); const s101 = new THREE.Mesh(new THREE.SphereGeometry(rB101, 8, 6), handMat68); if (ballPos101) s101.position.copy(ballPos101); else s101.position.set(0, L101, 0); parent101.add(s101); return m101; }; // патч101: сегмент пальца + шар на суставе
+          // патч105: шар запястья удалён как избыточный (перемычка сама стыкуется с рукавом предплечья r27мм; «яйцо» на рендере владельца image-321 оказалось скрытым handM — в сцене его нет, handM.visible=false)
+          const knBar101 = new THREE.Mesh(sculptGeo(new THREE.SphereGeometry(0.05, 20, 14), v101 => { v101.x *= 0.70; v101.y *= 0.26; v101.z *= 0.20; }), handMat68); knBar101.position.set(0, -0.022, -0.029); gripG101.add(knBar101); const mound101 = new THREE.Mesh(sculptGeo(new THREE.SphereGeometry(0.05, 18, 12), v101 => { v101.x *= 0.48; v101.y *= 0.30; v101.z *= 0.18; }), handMat68); mound101.position.set(0.022, -0.033, -0.025); gripG101.add(mound101); // патч109в: тенарный бугор (24x15x11мм) — перекрывает ладонь+планку+базу большого пальца (22,-33,-31)мм; без него корень большого пальца висел в воздухе после укорочения ладони; патч114: бугор утоплен заподлицо с тылом; патч115: целиком под тыл (pos z -25мм, толщина 0.18) — ноль выступа на тыле, бугор только со стороны ладони // патч109: костяшечная планка (радиусы 47x13x10мм) — базы пальцев в общей плоскости, вал не тронут (зазор >8мм); патч115: полуширина планки 47->35мм — торцы в контуре плиты ладони, без боковых бугров
+          const palmBack101 = new THREE.Vector3(0, 0.044, -0.0355); // патч107: задний полюс ладони (C + 44 мм к запястью) по укороченной геометрии патча107; было патч104 (+56 мм)
+          const fd101 = new THREE.Vector3(A101.y, Y103.y, Z103.y).normalize(); const orgExt101 = org101.clone().addScaledVector(fd101, 0.020); const bd101 = palmBack101.clone().sub(orgExt101).normalize(); const bAx101 = bd101.z, bAz101 = -bd101.x, bAl101 = Math.hypot(bAx101, bAz101); const bTh101 = bAl101 < 1e-6 ? 0 : Math.acos(Math.max(-1, Math.min(1, bd101.y))); const bSn101 = bAl101 < 1e-6 ? 0 : Math.sin(bTh101 / 2) / bAl101; // патч109б: старт перемычки на 20мм вглубь рукава по fd101 (диск r14мм внутри рукава); шар запястья убран — куполом торчал из манжеты
+                    const bridge101 = new THREE.Mesh(new THREE.CylinderGeometry(0.023, 0.014, Math.max(0.004, orgExt101.distanceTo(palmBack101)), 14), handMat68); bridge101.position.copy(orgExt101).add(palmBack101).multiplyScalar(0.5); qSet101(bridge101, [bAx101 * bSn101, 0, bAz101 * bSn101, Math.cos(bTh101 / 2)]); gripG101.add(bridge101); // патч108: перемычка ладонь->запястье, конец r12мм глубоко в рукаве; было патч106/101
+          const seg101 = (parent101, L101, rA101, rB101, ballPos101) => { const g101 = new THREE.CylinderGeometry(rB101, rA101, L101, 12); g101.translate(0, L101 / 2, 0); const m101 = new THREE.Mesh(g101, handMat68); m101.castShadow = true; parent101.add(m101); const s101 = new THREE.Mesh(new THREE.SphereGeometry(rB101, 10, 8), handMat68); if (ballPos101) s101.position.copy(ballPos101); else s101.position.set(0, L101, 0); parent101.add(s101); return m101; }; // патч101: сегмент пальца + шар на суставе; патч109: 12 граней вместо 8
           const tips101 = [];
-          // патч103: углы пальцев по аудиту105 (psi0/psi1 подбирались под новую посадку ладони: без клиппинга в вал и в ладонь)
-          [[0.033, [0.040, 0.032, 0.0295], [0.0090, 0.0080, 0.0068], -0.8704, 1.4661, 0.4189], [0.011, [0.044, 0.036, 0.03304], [0.0096, 0.0086, 0.0073], -1.1116, 1.4661, 0.2793], [-0.011, [0.041, 0.033, 0.03068], [0.0092, 0.0082, 0.0070], -0.5930, 1.6057, 0.2793], [-0.033, [0.034, 0.027, 0.02478], [0.0079, 0.0070, 0.0060], -0.2563, 1.6057, 0.5585]].forEach(fg101 => { // патч103: [off, L, R, psi2, psi0, psi1]
+          // патч104: углы пальцев по аудиту108 — радиус обхвата R_mic(s_i)+R_finger+1.5мм, клиренсы >= +0.8мм при конической рукояти
+          [[0.033, [0.040, 0.032, 0.03009], [0.0090, 0.0080, 0.0068], -0.586, 1.7200, 0.4560], [0.011, [0.044, 0.036, 0.03370], [0.0096, 0.0086, 0.0073], -0.778, 1.7453, 0.3316], [-0.011, [0.041, 0.033, 0.03129], [0.0092, 0.0082, 0.0070], -0.678, 1.7104, 0.3860], [-0.033, [0.034, 0.027, 0.02527], [0.0079, 0.0070, 0.0060], -0.394, 1.6680, 0.7000]].forEach(fg101 => { // патч104: [off, L, R, psi2, psi0, psi1] в радианах; патч109: углы аудита110 — кончики +3..6гр. глубже при зазорах >=0.9мм
             const cy101 = Math.cos(fg101[4]), sy101 = Math.sin(fg101[4]); // патч103: psi0 пальца
-            const base101 = new THREE.Group(); base101.position.set(fg101[0], -0.028, -0.024); qSet101(base101, qBasis101(1, 0, 0, 0, cy101, -sy101, 0, sy101, cy101)); gripG101.add(base101); // патч103: костяшки следуют за сдвинутой ладонью; база пальца у фронтального края ладони, локальная X = вал (ось сгиба)
-            const kn101 = new THREE.Mesh(new THREE.SphereGeometry(fg101[2][0], 8, 6), handMat68); base101.add(kn101); // патч101: костяшка
+            const base101 = new THREE.Group(); base101.position.set(fg101[0], -0.022, -0.026); qSet101(base101, qBasis101(1, 0, 0, 0, cy101, -sy101, 0, sy101, cy101)); gripG101.add(base101); // патч103: костяшки следуют за сдвинутой ладонью; база пальца у фронтального края ладони, локальная X = вал (ось сгиба)
+            const kn101 = new THREE.Mesh(new THREE.SphereGeometry(fg101[2][0], 10, 8), handMat68); base101.add(kn101); // патч101: костяшка
             seg101(base101, fg101[1][0], fg101[2][0], fg101[2][1]);
             const j2_101 = new THREE.Group(); j2_101.position.set(0, fg101[1][0], 0); j2_101.rotation.x = fg101[5] - fg101[4]; base101.add(j2_101); // патч103: PIP по аудиту105 (psi1-psi0)
             seg101(j2_101, fg101[1][1], fg101[2][1], fg101[2][2]);
@@ -2826,13 +4448,14 @@
             seg101(j3_101, fg101[1][2], fg101[2][2], fg101[2][2] * 0.85);
             tips101.push(j3_101);
           });
-          const Bt101 = new THREE.Vector3(0.0305, -0.018, -0.0307); const u0t101 = new THREE.Vector3(0.3405, -0.3737, 0.8628).normalize(); const perpT101 = Math.hypot(u0t101.y, u0t101.z); const betaT101 = Math.atan2(u0t101.x, perpT101); // патч103: база большого пальца за сдвинутой ладонью; патч101: проксимальное направление через фронт вала
+          const Bt101 = new THREE.Vector3(0.024, -0.002, -0.030); const u0t101 = new THREE.Vector3(0.700, 0.244, -0.671).normalize(); const perpT101 = Math.hypot(u0t101.y, u0t101.z); const betaT101 = Math.atan2(u0t101.x, perpT101); // патч104: база большого пальца на дистально-радиальной поверхности ладони (аудит113); проксимальное направление через фронт вала; патч113: ТЗ владельца (фото image-327, аудит thumb119): ТОЛЬКО большой палец, микрофон/запястье/4 пальца заморожены; корень на внутренней стороне ладони Bt(24,-4,-34)мм сектор -173гр; flexion axis ИНВЕРТИРОВАН (bend +2.4рад, было -2.3 — крюк над указательным); prox 18мм вдоль тыльного края ладони к V1(33.9,-0.1,-48.5) сектор -180гр; dist 36мм огибает рукоятку, подушечка TIP(53.7,13.8,-21.8) сектор +148гр строго напротив index/middle, радиус централи 25.8мм = R_mic+R_thumb+0.0015м; зазоры вал prox +7.8/dist +1.7мм, индекс +2.2мм, средний +3.5мм; патч114 (аудит thumb120): ВЫРАВНИВАНИЕ тыльной поверхности кисти «идеально ровно» — V1(34.8,1.5,-44.9) flush на тыле ладони slabNorm 1.18 (было 1.58: бугор +13.6мм над поверхностью), prox 16мм/dist 32мм, TIP(52.4,13.8,-21.2) сектор +147гр r25.3мм pad напротив пальцев как в патче113, зазоры вал +5.6/+1.2мм, индекс +2.5мм, средний +5.6мм; клин и бугор утоплены заподлицо (см. их строки); патч115 (аудит thumb122): НОЛЬ БУГРОВ на тыле — V1(29.6,0,-35.4) slabNorm 0.50, глубина в плите 9.7мм >= радиуса шара сустава 9мм: проксимальный сегмент (8мм) целиком внутри плиты, снаружи виден только дистальный сегмент от радиального края ладони; TIP(50.6,15.2,-20.3) сектор +143гр r25.4мм pad напротив пальцев, зазоры вал +3.6/+1.3мм, индекс +2.8мм; клин/бугор/планка утоплены под контур плиты (см. строки); было патч114: V1 slabNorm1.18 выступ ~7.5мм
           const yT101 = new THREE.Vector3(0, u0t101.y, u0t101.z).normalize();
+          const e2w101 = new THREE.Vector3(0, u0t101.z, -u0t101.y); const e2l101 = e2w101.length() || 1; e2w101.multiplyScalar(1 / e2l101); const e1w101 = new THREE.Vector3(e2w101.y * u0t101.z - e2w101.z * u0t101.y, e2w101.z * u0t101.x - e2w101.x * u0t101.z, e2w101.x * u0t101.y - e2w101.y * u0t101.x); const wedge101 = new THREE.Mesh(sculptGeo(new THREE.SphereGeometry(0.05, 16, 12), v101 => { v101.x *= 0.16; v101.y *= 0.12; v101.z *= 0.26; }), handMat68); wedge101.position.copy(Bt101).addScaledVector(u0t101, 0.004); qSet101(wedge101, qBasis101(e1w101.x, e2w101.x, u0t101.x, e1w101.y, e2w101.y, u0t101.y, e1w101.z, e2w101.z, u0t101.z)); gripG101.add(wedge101); // патч109: тенарный клин вдоль проксимального сегмента (21x14x11мм) — корень большого пальца сливается с ладонью; патч114: клин уменьшен и утоплен — заподлицо с тылом без площадки-лепестка; патч115: ещё меньше (8x6x13мм) и полностью под тыл плиты (offset 4мм) — ноль выступа
           const tBase101 = new THREE.Group(); tBase101.position.copy(Bt101); qSet101(tBase101, qBasis101(1, yT101.x, 0, 0, yT101.y, -yT101.z, 0, yT101.z, yT101.y)); gripG101.add(tBase101); // патч101: локальная X = вал (ось сгиба большого)
-          const tEnd1_101 = new THREE.Vector3(u0t101.x * 0.034, perpT101 * 0.034, 0);
-          const tMesh1_101 = seg101(tBase101, 0.034, 0.0105, 0.0090, tEnd1_101); tMesh1_101.rotation.z = -betaT101; // патч101: проксимальный сегмент через фронт вала к суставу
-          const tJ101 = new THREE.Group(); tJ101.position.copy(tEnd1_101); tJ101.rotation.x = -1.1127; tBase101.add(tJ101); // патч101: сгиб большого пальца 63.8° вокруг вала
-          const tMesh2_101 = seg101(tJ101, 0.028, 0.0090, 0.0076, new THREE.Vector3(0.028 * Math.sin(betaT101), 0.028 * Math.cos(betaT101), 0)); tMesh2_101.rotation.z = -betaT101; // патч101: дистальный поверх согнутых пальцев
+          const tEnd1_101 = new THREE.Vector3(u0t101.x * 0.008, perpT101 * 0.008, 0);
+          const tKn101 = new THREE.Mesh(new THREE.SphereGeometry(0.0105, 10, 8), handMat68); tBase101.add(tKn101); const tMesh1_101 = seg101(tBase101, 0.008, 0.0105, 0.0090, tEnd1_101); tMesh1_101.rotation.z = -betaT101; // патч101: проксимальный сегмент через фронт вала к суставу
+          const tJ101 = new THREE.Group(); tJ101.position.copy(tEnd1_101); tJ101.rotation.x = 2.0; tBase101.add(tJ101); // патч115: сгиб +2.0рад (инвертированный, opposition вниз к противоположной окружности); сустав V1 целиком под тылом плиты ладони — ноль бугров; add(tJ101) перед комментарием (критично, патч112)
+          const tMesh2_101 = seg101(tJ101, 0.030, 0.0090, 0.0076, new THREE.Vector3(0.030 * Math.sin(betaT101), 0.030 * Math.cos(betaT101), 0)); tMesh2_101.rotation.z = -betaT101; // патч101: дистальный поверх согнутых пальцев
           handG.userData.grip101 = { tips: tips101, thumb: tJ101, palm: palm101, mic: micG }; // патч101: ссылки grip-кисти (probe/аудит)
         }
         return { sh: shG, el: elG, hand: handG }; // патч66: иерархия плечо→локоть→кисть
@@ -2859,6 +4482,9 @@
           v.z += 0.005 * gauH(0, 0.047, 0.088, 0.046);
           v.z += 0.005 * gauH(0, -0.096, 0.055, 0.040); v.y -= 0.002 * gauH(0, -0.096, 0.055, 0.040);
           const temple69 = gauH(0.086, 0.048, 0.020, 0.042) + gauH(-0.086, 0.048, 0.020, 0.042); v.x -= Math.sign(v.x) * 0.003 * temple69; }
+        v.z += 0.0075 * gauH(0, -0.040, 0.088, 0.030); // патч117: кончик носа по фото
+        v.z += 0.004 * gauH(0, -0.005, 0.095, 0.035); // патч117: спинка носа
+        v.z += 0.0035 * gauH(0, -0.100, 0.052, 0.032); v.y -= 0.0015 * gauH(0, -0.100, 0.052, 0.032); // патч117: подбородок остроконечнее (эспаньолка)
         if (v.z > 0.05 && Math.abs(v.x) < 0.020 && v.y > -0.045 && v.y < 0.045) v.x *= 0.82;
       });
       const head = new THREE.Mesh(headGeoH, skinMatHero);
@@ -2891,18 +4517,18 @@
         g2.putImageData(img, 0, 0); const t69 = canvasTex(cv, false, 4); t69.repeat.set(4, 2); return t69;
       } catch (e69) { return null; } })();
       const cap72 = new THREE.Group(); performerHead.add(cap72); // патч73: КЕПКА (не шапка) — красный купол и козырёк вперёд над лбом
-      const capMat72 = new THREE.MeshStandardMaterial({ color: 0xe01424, roughness: 0.68, metalness: 0.0, emissive: 0x2b0408, emissiveIntensity: 1.0, envMapIntensity: 0.8, normalMap: knitNormal69, normalScale: new THREE.Vector2(0.3, 0.3) }); // патч85: кепка краснее/ярче — алый + лёгкий emissive, чтобы не бледнела на фоне красного экрана
-      const capDome72 = new THREE.Mesh(new THREE.SphereGeometry(0.112, 24, 16, 0, Math.PI * 2, 0, 1.62), capMat72);
-      capDome72.position.set(0, 0.030, -0.004); capDome72.scale.set(0.94, 0.92, 0.98); capDome72.castShadow = true; cap72.add(capDome72); capDome72.userData.face67 = 'cap';
+      const capMat72 = new THREE.MeshStandardMaterial({ color: 0xb81d24, roughness: 0.85, metalness: 0.0, emissive: 0x2b0408, emissiveIntensity: 1.0, envMapIntensity: 0.8, normalMap: knitNormal69, normalScale: new THREE.Vector2(0.3, 0.3) }); // патч85: кепка краснее/ярче — алый + лёгкий emissive, чтобы не бледнела на фоне красного экрана
+      const capDome72 = new THREE.Mesh(new THREE.SphereGeometry(0.112, 24, 16, 0, Math.PI * 2, 0, 1.17), capMat72);
+      capDome72.position.set(0, 0.010, -0.002); capDome72.scale.set(0.90, 1.20, 0.97); capDome72.castShadow = true; cap72.add(capDome72); capDome72.userData.face67 = 'cap';
       const capBtn72 = new THREE.Mesh(new THREE.SphereGeometry(0.013, 10, 8), capMat72);
-      capBtn72.position.set(0, 0.130, -0.004); cap72.add(capBtn72); capBtn72.userData.face67 = 'cap';
+      capBtn72.position.set(0, 0.142, -0.002); cap72.add(capBtn72); capBtn72.userData.face67 = 'cap';
       const brimShape72 = new THREE.Shape();
       brimShape72.moveTo(-0.052, 0); brimShape72.quadraticCurveTo(-0.078, 0.062, -0.060, 0.114); brimShape72.quadraticCurveTo(0, 0.150, 0.060, 0.114); brimShape72.quadraticCurveTo(0.078, 0.062, 0.052, 0); // патч73+74: козырёк длиннее
       const brimGeo72 = new THREE.ExtrudeGeometry(brimShape72, { depth: 0.007, bevelEnabled: true, bevelThickness: 0.002, bevelSize: 0.003, bevelSegments: 1, curveSegments: 12 });
       const brim72 = new THREE.Mesh(brimGeo72, capMat72);
-      brim72.rotation.x = Math.PI / 2 - 0.10; brim72.position.set(0, 0.062, 0.048); brim72.castShadow = true; cap72.add(brim72); brim72.userData.face67 = 'cap'; // патч73: козырёк вперёд, передний край чуть вверх надо лбом
-      const capBand72 = new THREE.Mesh(new THREE.TorusGeometry(0.107, 0.008, 8, 28), capMat72);
-      capBand72.rotation.x = Math.PI / 2; capBand72.position.set(0, 0.028, -0.004); capBand72.scale.set(0.98, 1.02, 1); capBand72.castShadow = true; cap72.add(capBand72); capBand72.userData.face67 = 'cap'; // патч81: кромка кепки по голове — плотная посадка без зазора
+      brim72.rotation.x = Math.PI / 2 - 0.10; brim72.position.set(0, 0.062, 0.048); brim72.castShadow = true; cap72.add(brim72); brim72.userData.face67 = 'cap'; brim72.visible = false; // патч117: красная вязаная шапка вместо кепки — козырёк скрыт
+      const capBand72 = new THREE.Mesh(new THREE.TorusGeometry(0.092, 0.012, 8, 28), capMat72);
+      capBand72.rotation.x = Math.PI / 2; capBand72.position.set(0, 0.058, -0.002); capBand72.scale.set(0.95, 1.0, 1); capBand72.castShadow = true; cap72.add(capBand72); capBand72.userData.face67 = 'cap'; // патч81: кромка кепки по голове — плотная посадка без зазора
       const visorEnv69 = (() => { try { // патч69: env-карта сцены для визора (красные/оранжевые огни зала и пиротехники)
         const cv = makeCanvas(256, 128); const g2 = cv.getContext('2d');
         g2.fillStyle = '#04050a'; g2.fillRect(0, 0, 256, 128);
@@ -2912,7 +4538,7 @@
         const t69 = canvasTex(cv, true, 2); t69.mapping = THREE.EquirectangularReflectionMapping; return t69;
       } catch (e69) { return null; } })();
       const visor69 = new THREE.Group(); visor69.position.set(0, 0.012, 0); visor69.rotation.x = -0.05; performerHead.add(visor69); // патч69+70: LED-визор ниже — верх не достаёт до отворота бини
-      const visorMat69 = new THREE.MeshPhysicalMaterial({ color: 0x111318, metalness: 0.9, roughness: 0.08, envMap: visorEnv69, envMapIntensity: 1.7, side: THREE.DoubleSide });
+      const visorMat69 = new THREE.MeshPhysicalMaterial({ color: 0x111318, metalness: 0.9, roughness: 0.08, envMap: visorEnv69, envMapIntensity: 1.7, side: THREE.DoubleSide }); // патч119: очки затемнены как были — требование владельца по скрину image-330
       const visorLens69 = new THREE.Mesh(new THREE.CylinderGeometry(0.118, 0.118, 0.036, 24, 1, true, -0.98, 1.96), visorMat69); // патч70: высота линзы 0.036
       visor69.add(visorLens69); visorLens69.userData.face67 = 'cap';
       const visorRimMat69 = new THREE.MeshStandardMaterial({ color: 0x0c0d10, roughness: 0.35, metalness: 0.6 });
@@ -2951,16 +4577,46 @@
       lipLoH.position.set(0, -0.069, 0.087); lipLoH.scale.set(1.02, 0.36, 0.5); performerHead.add(lipLoH);
       const mouthLineH = new THREE.Mesh(new THREE.BoxGeometry(0.027, 0.0032, 0.004), new THREE.MeshStandardMaterial({ color: 0x4a2420, roughness: 0.6 }));
       mouthLineH.position.set(0, -0.0645, 0.092); performerHead.add(mouthLineH);
+      const beardBump117 = (() => { try { const cv = makeCanvas(128, 128); const g2 = cv.getContext('2d'); g2.fillStyle = '#808080'; g2.fillRect(0, 0, 128, 128); for (let i = 0; i < 1100; i++) { const x0 = Math.random() * 128, y0 = Math.random() * 128; g2.strokeStyle = Math.random() < 0.5 ? 'rgba(205,205,205,0.55)' : 'rgba(55,55,55,0.55)'; g2.beginPath(); g2.moveTo(x0, y0); g2.lineTo(x0 + (Math.random() - 0.5) * 3, y0 + 4 + Math.random() * 6); g2.stroke(); } const t = canvasTex(cv, false, 2); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(3, 2); return t; } catch (e) { return null; } })(); // патч117: fibrous bump бороды
+      const beardMat117 = new THREE.MeshStandardMaterial({ color: 0x4e3222, roughness: 0.88, metalness: 0.0, bumpMap: beardBump117, bumpScale: 0.25 }); // патч117: #4e3222 по ТЗ
+      const goateeGroup117 = new THREE.Group(); goateeGroup117.userData.isGoatee117 = true; performerHead.add(goateeGroup117); // патч117: усы+бородка едут с липсинком
+      const mustache117 = new THREE.Mesh(new THREE.TorusGeometry(0.028, 0.005, 8, 24, Math.PI * 1.25), beardMat117);
+      mustache117.rotation.set(0.32, 0, -Math.PI / 8); mustache117.position.set(0, -0.066, 0.088); mustache117.scale.set(1.15, 0.8, 0.8); mustache117.castShadow = true; mustache117.userData.face67 = 'cap'; goateeGroup117.add(mustache117); // патч117: усы-подкова над ртом по фото
+      const strap117 = new THREE.Mesh(new THREE.TorusGeometry(0.032, 0.0042, 8, 24, Math.PI * 0.9), beardMat117);
+      strap117.rotation.set(0.30, 0, Math.PI + Math.PI * 0.05); strap117.position.set(0, -0.070, 0.080); strap117.scale.set(1.05, 0.95, 0.75); strap117.castShadow = true; strap117.visible = false; strap117.userData.face67 = 'cap'; goateeGroup117.add(strap117); // патч121: полоску-окантовку убрать по скрину image-334 // патч117: челюстная окантовка к бородке
+      const goatee117m = new THREE.Mesh(new THREE.ConeGeometry(0.034, 0.06, 18, 1), beardMat117);
+      goatee117m.rotation.set(-0.18, 0, Math.PI); goatee117m.position.set(0, -0.090, 0.072); goatee117m.scale.set(1, 1, 0.5); goatee117m.castShadow = true; goatee117m.userData.face67 = 'cap'; goateeGroup117.add(goatee117m); // патч117: эспаньолка-конус остриём вниз
       upperG.add(performerHead); // патч68: голова в верхнем пивоте — кивки везут рот и микрофон вместе
-      try { // патч67: лицо владельца с фотографии (media/performer-face.jpg, equirect 1024x512 под голову-сферу)
-        const faceMat67 = skinMatHero.clone();
-        head.material = faceMat67;
-        new THREE.TextureLoader().load(window.__perfFaceTexURL || 'media/performer-face.jpg', t67 => {
-          t67.colorSpace = THREE.SRGBColorSpace; t67.anisotropy = 4;
-          faceMat67.map = t67; faceMat67.bumpMap = null; faceMat67.roughnessMap = null; faceMat67.needsUpdate = true;
-          performerHead.traverse(ch67 => { if (ch67.isMesh && ch67.userData.face67 !== 'head' && ch67.userData.face67 !== 'cap') ch67.visible = false; }); // патч67: глаза/брови/губы/нос-мостик/3D-волосы скрыты — лицо теперь в текстуре; кепка и уши остаются
-        }, undefined, () => { /* патч67: нет файла — остаётся процедурное лицо */ });
-      } catch (e67) { /* патч67: без текстуры — прежний вид */ }
+      try { // патч117: лицо владельца — цилиндрическая UV-проекция портрета 1024x1024 (public/textures/artist_face.png)
+        const faceMat117 = new THREE.MeshStandardMaterial({ color: 0xd8a484, roughness: 0.82, metalness: 0.0, bumpScale: 0.003, envMapIntensity: 0.35 });
+        head.material = faceMat117;
+        const applyCylUV117 = () => { // патч117: UV по направлению вершины (финальные координаты со скейлом 0.92/1.14/0.98), калибровка по landmarks фото
+          const posA = headGeoH.attributes.position, uvA = headGeoH.attributes.uv;
+          for (let vi = 0; vi < posA.count; vi++) {
+            const px = posA.getX(vi) * 0.92, py = posA.getY(vi) * 1.14, pz = posA.getZ(vi) * 0.98;
+            const len117 = Math.sqrt(px * px + py * py + pz * pz) || 1;
+            const az117 = Math.atan2(px, pz);
+            const dy117 = Math.max(-1, Math.min(1, py / len117));
+            const col117 = 512 + 172.6 * az117;
+            const row117 = 513.7 - 286.3 * Math.asin(dy117);
+            uvA.setXY(vi, col117 / 1024, 1 - row117 / 1024);
+          }
+          uvA.needsUpdate = true;
+        };
+        const texLoader117 = new THREE.TextureLoader();
+        const faceURLs117 = [window.__perfFace117URL || 'public/textures/artist_face.png', 'posolosop/public/textures/artist_face.png'];
+        const loadFace117 = (idx) => {
+          if (idx >= faceURLs117.length) return; // патч117: нет текстуры — остаётся процедурное лицо
+          texLoader117.load(faceURLs117[idx], t117 => {
+            t117.colorSpace = THREE.SRGBColorSpace; t117.anisotropy = 4;
+            applyCylUV117();
+            faceMat117.map = t117; faceMat117.color.setHex(0xffffff); faceMat117.needsUpdate = true;
+            performerHead.traverse(ch117 => { if (ch117.isMesh && ch117.userData.face67 !== 'head' && ch117.userData.face67 !== 'cap') ch117.visible = false; }); // патч117: процедурные глаза/брови/губы/волосы скрыты — лицо в текстуре; уши/бородка/рот/шапка остаются
+            if (faceURLs117[idx].indexOf('data:') !== 0) texLoader117.load(faceURLs117[idx].replace('artist_face.png', 'artist_face_bump.png'), b117 => { faceMat117.bumpMap = b117; faceMat117.needsUpdate = true; }, undefined, () => {}); // патч118: data-URI показ — bump-файл не нужен
+          }, undefined, () => loadFace117(idx + 1));
+        };
+        loadFace117(0);
+      } catch (e117) { /* патч117: без текстуры — прежний вид */ }
       // микрофон теперь в руке исполнителя, стойка убрана
     })();
     loadPerformerGLB57(); // патч57: GLB-исполнитель Tripo; процедурный скрывается только при успешной загрузке
@@ -3084,63 +4740,49 @@
       })();
       const isMob = window.innerWidth < 760 || (navigator.userAgent && /Mobi|Android/i.test(navigator.userAgent));
       const persons = [];
-      for (let z = 156.8; z < 161.9; z += isMob ? 0.62 : 0.5) { // патч89: толпа не заходит на подиум (фронт z=162.75) — раньше цикл лез до 164.6 внутрь сцены
-        const s = sectionAt(z);
-        for (let xo = -11; xo <= 11; xo += isMob ? 0.6 : 0.5) {
-          if (srand() < (isMob ? 0.36 : 0.30)) continue;
-          if (Math.abs(xo) < 1.15) continue; // центральный проход камеры к сцене
-          const px = s.cx + xo + (srand() - 0.5) * 0.4;
-          const pz = z + (srand() - 0.5) * 0.45;
+      { // v7.11: толпа только перед сценой — ровно 120 слотов равномерной сеткой, центр без прохода; ряды вдоль дорожки (фаны у ковра) и городские ходоки убраны по заказу владельца
+        const frontSlots111 = [];
+        for (let z = 84.8; z < 89.9; z += 0.5) { // v7.12: перед новой позицией сцены
+          for (let xo = -9; xo <= 9; xo += 0.5) {
+            frontSlots111.push({ xo: xo, z: z });
+          }
+        }
+        const frontStep111 = frontSlots111.length / 120; // v7.19: всего 120 скелетов
+        for (let k = 0; k < 120; k++) {
+          const sl111 = frontSlots111[Math.min(frontSlots111.length - 1, Math.floor(k * frontStep111))];
+          const s111 = sectionAt(sl111.z);
           persons.push({
             v: (() => { const rv = srand(); return rv < 0.45 ? 0 : (rv < 0.70 ? 1 : (rv < 0.85 ? 2 : 3)); })(),
-            x: px, z: pz,
+            x: s111.cx + sl111.xo + (srand() - 0.5) * 0.4,
+            z: sl111.z + (srand() - 0.5) * 0.45,
+            ry: srand() < 0.12 ? (srand() < 0.5 ? -1 : 1) * (0.9 + srand() * 0.7) : (srand() - 0.5) * 0.7,
+            sY: 0.87 + srand() * 0.19, sXZ: 0.86 + srand() * 0.26,
+            ph: srand() * 6.28, sp: 0.8 + srand() * 0.7,
+          });
+        }
+        // v7.21: +150 скелетов ПОЗАДИ передней толпы (z 78-84, со стороны зала) — вторая масса для глубины
+        const backSlots122 = [];
+        for (let z = 78.2; z < 84.4; z += 0.5) {
+          for (let xo = -10; xo <= 10; xo += 0.5) {
+            backSlots122.push({ xo: xo, z: z });
+          }
+        }
+        const backStep122 = backSlots122.length / 150;
+        for (let k = 0; k < 150; k++) {
+          const slB122 = backSlots122[Math.min(backSlots122.length - 1, Math.floor(k * backStep122))];
+          const sB122 = sectionAt(slB122.z);
+          persons.push({
+            v: (() => { const rv = srand(); return rv < 0.45 ? 0 : (rv < 0.70 ? 1 : (rv < 0.85 ? 2 : 3)); })(),
+            x: sB122.cx + slB122.xo + (srand() - 0.5) * 0.4,
+            z: slB122.z + (srand() - 0.5) * 0.45,
             ry: srand() < 0.12 ? (srand() < 0.5 ? -1 : 1) * (0.9 + srand() * 0.7) : (srand() - 0.5) * 0.7,
             sY: 0.87 + srand() * 0.19, sXZ: 0.86 + srand() * 0.26,
             ph: srand() * 6.28, sp: 0.8 + srand() * 0.7,
           });
         }
       }
-      for (let z = 86; z < 156; z += isMob ? 2.8 : 2.2) {
-        const s = sectionAt(z);
-        [-1, 1].forEach(side => {
-          if (srand() < 0.28) return;
-          const walking = srand() < 0.45;
-          const dirZ = srand() < 0.5 ? -1 : 1;
-          persons.push({
-            v: Math.floor(srand() * 4),
-            x: s.cx + side * (3.4 + srand() * 1.8), // тротуар у дорожки, не вплотную к фасадам
-            z: z + (srand() - 0.5) * 1.4,
-            ry: walking ? (dirZ > 0 ? 0 : Math.PI) + (srand() - 0.5) * 0.3 : (side < 0 ? Math.PI / 2 : -Math.PI / 2) + (srand() - 0.5) * 0.9,
-            sY: 0.87 + srand() * 0.19, sXZ: 0.86 + srand() * 0.26,
-            ph: srand() * 6.28, sp: 0.85 + srand() * 0.65,
-            city: true, walk: walking ? dirZ * (0.55 + srand() * 0.5) : 0, zMin: z - 6, zMax: z + 6, headYaw: 0, baseY: (side > 0 && z >= 132 && z <= 154) ? 0.05 : 0.14, // тротуар 0,14; набережная — асфальт
-          });
-        });
-      }
-      // --- фанаты вдоль красной дорожки: стоят вплотную, ликуют, головы следят за камерой на дорожке ---
-      for (let z = 70; z < 157; z += isMob ? 0.7 : 0.55) { // от самого выхода из пещеры до сцены, вся улица заполнена людьми
-        const s = sectionAt(z);
-        [-1, 1].forEach(side => {
-          if (srand() < 0.16) return;
-          const rows = isMob ? 8 : 10; // на мобильной плотность почти десктопная // плотная толпа от канатов до самих фасадов
-          for (let r2 = 0; r2 < rows; r2++) {
-            if (srand() < 0.24) continue;
-            const fxz = z + (srand() - 0.5) * 0.5 + r2 * 0.29;
-            const cheer = srand() < (r2 < 2 ? 0.62 : 0.38);
-            persons.push({
-              v: cheer ? (srand() < 0.5 ? 2 : 3) : (srand() < 0.5 ? 0 : 1),
-              x: s.cx + side * Math.min(2.32 + r2 * 0.62 + (srand() - 0.5) * 0.3, Math.max(2.3, s.hw - 1.0)),
-              z: fxz,
-              ry: (side < 0 ? Math.PI / 2 : -Math.PI / 2) + (srand() - 0.5) * 0.55,
-              sY: 0.87 + srand() * 0.19, sXZ: 0.86 + srand() * 0.26,
-              ph: srand() * 6.28, sp: 0.95 + srand() * 0.8,
-              city: true, walk: 0, zMin: fxz, zMax: fxz, headYaw: 0, baseY: z < 84 ? 0.02 : 0.045, cheer: true, fan: true, row: r2, // вся толпа объёмная 3D (фото-вырезы убраны по требованию)
-            });
-          }
-        });
-      }
       // патч90: stageExclusionBox по ТЗ — вся сцена (подиум+боковые крылья/динамики+фермы+экранный блок), expand 1.2 м; толпа внутри — за барьер
-      const stageBox90 = { minX: axisX - 13.1, maxX: axisX + 13.1, minZ: 160.6, maxZ: 172.9 }; // union деки(±8.5, 162.75..171.25) + экранного блока + боковых ящиков (z от 161.8) + динамиков (±11.9) + ферм, expandByScalar(1.2) вручную — без union(): в jsdom-стабе THREE его нет
+      const stageBox90 = { minX: axisX - 13.1, maxX: axisX + 13.1, minZ: 87.6, maxZ: 99.9 }; // union деки(±8.5, 162.75..171.25) + экранного блока + боковых ящиков (z от 161.8) + динамиков (±11.9) + ферм, expandByScalar(1.2) вручную — без union(): в jsdom-стабе THREE его нет
       let stageExclusionBox = null;
       try { stageExclusionBox = new THREE.Box3(new THREE.Vector3(stageBox90.minX, -1.2, stageBox90.minZ), new THREE.Vector3(stageBox90.maxX, 10.15, stageBox90.maxZ)); } catch (e90) { stageExclusionBox = null; } // Box3 по ТЗ для справки; тесты ниже — по числам stageBox90
       const barrierZ90 = stageBox90.minZ - 0.35; // линия барьера перед сценой со стороны зала (наши оси: зал при z меньше фронта)
@@ -3156,20 +4798,27 @@
       persons.forEach(p => {
         if (!p.photo && (p.v === 2 || p.v === 3) && (p.fan || srand() < 0.4)) {
           if (p.fan && (p.row || 0) >= 3 && srand() < 0.78) return;
+          if(Math.abs(p.x-axisX)<1.9) return;
           p.posterSide = p.v === 2 ? 1 : -1; p.posterIdx = posterCount++;
         }
       });
-      // патч93: ровно 25 флагов у скелетов с поднятой рукой (v=2/3) вдоль красной дорожки — слоты от сцены в зал, стороны попеременно, центральная ось свободна
+      // Place up to 26 flag carriers in staggered rows.
       flagHosts93 = [];
       try {
-        const flagSlots93 = [];
-        for (let fi93 = 0; fi93 < 75; fi93++) { const zt93 = 158.5 - fi93 * 1.12; const xt93 = sectionAt(zt93).cx + (fi93 % 2 ? -1 : 1) * (3.4 + (fi93 % 3) * 0.55); if (Math.abs(xt93 - axisX) > 1.5) flagSlots93.push({ x: xt93, z: zt93 }); } // патч100: 75 флагов вдоль дорожки, центральные 3 м перед артистом свободны
-        flagSlots93.forEach(sl93 => {
-          let best93 = null, bd93 = 100.0; // патч94: радиус поиска хоста 10 м
-          persons.forEach(p => { if ((p.v === 2 || p.v === 3) && p.flagIdx93 === undefined) { const dx93 = p.x - sl93.x, dz93 = p.z - sl93.z, dd93 = dx93 * dx93 + dz93 * dz93; if (dd93 < bd93) { bd93 = dd93; best93 = p; } } });
-          if (best93) { best93.flagIdx93 = flagHosts93.length; best93.flagSide93 = best93.v === 2 ? 1 : -1; flagHosts93.push(best93); }
-        });
-        if (flagHosts93.length < 75) { const rest93 = persons.filter(pf93 => (pf93.v === 2 || pf93.v === 3) && pf93.flagIdx93 === undefined && Math.abs(pf93.x - axisX) > 1.5 && pf93.z > 68 && pf93.z < 160); rest93.sort((a93, b93) => a93.z - b93.z); const stride93 = Math.max(1, Math.floor(rest93.length / Math.max(1, 76 - flagHosts93.length))); for (let rf93 = 0; rf93 < rest93.length && flagHosts93.length < 75; rf93 += stride93) { const bp93 = rest93[rf93]; bp93.flagIdx93 = flagHosts93.length; bp93.flagSide93 = bp93.v === 2 ? 1 : -1; flagHosts93.push(bp93); } } // патч100: добор ровно до 75 равномерно по z
+        // Stagger standards on both sides, leaving the view down the aisle open.
+        for(let j=0;j<26;j++){
+          const side=j%2?1:-1,z=87.25-Math.floor(j/2)*0.84,x=axisX+side*(3.25+(j%5)*0.82);
+          let best=null, dist=16;
+          for(const p of persons){
+            if(p.photo || p.walk || p.flagIdx93!==undefined || (p.x-axisX)*side<2.35 || p.z>87.45) continue;
+            const score=(p.x-x)**2+(p.z-z)**2;
+            if(score>=dist || flagHosts93.some(q=>(q.x-p.x)**2+(q.z-p.z)**2<1.6))continue;
+            best=p;dist=score;
+          }
+          if(best){delete best.posterIdx;best.flagIdx93=flagHosts93.length;best.flagSide93=side;flagHosts93.push(best);}
+        }
+        posterCount=0;
+        for(const p of persons) if(p.posterIdx!==undefined)p.posterIdx=posterCount++;
         if (flagHosts93.length) {
           const poleGeo93 = new THREE.CylinderGeometry(0.018, 0.018, 2.5, 8); poleGeo93.translate(0, 1.25, 0); // патч100: тонкий тёмный карбон r=0.018, высота 2.5 м по ТЗ
           flagPoleMesh = new THREE.InstancedMesh(poleGeo93, new THREE.MeshStandardMaterial({ color: 0x16181d, roughness: 0.35, metalness: 0.8 }), flagHosts93.length); // патч94: древко ловит свет
@@ -3192,7 +4841,7 @@
                 float w1 = sin(q.x * 7.5 - uTime * 6.0 + aSeed * 6.2831) * 0.14;
                 float wDiag = cos(q.y * 9.0 + q.x * 11.0 - uTime * 8.0) * 0.05;
                 float lagPh = uTime * 3.2 + aSeed * 6.2831 - q.x * 3.2;
-                float w2 = sin(lagPh) * (0.10 + abs(aWave) * 0.18);
+                float w2 = sin(lagPh)*0.085 - 0.095*aWave*cos(q.x*2.7);
                 float zz = (w1 + wDiag + w2) * pin * pin;
                 float droop = -pow(pin, 1.7) * 0.18 * (1.0 - uKick * 0.4);
                 return vec3(q.x * 1.45 * (1.0 - 0.06 * pin), (q.y - 0.5) * 0.85 + droop, zz);
@@ -3236,7 +4885,7 @@
           flagClothMesh.frustumCulled = false;
           cityGroup.add(flagClothMesh);
         }
-      } catch (e93) { flagHosts93 = []; }
+      } catch(e93){ console.warn('Flag setup',e93); flagHosts93=[]; }
       crowdTotal = persons.length;
       const clothPal = [0x23262b, 0x2c2f36, 0x4a3a30, 0x33455e, 0x5a4a38, 0x6e2a32, 0x2e4a3a, 0x8a7a5c, 0x9c8a70, 0x55617a, 0xb8ac96, 0x74586e, 0x8c4a2f, 0x3d4a55];
       const skinPal = [0xd9b08c, 0xc79b7f, 0xb9886a, 0xe3c09c, 0xa87a5c];
@@ -3371,8 +5020,8 @@
           const jAxisX = sectionAt(160).cx || 0; // ось сцены
           const jW86 = 17; // ширина подиума W
           const jetPos = [ // ТЗ: x=-0.45W/+0.45W и -0.25W/+0.25W от оси; центральные 50% (между ±0.25W) свободны под артиста и логотип экрана
-            [jAxisX - 0.45 * jW86, 1.48, 163.10], [jAxisX + 0.45 * jW86, 1.48, 163.10],
-            [jAxisX - 0.25 * jW86, 1.48, 163.10], [jAxisX + 0.25 * jW86, 1.48, 163.10],
+            [jAxisX - 0.45 * jW86, 1.48, 90.10], [jAxisX + 0.45 * jW86, 1.48, 90.10],
+            [jAxisX - 0.25 * jW86, 1.48, 90.10], [jAxisX + 0.25 * jW86, 1.48, 90.10],
           ]; // z=162.75+0.35=163.10 — кромка подиума перед LED-экраном
           const nozParts = [];
           jetPos.forEach(jp => {
@@ -3405,12 +5054,9 @@
               uniform float uTime, uKick, uSnare, uRealBeat, uScale; uniform vec3 uCamPos;
               varying float vProgress; varying float vIntensity; varying vec3 vRand; varying float vFade;
               void main(){
-                float ct = mod(uTime, 15.0); // единый 15-секундный цикл
-                float ctC = mod(uTime - aJetIndex * 0.06, 15.0); // chase-пробег по соплам 0.06 с на индекс
-                float mainI = smoothstep(0.0, 0.15, ct) * (1.0 - smoothstep(1.3, 1.8, ct)); // главный залп 0-1.8 с
-                float burstI = smoothstep(7.0, 7.05, ctC) * (1.0 - smoothstep(7.20, 7.25, ctC));
-                burstI += smoothstep(7.6, 7.65, ctC) * (1.0 - smoothstep(7.80, 7.85, ctC));
-                burstI += smoothstep(8.2, 8.25, ctC) * (1.0 - smoothstep(8.40, 8.45, ctC)); // триплеты 7.0/7.6/8.2, паузы 0.35 с
+                float ct = mod(uTime - aJetIndex * 0.14, 2.5); // v7.21: цикл 2.5 с — залпы каждые 2-3 секунды под бит, сопла по очереди
+                float mainI = smoothstep(0.0, 0.10, ct) * (1.0 - smoothstep(0.55, 1.05, ct)); // главный огненный залп ~1 с в каждом цикле
+                float burstI = smoothstep(1.15, 1.20, ct) * (1.0 - smoothstep(1.45, 1.70, ct)); // короткий добивочный залп
                 float beatP = uRealBeat * clamp(uKick * 1.35 + uSnare * 0.55, 0.0, 1.0); // патч86: пламя в бит — кик+снейр/хуки от реального звука
                 float hookI = smoothstep(0.55, 1.0, beatP) * (0.35 + 0.65 * fract(aJetIndex * 0.6180339));
                 float inten = clamp(max(max(mainI, burstI), hookI * 0.55), 0.0, 1.0);
@@ -3512,11 +5158,9 @@
                 uniform float uTime, uKick, uSnare, uRealBeat, uScale; uniform vec3 uCamPos;
                 varying float vProgress; varying float vIntensity; varying vec3 vRand; varying float vFade;
                 void main(){
-                  float ct = mod(uTime - aJetIndex * 0.06, 15.0); // chase 0.06 с по соплам
-                  float sI = smoothstep(2.60, 2.65, ct) * (1.0 - smoothstep(3.05, 3.45, ct));
-                  sI = max(sI, smoothstep(5.20, 5.25, ct) * (1.0 - smoothstep(5.65, 6.05, ct)));
-                  sI = max(sI, smoothstep(10.40, 10.45, ct) * (1.0 - smoothstep(10.85, 11.25, ct)));
-                  sI = max(sI, smoothstep(12.80, 12.85, ct) * (1.0 - smoothstep(13.25, 13.65, ct))); // резкие залпы CO2 между огненными окнами
+                  float ct = mod(uTime - aJetIndex * 0.14, 2.5); // v7.21: тот же цикл 2.5 с, что у пламени
+                  float sI = smoothstep(0.75, 0.85, ct) * (1.0 - smoothstep(1.30, 1.80, ct)); // дымовой залп следом за огненным
+                  sI = max(sI, smoothstep(1.90, 1.95, ct) * (1.0 - smoothstep(2.20, 2.45, ct)));
                   float beatP = uRealBeat * clamp(uKick * 1.3 + uSnare * 0.6, 0.0, 1.0); // дым тоже в бит/хуки
                   float inten = clamp(sI * (0.5 + 0.7 * beatP), 0.0, 1.0);
                   float jetH = 3.6 * (0.8 + 0.35 * beatP);
@@ -3824,7 +5468,7 @@
         grd32.addColorStop(1, 'rgba(120,20,40,0)');
         gg32.fillStyle = grd32; gg32.fillRect(0, 0, 128, 128);
         const glowGeo = mergeParts([{ geo: new THREE.CircleGeometry(0.62, 20), rx: -Math.PI / 2 }]);
-        glowMesh = new THREE.InstancedMesh(glowGeo, new THREE.MeshBasicMaterial({ map: canvasTex(glowCv, true, 4), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.30 }), persons.length); // патч48: пятна под ногами приглушены
+        glowMesh = new THREE.InstancedMesh(glowGeo, new THREE.MeshBasicMaterial({ map: canvasTex(glowCv, true, 4), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.13 }), persons.length) // v7.17: свечение ног тише — пол не розовеет; // патч48: пятна под ногами приглушены
         glowMesh.renderOrder = 2; glowMesh.frustumCulled = false;
         cityGroup.add(glowMesh);
         persons.forEach((p, i) => { p.glowIdx = i; });
@@ -3886,7 +5530,7 @@
         ag2.fillRect(0, 0, 64, 64);
         const aoTexC = canvasTex(aoCv2, false, 4);
         const aoMeshC = new THREE.InstancedMesh(new THREE.CircleGeometry(0.44, 14),
-          new THREE.MeshBasicMaterial({ map: aoTexC, transparent: true, depthWrite: false }), Math.max(1, persons.length));
+          new THREE.MeshBasicMaterial({ map: aoTexC, transparent: true, depthWrite: false, opacity: 0.5 }), Math.max(1, persons.length));
         const dAO = new THREE.Object3D();
         crowdAO = aoMeshC;
         persons.forEach((p, i) => {
@@ -3898,9 +5542,10 @@
         });
         aoMeshC.instanceMatrix.needsUpdate = true;
         aoMeshC.renderOrder = 1;
-        cityGroup.add(aoMeshC); aoMeshC.visible = false; // патч32: AO-пятна скрыты в пользу световых пятен
+        cityGroup.add(aoMeshC); aoMeshC.visible = true; // v7.17: контактные AO-тени толпы включены // патч32: AO-пятна скрыты в пользу световых пятен
       }
     })();
+    audienceRig=buildAudienceRig();
     updateCrowd(0);
   }
   /* исполнитель на сцене: ходит по подиуму, читает в микрофон, качает рукой в такт */
@@ -3917,9 +5562,9 @@
     // [2] Stage Position (патч72): стоит и качает на месте; раз в несколько секунд проходит в другую часть сцены, встаёт, потом — на другую сторону
     if (ud.wpT72 === undefined) { ud.wpT72 = 5; ud.wpX72 = 0; ud.wpZ72 = 0; }
     if (ud.xSm === undefined) ud.xSm = performerBaseX;
-    if (ud.zSm === undefined) ud.zSm = 166.2;
+    if (ud.zSm === undefined) ud.zSm = 93.2;
     ud.wpT72 -= dt;
-    if (ud.wpT72 <= 0 && Math.abs(ud.xSm - performerBaseX - ud.wpX72) < 0.3 && Math.abs(ud.zSm - 166.2 - ud.wpZ72) < 0.3) {
+    if (ud.wpT72 <= 0 && Math.abs(ud.xSm - performerBaseX - ud.wpX72) < 0.3 && Math.abs(ud.zSm - 93.2 - ud.wpZ72) < 0.3) {
       const side72 = ud.wpX72 <= 0 ? 1 : -1;
       ud.wpX72 = side72 * (1.3 + Math.random() * 1.8);
       ud.wpZ72 = (Math.random() * 2 - 1) * 0.9;
@@ -3927,9 +5572,9 @@
       ud.wpT72 = 6 + Math.random() * 4;
     }
     ud.xSm += Math.max(-0.85 * dt, Math.min(0.85 * dt, (performerBaseX + ud.wpX72 - ud.xSm) * dt * 4));
-    ud.zSm += Math.max(-0.55 * dt, Math.min(0.55 * dt, (166.2 + ud.wpZ72 - ud.zSm) * dt * 4));
+    ud.zSm += Math.max(-0.55 * dt, Math.min(0.55 * dt, (93.2 + ud.wpZ72 - ud.zSm) * dt * 4));
     ud.xSm = Math.max(performerBaseX - 3.5, Math.min(performerBaseX + 3.5, ud.xSm)); // патч72: предел X ±3.5 м сохранён
-    ud.zSm = Math.max(163.25, Math.min(170.15, ud.zSm)); // патч72: мировые границы Z сохранены
+    ud.zSm = Math.max(90.25, Math.min(97.15, ud.zSm)); // патч72: мировые границы Z сохранены
     performerGrp.position.x = ud.xSm;
     performerGrp.position.z = ud.zSm;
     performerGrp.position.y = 1.1 + Math.abs(Math.sin(t * 6.3)) * 0.015 + Math.max(0, snr - 0.7) * 0.04; // патч72: вертикальный подскок вдвое тише // патч70: рут не проседает на кик (groove — в тазе/коленях); контакт сторожит Ground Solver
@@ -4015,19 +5660,19 @@
       if (ud.pelvisP) { ud.pelvisP.position.x = Math.sin(ph92) * 0.02 * mb92; ud.pelvisP.position.y += Math.abs(Math.cos(ph92)) * 0.015 * mb92; } // патч92: вес таза по фазе шага
     }
     if (performerArms) { // патч66: левая — капсюль микрофона в 10 см перед ртом (FK-подбор углов); правая — кач ладонью вниз
-      performerArms.l.sh.rotation.set(-1.1093 + mid * 0.04 * Math.sin(t * 9.0), 0.3199, -0.7216); // патч102: плечо под фронтальный grip (IK-аудит103, в клампе патча71); было патч84 (-1.15,-0.02,-0.05) // патч84: поза по силуэту image-309 (FK-аудит84) // патч71: анатомич. левое плечо опущено вдоль корпуса (FK зеркально, капсюль у левого угла рта)
-      performerArms.l.el.rotation.set(-2.3881 + mid * 0.06 * Math.sin(t * 7.3 + 1.0), -0.8029, -0.7293); // патч102: локоть под фронтальный grip (IK-аудит103) // патч101: запястье на grip-точке вала (IK-аудит101, в клампе патча71) // патч84: предплечье вертикально, локоть внизу // патч82: доводка elY/elZ под утопленное плечо // патч71: локоть прижат, предплечье поднято — микрофон сбоку/снизу от рта (~35°)
-      if (performerArms.l.hand) performerArms.l.hand.rotation.set(-0.2909, 0, -0.2039); // патч102: база кисти (AIK-аудит103; grip-фрейм строится от вала — позиция ладони точна независимо от этой базы)
+      performerArms.l.sh.rotation.set(-1.2418 + mid * 0.04 * Math.sin(t * 9.0), -0.1334, 0.2133); // патч110: IK113 — разворот кисти на pi вокруг вала, локоть на 45мм ниже и наружу; было патч102: плечо под фронтальный grip (IK-аудит103, в клампе патча71); было патч84 (-1.15,-0.02,-0.05) // патч84: поза по силуэту image-309 (FK-аудит84) // патч71: анатомич. левое плечо опущено вдоль корпуса (FK зеркально, капсюль у левого угла рта)
+      performerArms.l.el.rotation.set(-2.6025 + mid * 0.06 * Math.sin(t * 7.3 + 1.0), -0.9005, -0.3909); // патч110: IK113 (локоть ниже); было патч102: локоть под фронтальный grip (IK-аудит103) // патч101: запястье на grip-точке вала (IK-аудит101, в клампе патча71) // патч84: предплечье вертикально, локоть внизу // патч82: доводка elY/elZ под утопленное плечо // патч71: локоть прижат, предплечье поднято — микрофон сбоку/снизу от рта (~35°)
+      if (performerArms.l.hand) performerArms.l.hand.rotation.set(-1.5976, 2.3458, -0.9011); // патч102: база кисти (IK113: кисть развёрнута, сгиб запястья 31гр вместо 145гр; AIK-аудит103; grip-фрейм строится от вала — позиция ладони точна независимо от этой базы)
       const wave = wave68; // патч68: общий пик снейра (корпус уже развернуло выше)
       performerArms.r.sh.rotation.set(-0.70 - (ud.k1_69 || 0) * 0.32 - wave * 0.38, 0, -0.16 - wave * 0.80); // патч71: анатомич. правое плечо (сторона −x): отвод наружу — отрицательный z
       performerArms.r.el.rotation.set(-0.96 + (ud.k1_69 || 0) * 0.66 + wave * 0.30 + Math.sin((ud.beatPhase69 || 0) * 6.2831) * 0.05 * (1 - (ud.k1_69 || 0)), 0, -0.06); // патч69+70: локоть ~55° в базе, жим на k1, между ударами — движение по uBeatPhase
       if (performerArms.r.hand) performerArms.r.hand.rotation.set(-0.30 - (ud.k2_69 || 0) * 0.55, Math.PI, 0); // патч69: кисть с задержкой ~50 мс дорабатывает вниз (follow-through)
       { const cl71 = (v, a, b) => Math.max(a, Math.min(b, v)); // патч71: Joint Constraints — плечо/локоть/запястье в анатомических пределах
-        performerArms.l.sh.rotation.set(cl71(performerArms.l.sh.rotation.x, -1.2, 0.3), cl71(performerArms.l.sh.rotation.y, -0.8, 0.8), cl71(performerArms.l.sh.rotation.z, -1.2, 1.2));
+        performerArms.l.sh.rotation.set(cl71(performerArms.l.sh.rotation.x, -1.45, 0.3), cl71(performerArms.l.sh.rotation.y, -0.8, 0.8), cl71(performerArms.l.sh.rotation.z, -1.2, 1.2));
         performerArms.r.sh.rotation.set(cl71(performerArms.r.sh.rotation.x, -1.6, 0.3), cl71(performerArms.r.sh.rotation.y, -0.9, 0.9), cl71(performerArms.r.sh.rotation.z, -1.3, 1.3));
-        performerArms.l.el.rotation.set(cl71(performerArms.l.el.rotation.x, -2.7, -0.1), cl71(performerArms.l.el.rotation.y, -0.9, 0.9), cl71(performerArms.l.el.rotation.z, -0.8, 0.8));
+        performerArms.l.el.rotation.set(cl71(performerArms.l.el.rotation.x, -2.7, -0.1), cl71(performerArms.l.el.rotation.y, -1.1, 0.9), cl71(performerArms.l.el.rotation.z, -0.8, 0.8)); // патч110: клампы под IK113
         performerArms.r.el.rotation.set(cl71(performerArms.r.el.rotation.x, -1.6, 0.2), cl71(performerArms.r.el.rotation.y, -0.9, 0.9), cl71(performerArms.r.el.rotation.z, -0.8, 0.8));
-        if (performerArms.l.hand) performerArms.l.hand.rotation.set(cl71(performerArms.l.hand.rotation.x, -1.2, 0.6), 0, cl71(performerArms.l.hand.rotation.z, -0.9, 0.9));
+        if (performerArms.l.hand) performerArms.l.hand.rotation.set(cl71(performerArms.l.hand.rotation.x, -1.75, 0.6), performerArms.l.hand.rotation.y, cl71(performerArms.l.hand.rotation.z, -1.05, 0.9)); // патч110: клампы запястья расширены под IK113, y сохранён (был занулён)
         if (performerArms.r.hand) performerArms.r.hand.rotation.set(cl71(performerArms.r.hand.rotation.x, -1.2, 0.6), Math.PI, cl71(performerArms.r.hand.rotation.z, -0.9, 0.9)); }
     }
     if (performerHead) { // патч69: lip-sync — рот открывается по огибающей uMid (быстрая атака, медленный релиз)
@@ -4037,6 +5682,8 @@
         ud.mouthEnv69 = damp50(ud.mouthEnv69 || 0, mT69, mT69 > (ud.mouthEnv69 || 0) ? 22 : 7);
         ud.mouth69.scale.y = 0.32 + ud.mouthEnv69 * 1.55;
         ud.mouth69.position.y = -0.0645 - ud.mouthEnv69 * 0.006;
+        if (!ud.goatee117) performerHead.traverse(ch117 => { if (ch117.userData && ch117.userData.isGoatee117) ud.goatee117 = ch117; }); // патч117: бородка находит свои меши
+        if (ud.goatee117) ud.goatee117.position.y = -ud.mouthEnv69 * 0.004; // патч117: усы/бородка движутся вместе с нижней губой
       }
       performerHead.rotation.set(Math.max(-0.05, Math.min(0.72, 0.10 + (ud.k2_69 || 0) * 0.27 + Math.sin(t * 6.3 + 0.4) * 0.04)), Math.max(-0.55, Math.min(0.55, Math.sin(t * 0.9) * 0.3 - faceTurn * 0.5 - (ud.torsoYaw68 || 0) * 0.88)), Math.max(-0.18, Math.min(0.18, Math.sin(t * 0.9) * 0.05))); // патч69+70: финал волны (лаг-2); углы шеи ограничены pitch[-0.05..0.72] yaw±0.55 roll±0.18
     }
@@ -4047,7 +5694,17 @@
         performerGrp.updateWorldMatrix(true, true);
         ud.soleL69.getWorldPosition(ud.tmpV69); let pen69 = 1.1 - ud.tmpV69.y; // патч70: пол подиума y=1.1 (аудит: S@z167, deck top 1.1)
         ud.soleR69.getWorldPosition(ud.tmpV69); pen69 = Math.max(pen69, 1.1 - ud.tmpV69.y);
-        if (pen69 > 0) performerGrp.position.y += Math.min(pen69, 0.14); // патч70+83: коррекция на глубину провала, кап 0.14 — подошва не ниже пола подиума
+        if (pen69 > 0) performerGrp.position.y += Math.min(pen69, 0.14);
+          for(let foot=0;foot<2;foot++){
+            const pad=ud.contactPads[foot];
+            (foot ? ud.soleR69 : ud.soleL69).getWorldPosition(ud.tmpV69);
+            const lift=clamp((ud.tmpV69.y-1.10)/0.28,0,1);
+            pad.position.set(ud.tmpV69.x,1.103,ud.tmpV69.z);
+            pad.rotation.z=performerGrp.rotation.y;
+            pad.scale.setScalar(1+lift*0.6);
+            pad.material.opacity=0.84*(1-lift);
+            pad.visible=lift<0.99 && performerGrp.visible;
+          } // патч70+83: коррекция на глубину провала, кап 0.14 — подошва не ниже пола подиума
       }
     }
     performerGrp.rotation.y = Math.PI + Math.max(-0.45, Math.min(0.45, performerGrp.rotation.y - Math.PI)); // патч71: [9] AudienceOrientationController — MAX_YAW_OFFSET ±0.45 рад после всех слоёв
@@ -4364,7 +6021,7 @@ function updateCrowd() {
         if (runnerMatRef) runnerMatRef.emissiveIntensity = fEnvB * 0.09; // патч50+86: факелы на сцене — ковёр подсвечен у её кромки, в бит
         if (movingHeads91) movingHeads91.forEach((h91, i91) => { h91.rotation.y = Math.sin(t * 0.35 + i91 * 1.7) * 0.85; h91.rotation.x = -2.0 + Math.sin(t * 0.5 + i91 * 2.3) * 0.28; }); // патч91: moving-heads пан/тилт к собору; пульс конусов — clubLights по uKick/uSnare
         if (ledScreenMat91) { ledScreenMat91.uniforms.uTime.value = t; ledScreenMat91.uniforms.uKick.value = beatBass; ledScreenMat91.uniforms.uMid.value = beatMid; ledScreenMat91.uniforms.uSnare.value = beatSnare; } // патч91: LED-экран в бит
-        if (flagMat93) { flagMat93.uniforms.uTime.value = t; flagMat93.uniforms.uKick.value = beatBass; flagMat93.uniforms.uMid.value = beatMid; flagMat93.uniforms.uSnare.value = beatSnare; flagMat93.uniforms.uFlame.value = flameEnvGlobal; } // патч93: флаги в бит
+        if (flagMat93) { flagMat93.uniforms.uTime.value = t; flagMat93.uniforms.uKick.value = groove.kick; flagMat93.uniforms.uMid.value = beatMid; flagMat93.uniforms.uSnare.value = groove.clap; flagMat93.uniforms.uFlame.value = flameEnvGlobal; } // патч93: флаги в бит
       } catch (e) { /* факелы не критичны */ }
     }
     if (crowdMistTexs && crowdMistTexs.length) { for (let i = 0; i < crowdMistTexs.length; i++) { const mt = crowdMistTexs[i]; if (mt && mt.offset) mt.offset.x = ((t * 0.008 * (i % 2 ? 1 : -1)) % 1 + 1) % 1; } } // патч35: медленный дрейф тумана
@@ -4374,94 +6031,7 @@ function updateCrowd() {
       if (shellMat.uniforms.uKick) { shellMat.uniforms.uKick.value = beatBass; shellMat.uniforms.uSnare.value = beatSnare; shellMat.uniforms.uBeatCounter.value = beatCounter; shellMat.uniforms.uBeatPhase.value = beatPhase; } // патч40
       if (camera && camera.position && shellMat.uniforms.uCamPos.value && shellMat.uniforms.uCamPos.value.copy) shellMat.uniforms.uCamPos.value.copy(camera.position);
     }
-    if (ghostMesh || glowMesh) {
-      if (crowdPersons && crowdPersons.length) {
-        const dS = updateCrowd._s || (updateCrowd._s = new THREE.Object3D());
-        let anyShell = false, anyGlow = false;
-        for (let i = 0; i < crowdPersons.length; i++) {
-          const p = crowdPersons[i];
-          let pz = p.z, py = p.baseY || 0;
-          if (p.walk) {
-            pz += Math.sin(t * 0.5 * Math.abs(p.walk) + p.ph * 2.7) * ((p.zMax - p.zMin) / 2) * Math.sign(p.walk || 1);
-            py += Math.abs(Math.sin(t * 2.4 * p.sp + p.ph)) * 0.035;
-          }
-          py += Math.sin(t * 1.5 * p.sp + p.ph * 3.1) * 0.004;
-          if (ghostMesh && p.glowIdx !== undefined) {
-            dS.position.set(p.x, py, pz);
-            dS.rotation.set((p.leanX || 0) + Math.sin(t * p.sp * 0.9 + p.ph) * 0.025, p.ry, (p.leanZ || 0) + Math.sin(t * p.sp + p.ph) * 0.03);
-            dS.scale.set(p.sXZ, p.sY, p.sXZ);
-            dS.updateMatrix();
-            ghostMesh.setMatrixAt(p.glowIdx, dS.matrix);
-            anyShell = true;
-          }
-          if (glowMesh && p.glowIdx !== undefined) {
-            const pulse = 0.85 + 0.15 * Math.sin(t * 1.5 * p.sp + p.ph * 3.1);
-            dS.position.set(p.x, (p.baseY || 0) + 0.025, pz);
-            dS.rotation.set(0, p.ry, 0);
-            dS.scale.set(p.sXZ * 1.5 * pulse, 1, p.sXZ * 1.15 * pulse);
-            dS.updateMatrix();
-            glowMesh.setMatrixAt(p.glowIdx, dS.matrix);
-            anyGlow = true;
-          }
-        }
-        if (anyShell && ghostMesh && ghostMesh.instanceMatrix) ghostMesh.instanceMatrix.needsUpdate = true;
-        if (anyGlow && glowMesh.instanceMatrix) glowMesh.instanceMatrix.needsUpdate = true;
-      }
-    }
-    if (crowdPoster && crowdPersons && crowdPersons.length) {
-      const dP = updateCrowd._p || (updateCrowd._p = new THREE.Object3D());
-      crowdPersons.forEach(p => {
-        if (p.posterIdx === undefined) return;
-        const side = p.posterSide || 1;
-        let pz = p.z, py = (p.baseY || 0) + Math.sin(t * 1.5 * p.sp + p.ph * 3.1) * 0.004 * p.sY + 2.30 * p.sY - beatBass * 0.20 * p.sY + beatSnare * 0.14 * p.sY; // патч40: плакат приседает с киком и взлетает на снейр
-        if (p.walk) {
-          pz += Math.sin(t * 0.5 * Math.abs(p.walk) + p.ph * 2.7) * ((p.zMax - p.zMin) / 2) * Math.sign(p.walk || 1);
-          py += Math.abs(Math.sin(t * 2.4 * p.sp + p.ph)) * 0.035;
-        }
-        const lx = side * 0.44 * p.sXZ, lz = 0.19 * p.sXZ;
-        const cyP = Math.cos(p.ry), syP = Math.sin(p.ry);
-        dP.position.set(p.x + lx * cyP + lz * syP, py, pz - lx * syP + lz * cyP);
-        dP.rotation.set(-0.05, p.ry + Math.sin(t * p.sp * 0.9 + p.ph) * 0.08, side * 0.06 + Math.sin(t * p.sp * 1.7 + p.ph) * 0.04);
-        dP.scale.set(p.sXZ, p.sY, p.sXZ);
-        dP.updateMatrix();
-        crowdPoster.setMatrixAt(p.posterIdx, dP.matrix);
-      });
-      if (crowdPoster.instanceMatrix) crowdPoster.instanceMatrix.needsUpdate = true;
-    }
-    if (flagHosts93 && flagHosts93.length && flagClothMesh && flagPoleMesh) { try { // патч94: try/catch — флаги косметика, галерею не роняют
-      const dF93 = updateCrowd._f93 || (updateCrowd._f93 = new THREE.Object3D());
-      const upF93 = updateCrowd._fu93 || (updateCrowd._fu93 = new THREE.Vector3());
-      const wArr93 = (flagClothMesh.geometry.getAttribute ? flagClothMesh.geometry.getAttribute('aWave') : null); // патч94: гард (стабы без getAttribute)
-      for (let fi93 = 0; fi93 < flagHosts93.length; fi93++) {
-        const p = flagHosts93[fi93];
-        const side = p.flagSide93 || 1;
-        let pz = p.z, py = (p.baseY || 0) + Math.sin(t * 1.5 * p.sp + p.ph * 3.1) * 0.004 * p.sY + 2.30 * p.sY - beatBass * 0.20 * p.sY + beatSnare * 0.14 * p.sY; // патч93: якорь = рука плаката (uKick/uSnare bounce хоста)
-        if (p.walk) { pz += Math.sin(t * 0.5 * Math.abs(p.walk) + p.ph * 2.7) * ((p.zMax - p.zMin) / 2) * Math.sign(p.walk || 1); py += Math.abs(Math.sin(t * 2.4 * p.sp + p.ph)) * 0.035; }
-        const lx93 = side * 0.44 * p.sXZ, lz93 = 0.19 * p.sXZ;
-        const cyF93 = Math.cos(p.ry), syF93 = Math.sin(p.ry);
-        const hx93 = p.x + lx93 * cyF93 + lz93 * syF93, hz93 = pz - lx93 * syF93 + lz93 * cyF93;
-        const pvx93 = p._fhx93 === undefined ? 0 : (hx93 - p._fhx93), pvz93 = p._fhz93 === undefined ? 0 : (hz93 - p._fhz93);
-        p._fhx93 = hx93; p._fhz93 = hz93;
-        const latVel93 = Math.max(-3, Math.min(3, (pvx93 * cyF93 - pvz93 * syF93) * 22));
-        p._fwave93 = (p._fwave93 || 0) + (latVel93 - (p._fwave93 || 0)) * 0.18; // патч93: сглаженная lateral-скорость руки -> aWave (lag в шейдере)
-        if (wArr93 && wArr93.array) wArr93.array[fi93] = p._fwave93 || 0;
-        dF93.position.set(hx93, py, hz93);
-        const tiltBase93 = side * (0.32 + ((fi93 * 0.6180339) % 1) * 0.17); // патч100: база 18-28° наружу (seed по индексу)
-        const armSwing93 = Math.sin(t * 3.2 + ((fi93 * 0.6180339) % 1) * 6.28) * (0.28 + beatSnare * 0.25); // патч100: мах руки хоста по ТЗ
-        dF93.rotation.set(-0.05 + (p._fwave93 || 0) * 0.05 + armSwing93 * 0.35, p.ry + Math.sin(t * p.sp * 0.9 + p.ph) * 0.08, tiltBase93 + side * 0.06 + Math.sin(t * p.sp * 1.7 + p.ph) * 0.04 - (p._fwave93 || 0) * 0.10 + armSwing93); // патч100: наклон+мах вокруг пивота руки (bounce кика — в якоре py)
-        dF93.scale.set(p.sXZ, p.sY, p.sXZ);
-        dF93.updateMatrix();
-        flagPoleMesh.setMatrixAt(fi93, dF93.matrix);
-        upF93.set(0, 2.075 * p.sY, 0).applyEuler(dF93.rotation); // патч100: верх полотна вровень с кончиком древка (2.5*sY)
-        dF93.position.set(hx93 + upF93.x, py + upF93.y, hz93 + upF93.z);
-        dF93.updateMatrix();
-        flagClothMesh.setMatrixAt(fi93, dF93.matrix);
-      }
-      if (flagPoleMesh.instanceMatrix) flagPoleMesh.instanceMatrix.needsUpdate = true;
-      if (flagClothMesh.instanceMatrix) flagClothMesh.instanceMatrix.needsUpdate = true;
-      if (wArr93) wArr93.needsUpdate = true;
-      } catch (e93u) {}
-    }
+    poseAudience(t);
     if (performerGrp) {
       performerGrp.position.y = 1.1 + Math.abs(Math.sin(t * 1.35)) * 0.012 * (0.5 + audioLevelSm);
       performerGrp.rotation.z = Math.sin(t * 1.35) * 0.025 * (0.4 + audioLevelSm * 1.4);
@@ -4480,7 +6050,7 @@ function updateCrowd() {
     /* плановое отражение воды набережной: зеркальная камера + oblique clipping + проективная текстура */
   function setupPlanarReflection() {
     try {
-      reflRT = new THREE.WebGLRenderTarget(512, 512);
+      reflRT = new THREE.WebGLRenderTarget(1024, 1024); // v7.20 MAX++: плановое отражение 1024 (было 512)
       reflCam = new THREE.PerspectiveCamera(55, 1, 0.1, 280);
       reflTexMat = new THREE.Matrix4();
       if (waterMat && reflRT && reflRT.texture) waterMat.uniforms.uTex.value = reflRT.texture;
@@ -4488,6 +6058,7 @@ function updateCrowd() {
   }
   function updatePlanarReflection() {
     if (!reflRT || !reflCam || !waterMat || !waterMesh || !camera || !renderer) return;
+    if (qualityState.dynRefl === false) { if (waterMat.uniforms.uUseRefl) waterMat.uniforms.uUseRefl.value = 0; return; } // v7.8
     try {
       const nearWater = camera.position.z > 116 && camera.position.z < 174 && Math.abs(camera.position.y) < 9;
       if (effectiveQuality === 'mobile' || !nearWater || cityFactor(camera.position.z) < 0.15) {
@@ -4638,9 +6209,10 @@ function updateCrowd() {
         polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
       })));
       roadMesh.receiveShadow = true;
-      cityGroup.add(roadMesh);
+      roadMesh.visible = false; cityGroup.add(roadMesh); // v7.13: полоса тёмного асфальта читалась как дырка в полу
     }
     function addBuilding(side, z0, z1, hgt, brick, tint, front) {
+      return; // v7.12: дома убраны по заказу владельца
       const FR = front || FRONT;
       const len = z1 - z0, zm = (z0 + z1) / 2;
       const secM = sectionAt(zm);
@@ -4939,7 +6511,7 @@ function updateCrowd() {
       poleGeo.translate(0, 2.4, 0);
       const poleMat = new THREE.MeshStandardMaterial({ color: 0x23262b, roughness: 0.5, metalness: 0.7 });
       const lampDefs = [];
-      for (let z = 94, k = 0; z <= 152; z += 11.5, k++) lampDefs.push({ z: z, side: k % 2 === 0 ? -1 : 1 });
+      for (let z = 94, k = 0; z <= 0; z += 11.5, k++) lampDefs.push({ z: z, side: k % 2 === 0 ? -1 : 1 }); // v7.12: фонари убраны вместе с домами
       const poles = new THREE.InstancedMesh(poleGeo, poleMat, lampDefs.length);
       const heads = new THREE.InstancedMesh(new THREE.SphereGeometry(0.16, 10, 8), new THREE.MeshBasicMaterial({ color: 0xffd9a0 }), lampDefs.length);
       const arms = new THREE.InstancedMesh(new THREE.BoxGeometry(1.3, 0.07, 0.07), poleMat, lampDefs.length);
@@ -4997,6 +6569,7 @@ function updateCrowd() {
     })();
     /* трамвайные рельсы на одном отрезке */
     (function rails() {
+      return; // v7.12: рельсы убраны
       const segs = [];
       for (let z = 94; z <= 146; z += 2) segs.push(z);
       const railMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.08, 0.05, 2.05),
@@ -5013,7 +6586,7 @@ function updateCrowd() {
       cityGroup.add(railMesh);
     })();
     /* провода через улицу */
-    [100, 124, 146].forEach(z => {
+    [].forEach(z => { // v7.12: провода через улицу убраны
       const s = sectionAt(z);
       const pts = [
         new THREE.Vector3(s.cx - 9.1, 9.6, z), new THREE.Vector3(s.cx - 4, 8.2, z + 0.4),
@@ -5027,6 +6600,7 @@ function updateCrowd() {
     /* стойки с канатами вдоль красной дорожки — по разметке пользователя (image-270) */
     (() => {
       try {
+        return; // v7.12: стойки с канатами убраны по заказу владельца
         const postParts = [];
         const tops = { '-1': [], '1': [] };
         for (let z = 73; z <= 157; z += 3.0) { // ограждение от выхода из пещеры до сцены, с обеих сторон
@@ -5059,7 +6633,9 @@ function updateCrowd() {
         });
       } catch (e) { /* стойки не должны ломать сцену */ }
     })();
+    const _finKidN122 = cityGroup ? cityGroup.children.length : 0; // v7.12: сцена ближе к пещере (-67 м)
     buildFinale(maxAniso);
+    try { if (cityGroup) for (let _fi122 = _finKidN122; _fi122 < cityGroup.children.length; _fi122++) { const _fo122 = cityGroup.children[_fi122]; if (_fo122 && _fo122.position && _fo122.position.z > 140) _fo122.position.z -= 73; } } catch (e) {}
     buildRain(isMob);
     buildMist(isMob);
     buildCarpetPile();
@@ -5165,6 +6741,7 @@ function updateCrowd() {
   }
   /* ворс ковра + единственная подпись волокном у входа в пещеру */
   function buildCarpetPile() {
+    return; // v7.11: ковёр убран — ворс (120k инстансов) не строим; вернуть = убрать этот return
     const verts = new Float32Array([
       -0.5, 0, 0, 0.5, 0, 0, -0.28, 0.55, 0.12,
       0.5, 0, 0, 0.28, 0.55, 0.12, -0.28, 0.55, 0.12,
@@ -5344,7 +6921,7 @@ function initBeatAnalysis() {
       if (!AC || !stageAudio) return;
       beatCtx = new AC();
       beatAnalyser = beatCtx.createAnalyser();
-      beatAnalyser.fftSize = 256;
+      beatAnalyser.fftSize = 1024;
       beatAnalyser.smoothingTimeConstant = 0.25; // патч40: минимум размазывания транзиентов
       beatFreqData = new Uint8Array(beatAnalyser.frequencyBinCount);
       if (beatCtx.state === 'suspended' && beatCtx.resume) { const pr = beatCtx.resume(); if (pr && pr.catch) pr.catch(() => {}); if (pr && pr.then) { try { pr.then(() => ensureStageCapture()); } catch (e) {} } } // патч54: ctx создан в жесте; захват — после перехода в running
@@ -5352,7 +6929,7 @@ function initBeatAnalysis() {
     } catch (e) { /* фолбэк-пульс */ }
   }
   function beatAvg(data, sampleRate, f0, f1) {
-    const binHz = sampleRate / 256;
+    const binHz = sampleRate / (data.length * 2);
     let sm = 0, n = 0;
     const i0 = Math.max(0, Math.floor(f0 / binHz)), i1 = Math.min(data.length - 1, Math.ceil(f1 / binHz));
     for (let i = i0; i <= i1; i++) { sm += data[i]; n++; }
@@ -5372,19 +6949,20 @@ function updateBeatAudio(dt) {
       else if (stageOn && beatAnalyser && beatFreqData) { beatAnalyser.getByteFrequencyData(beatFreqData); data = beatFreqData; sr = beatCtx.sampleRate; beatSrcName = 'stage'; }
       let haveSignal = false;
       if (data) {
-        const rawKick = Math.max(data[0], data[1], data[2]) / 255; // патч41: максимум бин (фундамент кика в одном бине), не среднее с пустым DC
+        const binHz=sr/(2*data.length);
+        let rawKick=0;
+        for(let bi=binHz>100?0:1;bi<=Math.ceil(140/binHz) && bi<data.length;bi++) rawKick=Math.max(rawKick,data[bi]/255);
         const gateKick = Math.pow(Math.min(1, Math.max(0, (rawKick - 0.30) / 0.70)), 2.0);
         beatBass = gateKick > beatBass ? gateKick : beatBass * 0.84;
-        let sSum = 0; const sN = Math.min(28, data.length - 18);
-        for (let bi = 18; bi < 18 + sN; bi++) sSum += data[bi];
-        const rawSnare = sN > 0 ? (sSum / sN) / 255 : 0;
+        const rawSnare = beatAvg(data,sr,1600,5400);
         const gateSnare = Math.pow(Math.min(1, Math.max(0, (rawSnare - 0.22) / 0.78)), 1.8);
         beatSnare = Math.max(gateSnare, beatSnare * 0.82);
         if (gateKick > 0.55 && beatPrevGate <= 0.55 && elapsed - beatLastCountT > 0.18) { beatCounter += 1; beatLastCountT = elapsed; }
         beatPrevGate = gateKick;
-        beatMid += (Math.min(1, beatAvg(data, sr, 250, 2000) * 1.15) - beatMid) * 0.3;
+        beatMid += (Math.min(1, beatAvg(data, sr, 300, 2500) * 1.15) - beatMid) * 0.3;
         haveSignal = rawKick > 0.18 || rawSnare > 0.12;
       }
+      followDrums(dt, data ? beatAvg(data,sr,35,135) : 0, beatSnare, haveSignal);
       if (!haveSignal) {
         // патч41: анализатор молчит (нет музыки / SoundCloud / тихий фрагмент) — гарантированный бит 120 BPM, толпа двигается всегда
         beatSrcName = data ? beatSrcName + '-weak' : 'fallback';
@@ -5452,22 +7030,31 @@ function updateBeatAudio(dt) {
         mcol += texture2D(tDiffuse, uv - stepUv*2.0).rgb;
         mcol += texture2D(tDiffuse, uv + stepUv*3.2).rgb;
         mcol += texture2D(tDiffuse, uv - stepUv*3.2).rgb;
-        col = mix(col, mcol / 7.0, clamp(blurAmt / 0.014, 0.0, 1.0) * 0.75);
+        col = mix(col, mcol / 7.0, clamp(blurAmt / 0.014, 0.0, 1.0) * 0.32);
       }
-      // селективный блум: яркое (AMWA, кнопки, купол, лучи) мягко светится до ACES, остальное не трогаем
+      // Spiral HDR highlight filter. Soft threshold per tap avoids cross-shaped ghosts.
+      vec2 px = 1.0 / max(uRes,vec2(1.0));
       vec3 bloom = vec3(0.0);
-      vec2 px = vec2(1.0) / max(uRes, vec2(1.0));
-      for (int i = 0; i < 4; i++) {
-        float ang = 1.5707963 * float(i);
-        vec2 dirT = vec2(cos(ang), sin(ang));
-        bloom += texture2D(tDiffuse, uv + dirT * px * 2.0).rgb;
-        bloom += texture2D(tDiffuse, uv + dirT * px * 7.0).rgb;
+      vec2 axis = vec2(1.0,0.0);
+      float weightSum = 0.0;
+      for(int i=0;i<12;i++){
+        float t = (float(i)+0.5)/12.0;
+        float w = 1.0-0.65*t;
+        vec3 tap = texture2D(tDiffuse,uv+axis*px*(1.25+13.0*t*t)).rgb;
+        float peak = max(tap.r,max(tap.g,tap.b));
+        bloom += tap*(w*smoothstep(0.95,2.4,peak)/(1.0+0.16*peak));
+        weightSum += w;
+        axis = mat2(-0.73737,0.67549,-0.67549,-0.73737)*axis;
       }
-      bloom *= 0.125;
-      float lumB = dot(bloom, vec3(0.2126, 0.7152, 0.0722));
-      float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      col += bloom * smoothstep(1.15, 2.6, lumB) * uBloom; // патч48: порог селективного блума поднят (anti-clipping)
-      col += bloom * smoothstep(1.1, 2.0, lum) * uHalation * 0.35; // патч48: гала-ореол приглушён
+      // Preserve silhouettes and thin lines while keeping texture contrast.
+      vec3 avg = 0.25*(texture2D(tDiffuse,uv+px*vec2(1.,0.)).rgb+
+                       texture2D(tDiffuse,uv-px*vec2(1.,0.)).rgb+
+                       texture2D(tDiffuse,uv+px*vec2(0.,1.)).rgb+
+                       texture2D(tDiffuse,uv-px*vec2(0.,1.)).rgb);
+      vec3 detail = col-avg;
+      float edge = length(detail)/(0.08+length(avg)+length(col));
+      col = max(vec3(0.), col + detail*mix(0.18,-0.14,smoothstep(0.08,0.38,edge)));
+      col += (bloom/weightSum)*(uBloom*0.52+vec3(0.28,0.13,0.06)*uHalation);
       col = aces(col * uExposure);
       // колоргрейд: город холоднее и приглушённее, тени — сине-серые, света — тёплые, мягкая S-кривая
       float lum2 = dot(col, vec3(0.2126, 0.7152, 0.0722));
@@ -5475,7 +7062,7 @@ function updateBeatAudio(dt) {
       col = mix(vec3(lum2), col, satG);
       col = mix(col, col * vec3(0.92, 0.99, 1.09), (1.0 - smoothstep(0.0, 0.45, lum2)) * uCityGrade * 0.55);
       col = mix(col, col * vec3(1.06, 1.0, 0.9), smoothstep(0.55, 1.0, lum2) * 0.35);
-      col = col*col*(3.0 - 2.0*col) * 0.35 + col * 0.65;
+      col = mix(col, col*col*(3.0 - 2.0*col), 0.19);
       col *= 1.0 - uVig * smoothstep(0.18, 0.92, r2 * 1.7);
       col *= uReveal;
       float n = hash(uv * uRes * 0.5 + fract(uTime) * 171.31);
@@ -5490,7 +7077,7 @@ function updateBeatAudio(dt) {
       uniforms: {
         tDiffuse: { value: null }, uRes: { value: new THREE.Vector2(1, 1) },
         uTime: { value: 0 }, uExposure: { value: 1.05 }, uGrain: { value: 0 }, uReveal: { value: 0 },
-        uVig: { value: 0.48 }, uCA: { value: 0.0009 }, uHalation: { value: 0.12 }, uBloom: { value: 0.55 },
+        uVig: { value: 0.48 }, uCA: { value: 0.00024 }, uHalation: { value: 0.12 }, uBloom: { value: 0.55 },
         uCityGrade: { value: 0 }, uVel: { value: new THREE.Vector2(0, 0) },
         depthTest: false, depthWrite: false,
       },
@@ -5516,6 +7103,7 @@ function updateBeatAudio(dt) {
     const w = window.innerWidth, h = window.innerHeight;
     const preset = PRESETS[effectiveQuality];
     let dpr = Math.min(window.devicePixelRatio || 1, preset.dpr);
+    if (effectiveQuality === 'ultra' && !mobileLite) dpr = Math.max(dpr, Math.min(1.35, Math.sqrt(3200000 / Math.max(1,w*h))));
     if (capDprMoving) dpr = Math.min(dpr, 1.5); // патч33: при движении режем разрешение
     if (effectiveQuality === 'mobile' && w < 760) dpr = Math.min(dpr, 1.35);
     if (mobileLite) dpr = Math.min(dpr, 1.25); // патч52: главный рычаг FPS на мобильных
@@ -5549,6 +7137,7 @@ function updateBeatAudio(dt) {
     qualityState.dynScale = 1;
     qualityState.dynPost = true;
     qualityState.dynShadows = true;
+    qualityState.dynRefl = perfTier122 !== 'low'; // v7.8 (mid/low стартуют без отражения — см. initThree override)
     const wantShadow = !mobileLite && P.shadows && qualityState.dynShadows; // патч52: на мобильных shadowmap выключен (контактные пятна и AO остаются)
     if (renderer.shadowMap.enabled !== wantShadow) {
       renderer.shadowMap.enabled = wantShadow;
@@ -5570,20 +7159,29 @@ function updateBeatAudio(dt) {
     }
     applyRenderMode();
     resize();
+    if (q === 'ultra' && scene) { try { const ma122 = renderer.capabilities.getMaxAnisotropy(); scene.traverse(o => { const m = o.material; if (!m) return; (Array.isArray(m) ? m : [m]).forEach(mm => { ['map', 'bumpMap', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap'].forEach(k => { const t = mm[k]; if (t && t.anisotropy < ma122) { t.anisotropy = ma122; t.needsUpdate = true; } }); }); }); } catch (e) {} } // v7.20 MAX++: анизотропия всех карт на максимум GPU
   }
   function adaptiveStep() {
     qualityState.adaptTimer = 0;
-    if (effectiveQuality === 'mobile') return;
+    return; // v7.18 MAX MODE: адаптивная деградация отключена — качество не режем никогда
+    const degradeCrowd = () => { // v7.9: одноразовая урезка геометрии толпы, если FPS не поднялся ничем
+      return;
+    };
     const fps = qualityState.fpsEma;
     if (fps < 42) {
-      if (qualityState.dynScale > 0.62) { qualityState.dynScale = Math.max(0.6, qualityState.dynScale * 0.85); resize(); }
+      if (effectiveQuality === 'mobile') { // v7.9: раньше mobile полностью пропускал адаптив — на слабых ноутах толпа не урезалась никогда
+        if (qualityState.dynScale > 0.52) { qualityState.dynScale = Math.max(0.5, qualityState.dynScale * 0.85); resize(); }
+        else degradeCrowd();
+      } else if (qualityState.dynScale > 0.62) { qualityState.dynScale = Math.max(0.6, qualityState.dynScale * 0.85); resize(); }
       else if (qualityState.dynShadows) {
         qualityState.dynShadows = false;
         renderer.shadowMap.enabled = false;
         if (keyLight) keyLight.castShadow = false;
         scene.traverse(o => { if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => { m.needsUpdate = true; }); });
-      } else if (qualityState.dynPost) { qualityState.dynPost = false; applyRenderMode(); resize(); }
-    } else if (fps > 57 && qualityState.dynScale < 1) {
+      } else if (qualityState.dynRefl !== false) { qualityState.dynRefl = false; } // v7.8: отражение — целый второй рендер сцены
+      else if (qualityState.dynPost) { qualityState.dynPost = false; applyRenderMode(); resize(); }
+      else degradeCrowd();
+    } else if (fps > 57 && qualityState.dynScale < 1 && effectiveQuality !== 'mobile') {
       qualityState.dynScale = Math.min(1, qualityState.dynScale * 1.08);
       resize();
     }
@@ -5616,10 +7214,11 @@ function updateBeatAudio(dt) {
     _desPos = new THREE.Vector3(); _desQuat = new THREE.Quaternion();
     // маршрут камеры
     const pts = [];
-    for (let z = -2; z <= 166; z += 13) {
+    for (let z = -2; z <= 93; z += 13) {
       const sec = sectionAt(z);
       pts.push(new THREE.Vector3(sec.cx, EYE_Y + Math.sin(z * 0.09) * 0.3, z));
     }
+    pts.push(new THREE.Vector3(sectionAt(93).cx, EYE_Y + Math.sin(93 * 0.09) * 0.3, 93)); // v7.12: путь сокращён — сцена сразу у выхода из пещеры
     curve = new THREE.CatmullRomCurve3(pts, false, 'catmullrom', 0.5);
     curveLen = curve.getLength();
     curveSamples = curve.getSpacedPoints(300);
@@ -5636,8 +7235,8 @@ function updateBeatAudio(dt) {
     keyLight.shadow.camera.left = -16; keyLight.shadow.camera.right = 16;
     keyLight.shadow.camera.top = 16; keyLight.shadow.camera.bottom = -16;
     keyLight.shadow.camera.near = 1; keyLight.shadow.camera.far = 60;
-    keyLight.shadow.bias = -0.0004;
-    keyLight.shadow.normalBias = 0.03;
+    keyLight.shadow.bias = -0.00015; // v7.20: острее контакт теней
+    keyLight.shadow.normalBias = 0.015; // v7.20
     keyLight.shadow.radius = 4;
     scene.add(keyLight); scene.add(keyLight.target);
     headLight = new THREE.SpotLight(0xffc4a3, 55, 46, 0.52, 0.55, 1.5);
@@ -5679,6 +7278,8 @@ function updateBeatAudio(dt) {
       cam.yaw += pp.yaw; cam.pitch += pp.pitch;
     }
     applyQuality(effectiveQuality);
+    if (perfTier122 === 'low') { qualityState.dynScale = 0.7; qualityState.dynPost = false; qualityState.dynRefl = false; applyRenderMode(); resize(); } // v7.8 слабый GPU/ЦП
+    else if (perfTier122 === 'mid') { qualityState.dynRefl = false; } // v7.8 средний: без второй отрисовки сцены в отражение
     const pp0 = pathPoseAt(scrollS);
     camera.position.copy(pp0.pos);
     camera.quaternion.setFromEuler(_e1.set(cam.pitch + (mode === 'scroll' ? pp0.pitch : 0), Math.PI + (mode === 'scroll' ? pp0.yaw + cam.yaw : cam.yaw), 0, 'YXZ'));
@@ -6073,7 +7674,9 @@ function updateClubLights(t) { // патч47: клубный свет в бит 
       updateCityAudio(dt);
       updateBeatAudio(dt); // патч38: анализатор битов в каждый кадр
       updateCrowd();
+
       renderFrame();
+      if (!loop._ldHidden) { loop._ldHidden = true; try { const ld = document.getElementById('gal-loader'); if (ld) ld.classList.add('done'); window.__galReady = true; } catch (e) {} } // патч122 v7.7: лоадер снят после первого кадра
     }
   }
 
@@ -6320,6 +7923,7 @@ function updateClubLights(t) { // патч47: клубный свет в бит 
       console.error('WebGL/Three.js недоступен, показан fallback:', err);
       const n = document.getElementById('gal-nogl');
       if (n) n.hidden = false;
+      const ld2 = document.getElementById('gal-loader'); if (ld2) ld2.classList.add('done');
     });
   }
   let tries = 0;
