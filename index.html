@@ -16,6 +16,12 @@
 <!-- Галерея — главный и единственный экран -->
 <section id="gallery-view" aria-label="Галерея AMWAPOSOL">
   <canvas id="gal-canvas"></canvas>
+  <div id="gal-loader" role="status" aria-label="Загрузка галереи">
+    <div class="gal-loader-logo">AMWAPOSOL</div>
+    <div class="gal-loader-ring" aria-hidden="true"></div>
+    <div class="gal-loader-text" id="gal-loader-text">Загружаем галерею…</div>
+    <div class="gal-loader-sub">сцена, толпа и свет — обычно пара секунд</div>
+  </div>
 
   <header class="gal-hud">
     <div class="gal-brand">
@@ -85,6 +91,7 @@
 <script src="js/core.js"></script>
 <script src="js/site.js"></script>
 <script src="js/gallery.js"></script>
+<script>setTimeout(function(){var t=document.getElementById('gal-loader-text');var l=document.getElementById('gal-loader');if(t&&l&&!l.classList.contains('done')){t.textContent='Почти готово — сцена тяжёлая, подожди ещё немного…';}},7000);</script>
 <script src="js/admin.js"></script>
 <script src="js/app.js"></script>
 </body>

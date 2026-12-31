@@ -2517,7 +2517,7 @@ function buildHeroSkeleton122(hp) {
   const tris122 = Math.round(IDX.length / 3);
 
   // ---------- ШЕЙДЕРНЫЙ groove (prepare под InstancedMesh: displacement до instanceMatrix) ----------
-  const U122 = { uTime: { value: 0 }, uKick: { value: 0 }, uSnare: { value: 0 }, uFlameIntensity: { value: 0 } };
+  const U122 = { uTime: { value: 0 }, uKick: { value: 0 }, uSnare: { value: 0 }, uFlameIntensity: { value: 0 }, uWalk: { value: 0 }, uWalkPhase: { value: 0 } }; // v7.6: ходьба (показ)
   const heroVert122 = [
     '#include <begin_vertex>',
     'float heroH122 = clamp(position.y / 1.80, 0.0, 1.0);',
@@ -2530,15 +2530,19 @@ function buildHeroSkeleton122(hp) {
     'transformed.y += heroPump122 * 0.055 * heroArmM122 * (0.75 + 0.25 * sin(uTime * 9.0 + heroPh122));',
     'transformed.x += heroPump122 * 0.030 * heroArmM122 * sin(uTime * 7.3 + heroPh122 * 1.7);',
     'transformed.x += sin(uTime * 0.9 + heroPh122) * 0.006 * smoothstep(0.3, 1.0, heroH122);',
-    'transformed.z += sin(uTime * 0.7 + heroPh122 * 1.3) * 0.004 * heroH122;'
+    'transformed.z += sin(uTime * 0.7 + heroPh122 * 1.3) * 0.004 * heroH122;',
+    'float walkSide122 = position.x > 0.0 ? 0.0 : 3.14159;', // v7.6: чередование ног (левая/правая фазы)
+    'float walkLift122 = (1.0 - smoothstep(0.86, 0.98, position.y)) * (1.0 - smoothstep(0.30, 0.42, abs(position.x)));', // только ноги, не знак/корпус
+    'transformed.x += uWalk * 0.17 * sin(uWalkPhase + walkSide122) * walkLift122;',
+    'transformed.y += uWalk * 0.075 * max(0.0, sin(uWalkPhase + walkSide122 + 1.5708)) * walkLift122;'
   ].join('\n');
   const heroVertHead122 = [
     'attribute float aSeed; attribute float aArmR;',
-    'uniform float uTime; uniform float uKick; uniform float uSnare; uniform float uFlameIntensity;',
+    'uniform float uTime; uniform float uKick; uniform float uSnare; uniform float uFlameIntensity; uniform float uWalk; uniform float uWalkPhase;',
     'varying vec3 vHeroLocal122; varying float vHeroH122; varying float vHeroArmR122; varying float vHeroSeed122;'
   ].join('\n');
   function injectGroove122(shader, rim122) {
-    shader.uniforms.uTime = U122.uTime; shader.uniforms.uKick = U122.uKick; shader.uniforms.uSnare = U122.uSnare; shader.uniforms.uFlameIntensity = U122.uFlameIntensity;
+    shader.uniforms.uTime = U122.uTime; shader.uniforms.uKick = U122.uKick; shader.uniforms.uSnare = U122.uSnare; shader.uniforms.uFlameIntensity = U122.uFlameIntensity; shader.uniforms.uWalk = U122.uWalk; shader.uniforms.uWalkPhase = U122.uWalkPhase;
     shader.vertexShader = heroVertHead122 + '\n' + shader.vertexShader.replace('#include <begin_vertex>', heroVert122);
     if (rim122) {
       shader.fragmentShader = [
@@ -2559,6 +2563,24 @@ function buildHeroSkeleton122(hp) {
           '  float heroKey122 = pow(max(dot(normalize(normal), normalize(vec3(0.25, 0.75, 0.65))), 0.0), 3.0);', // v6 front-top cool key (view-ish approx via local normal)
           '  totalEmissiveRadiance += vec3(0.75, 0.78, 0.85) * heroKey122 * 0.055 * (0.75 + 0.25 * heroGrain122(vHeroLocal122)); // v6.1 не пересвечивать рёбра',
           '  totalEmissiveRadiance += heroRimCol122 * heroRim122 * heroRimI122;',
+          '  vec3 heroEyeP122 = vHeroLocal122;', // v7.3: горящие глаза — обратная развёртка позы головы (yaw 0.42/pitch -0.17) в head-local
+          '  { float ep122 = 0.17; float ey122 = heroEyeP122.y - 1.575; float ez122 = heroEyeP122.z - 0.010;',
+          '    heroEyeP122.y = 1.575 + ey122 * cos(ep122) - ez122 * sin(ep122);',
+          '    heroEyeP122.z = 0.010 + ey122 * sin(ep122) + ez122 * cos(ep122); }',
+          '  { float ew122 = 0.42; float ex122 = heroEyeP122.x; float ez122 = heroEyeP122.z - 0.004;',
+          '    heroEyeP122.x = ex122 * cos(ew122) - ez122 * sin(ew122);',
+          '    heroEyeP122.z = 0.004 + ex122 * sin(ew122) + ez122 * cos(ew122); }',
+          '  float heroEyeBoost122 = (0.85 + 0.15 * sin(uTime * 21.0 + vHeroSeed122 * 40.0) + 0.08 * sin(uTime * 47.0)) * (1.10 + 0.55 * clamp(uKick, 0.0, 1.0) + 0.35 * clamp(uFlameIntensity, 0.0, 1.0));',
+          '  for (int ei122 = 0; ei122 < 2; ei122++) {',
+          '    float es122 = ei122 == 0 ? -1.0 : 1.0;',
+          '    float eph122 = heroEyeBoost122 + (ei122 == 0 ? 0.10 * sin(uTime * 29.0) : 0.10 * sin(uTime * 29.0 + 2.1));',
+          '    vec3 ed122 = (heroEyeP122 - vec3(es122 * 0.032, 1.674, 0.070)) / vec3(0.030, 0.034, 0.045);',
+          '    float em122 = smoothstep(1.05, 0.25, length(ed122));',
+          '    vec3 ec122 = (heroEyeP122 - vec3(es122 * 0.032, 1.674, 0.072)) / vec3(0.016, 0.019, 0.026);',
+          '    float ek122 = smoothstep(1.0, 0.15, length(ec122));',
+          '    totalEmissiveRadiance += vec3(1.0, 0.16, 0.03) * em122 * 1.35 * eph122;', // край гнезда: тёмно-красное пламя
+          '    totalEmissiveRadiance += vec3(1.0, 0.55, 0.10) * ek122 * 2.6 * eph122;', // ядро: горячий оранжевый
+          '  }',
           '}'
         ].join('\n'));
     }
@@ -2775,6 +2797,186 @@ function buildHeroSkeleton122(hp) {
     signMesh.castShadow = true; signMesh.frustumCulled = false; signMesh.name = 'heroSign';
   } catch (e) { signMesh = null; }
 
+  // ---------- ФЛАГ ВЛАДЕЛЬЦА v7.5: багдроп-арт (deps.flagTexture) на развевающейся ткани, древко в поднятой руке ----------
+  let flagGroup122 = null, flagClothMat122 = null;
+  try {
+    const flagTexDep122 = hp.flagTexture || null;
+    if (flagTexDep122) {
+      const grip122 = new THREE.Vector3(-0.455, 2.045, 0.088); // ладонь поднятой (-X) руки
+      const poleDir122 = new THREE.Vector3(-0.22, 1, 0.10).normalize();
+      flagGroup122 = new THREE.Group(); flagGroup122.name = 'heroFlagGroup122';
+      const poleGeo122 = new THREE.CylinderGeometry(0.013, 0.015, 1.18, 10, 6);
+      poleGeo122.applyMatrix4(new THREE.Matrix4().compose(grip122.clone().add(poleDir122.clone().multiplyScalar(0.03)), new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), poleDir122), new THREE.Vector3(1, 1, 1)));
+      { const pc122 = poleGeo122.attributes.position.count;
+        poleGeo122.setAttribute('aSeed', new THREE.Float32BufferAttribute(new Float32Array(pc122).fill(SEED122), 1));
+        poleGeo122.setAttribute('aArmR', new THREE.Float32BufferAttribute(new Float32Array(pc122).fill(1), 1)); }
+      const poleMat122 = new THREE.MeshStandardMaterial({ color: 0x353b46, roughness: 0.38, metalness: 0.75 });
+      poleMat122.onBeforeCompile = (sh) => injectGroove122(sh, false); // тот же sway, что у кисти, — древко не отрывается от ладони
+      poleMat122.customProgramCacheKey = () => 'heroFlagPole122';
+      const poleMesh122 = new THREE.Mesh(poleGeo122, poleMat122);
+      poleMesh122.castShadow = true; poleMesh122.frustumCulled = false; poleMesh122.name = 'heroFlagPole';
+      flagGroup122.add(poleMesh122);
+      const clothVert122 = [
+        'uniform float uTime, uKick, uSnare, uFlameIntensity;',
+        'varying vec2 vUv75; varying vec3 vN75; varying vec3 vWp75;',
+        'vec3 dispAt75(vec2 q){',
+        '  float pin = q.x;',
+        '  float w1 = sin(q.x * 7.5 - uTime * 6.0) * 0.13;',
+        '  float wDiag = cos(q.y * 9.0 + q.x * 11.0 - uTime * 8.0) * 0.045;',
+        '  float lagPh = uTime * 3.2 - q.x * 3.2;',
+        '  float w2 = sin(lagPh) * (0.09 + 0.10 * clamp(uKick, 0.0, 1.0) + 0.06 * abs(sin(uTime * 7.3)));',
+        '  float zz = (w1 + wDiag + w2) * pin * pin;',
+        '  float droop = -pow(pin, 1.7) * 0.16 * (1.0 - uKick * 0.35);',
+        '  return vec3(q.x * 1.05 * (1.0 - 0.05 * pin), (q.y - 0.5) * 0.60 + droop, zz);',
+        '}',
+        'void main(){',
+        '  vUv75 = uv;',
+        '  vec3 p0 = dispAt75(uv);',
+        '  vec3 px = dispAt75(uv + vec2(1.0 / 28.0, 0.0));',
+        '  vec3 py = dispAt75(uv + vec2(0.0, 1.0 / 16.0));',
+        '  vec3 nrm = normalize(cross(px - p0, py - p0));',
+        '  vec4 world75 = modelMatrix * vec4(p0, 1.0);',
+        '  float heroH75 = clamp(world75.y / 1.80, 0.0, 1.0);', // group на y=0 в галерее/показе — sway как у кости
+        '  float ph75 = 2.3325;',
+        '  vec3 sway75 = vec3(sin(uTime * 0.9 + ph75) * 0.006 * smoothstep(0.3, 1.0, heroH75),',
+        '    -uKick * 0.18 * smoothstep(0.10, 0.45, heroH75) + clamp(uSnare * 0.85 + uKick * 0.55, 0.0, 1.15) * 0.055 * smoothstep(0.65, 0.80, heroH75) * (0.75 + 0.25 * sin(uTime * 9.0 + ph75)),',
+        '    uKick * 0.16 * pow(heroH75, 1.6) + sin(uTime * 0.7 + ph75 * 1.3) * 0.004 * heroH75);',
+        '  world75.xyz += sway75;',
+        '  vWp75 = world75.xyz;',
+        '  vN75 = normalize(mat3(modelMatrix) * nrm);',
+        '  gl_Position = projectionMatrix * viewMatrix * world75;',
+        '}'
+      ].join('\n');
+      const clothFrag122 = [
+        'uniform sampler2D uArtworkMap; uniform float uTime, uKick, uSnare, uFlameIntensity;',
+        'varying vec2 vUv75; varying vec3 vN75; varying vec3 vWp75;',
+        'void main(){',
+        '  vec2 fuv = vUv75; if (!gl_FrontFacing) fuv.x = 1.0 - fuv.x;',
+        '  vec3 tex = texture2D(uArtworkMap, fuv).rgb;',
+        '  vec3 N = normalize(vN75); if (!gl_FrontFacing) N = -N;',
+        '  vec3 V = normalize(cameraPosition - vWp75);',
+        '  vec3 L = normalize(vec3(0.35, 0.75, 0.55));',
+        '  float dif = max(dot(N, L), 0.0);',
+        '  vec3 col = tex * 0.98 * (0.52 + 0.48 * dif);',
+        '  float spec = pow(max(dot(reflect(-L, N), V), 0.0), 18.0);',
+        '  float sheen = pow(1.0 - abs(dot(N, V)), 2.4);',
+        '  col += vec3(1.0, 0.62, 0.38) * spec * 0.32 * (0.7 + uFlameIntensity * 0.5);',
+        '  col += vec3(0.85, 0.30, 0.18) * sheen * (0.10 + uFlameIntensity * 0.3 + uSnare * 0.1);',
+        '  gl_FragColor = vec4(col, 1.0);',
+        '  #include <tonemapping_fragment>',
+        '  #include <colorspace_fragment>',
+        '}'
+      ].join('\n');
+      flagClothMat122 = new THREE.ShaderMaterial({ uniforms: { uArtworkMap: { value: flagTexDep122 }, uTime: U122.uTime, uKick: U122.uKick, uSnare: U122.uSnare, uFlameIntensity: U122.uFlameIntensity }, vertexShader: clothVert122, fragmentShader: clothFrag122, side: THREE.DoubleSide });
+      const clothGeo122 = new THREE.PlaneGeometry(1, 1, 28, 16); clothGeo122.translate(0.5, 0, 0);
+      const clothMesh122 = new THREE.Mesh(clothGeo122, flagClothMat122);
+      clothMesh122.position.copy(grip122).add(poleDir122.clone().multiplyScalar(0.22));
+      { const fly122 = new THREE.Vector3(-1, 0, 0.18).normalize(); // ткань летит влево от древка, край полотна — строго вдоль древка
+        const zAx122 = new THREE.Vector3().crossVectors(fly122, poleDir122).normalize();
+        const xAx122 = new THREE.Vector3().crossVectors(poleDir122, zAx122).normalize();
+        clothMesh122.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(xAx122, poleDir122.clone(), zAx122)); }
+      clothMesh122.frustumCulled = false; clothMesh122.renderOrder = 4; clothMesh122.name = 'heroFlagCloth';
+      flagGroup122.add(clothMesh122);
+    }
+  } catch (e) { flagGroup122 = null; flagClothMat122 = null; }
+
+  // ---------- ЯЗЫКИ ПЛАМЕНИ ИЗ ГЛАЗ v7.4: латhe-капли по направлению взгляда, аним. длина/изгиб/мерцание ----------
+  let flameMesh = null, flameMat122 = null, flameGeoCrowd122 = null;
+  try {
+    const FL122 = 0.16;
+    const prof122 = [[0.0012, 0], [0.010, 0.012], [0.0175, 0.038], [0.0145, 0.072], [0.0085, 0.105], [0.0032, 0.132], [0.0006, 0.152]];
+    const oneFlame122 = new THREE.LatheGeometry(prof122.map(p => new THREE.Vector2(p[0], p[1])), 10);
+    {
+      const fp122 = oneFlame122.attributes.position, ft122 = new Float32Array(fp122.count);
+      for (let i = 0; i < fp122.count; i++) ft122[i] = Math.min(1, Math.max(0, fp122.getY(i) / FL122));
+      oneFlame122.setAttribute('aFlameT', new THREE.BufferAttribute(ft122, 1));
+    }
+    const parts122 = [];
+    [-1, 1].forEach((s, ei) => {
+      const g122 = oneFlame122.clone();
+      const n122 = g122.attributes.position.count;
+      const dir122 = new THREE.Vector3(s * 0.10, 0.42, 1).normalize();
+      dir122.applyAxisAngle(new THREE.Vector3(0, 1, 0), HEAD_YAW122);
+      dir122.applyAxisAngle(new THREE.Vector3(1, 0, 0), HEAD_PITCH122);
+      const pos122 = hyr(s * 0.032, 1.674, 0.074);
+      const quat122 = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir122);
+      g122.applyMatrix4(new THREE.Matrix4().compose(pos122, quat122, new THREE.Vector3(1, 1, 1)));
+      g122.setAttribute('aFlameSeed', new THREE.Float32BufferAttribute(new Float32Array(n122).fill(ei), 1));
+      g122.setAttribute('aSeed', new THREE.Float32BufferAttribute(new Float32Array(n122).fill(SEED122), 1));
+      { const fb122 = new Float32Array(n122 * 3), fd122 = new Float32Array(n122 * 3);
+        for (let i = 0; i < n122; i++) { fb122[i * 3] = pos122.x; fb122[i * 3 + 1] = pos122.y; fb122[i * 3 + 2] = pos122.z; fd122[i * 3] = dir122.x; fd122[i * 3 + 1] = dir122.y; fd122[i * 3 + 2] = dir122.z; }
+        g122.setAttribute('aFlameBase', new THREE.BufferAttribute(fb122, 3));
+        g122.setAttribute('aFlameDir', new THREE.BufferAttribute(fd122, 3)); }
+      parts122.push(g122);
+    });
+    const mergedFlame122 = new THREE.BufferGeometry();
+    {
+      const attrs122 = ['position', 'normal', 'uv', 'aFlameT', 'aFlameSeed', 'aSeed', 'aFlameBase', 'aFlameDir'];
+      const arrays122 = {}; attrs122.forEach(a => arrays122[a] = []);
+      const idx122 = []; let off122 = 0;
+      parts122.forEach(g122 => {
+        attrs122.forEach(a => { const arr = g122.attributes[a].array; for (let i = 0; i < arr.length; i++) arrays122[a].push(arr[i]); });
+        const ia122 = g122.index.array; for (let i = 0; i < ia122.length; i++) idx122.push(ia122[i] + off122);
+        off122 += g122.attributes.position.count;
+      });
+      const sz122 = { position: 3, normal: 3, uv: 2, aFlameT: 1, aFlameSeed: 1, aSeed: 1, aFlameBase: 3, aFlameDir: 3 };
+      attrs122.forEach(a => mergedFlame122.setAttribute(a, new THREE.Float32BufferAttribute(arrays122[a], sz122[a])));
+      mergedFlame122.setIndex(idx122);
+      mergedFlame122.computeBoundingBox(); mergedFlame122.computeBoundingSphere();
+    }
+    const flameVert122 = [
+      'attribute float aFlameT; attribute float aFlameSeed; attribute float aSeed;',
+      'attribute vec3 aFlameBase; attribute vec3 aFlameDir;',
+      'uniform float uTime; uniform float uKick; uniform float uFlameIntensity;',
+      'varying float vT122; varying float vFlick122; varying vec3 vNorm122; varying vec3 vView122;',
+      'void main(){',
+      '  vT122 = aFlameT;',
+      '  float ph122 = uTime * 15.0 + aSeed * 18.85 + aFlameSeed * 21.0;',
+      '  float lenS122 = 0.82 + 0.22 * sin(ph122) + 0.10 * sin(ph122 * 2.7 + 1.3) + 0.38 * clamp(uKick, 0.0, 1.0) + 0.25 * clamp(uFlameIntensity, 0.0, 1.0);',
+      '  vFlick122 = clamp(lenS122, 0.45, 1.9);',
+      '  vec3 p122 = position;',
+      '  float heroH122 = clamp(position.y / 1.80, 0.0, 1.0);', // v7.4: тот же sway/headbang, что у кости, — пламя сидит в глазницах
+      '  float heroPh122 = aSeed * 6.28318;',
+      '  p122.y -= uKick * 0.18 * smoothstep(0.10, 0.45, heroH122);',
+      '  p122.z += uKick * 0.16 * pow(heroH122, 1.6);',
+      '  p122.x += sin(uTime * 0.9 + heroPh122) * 0.006 * smoothstep(0.3, 1.0, heroH122);',
+      '  p122.z += sin(uTime * 0.7 + heroPh122 * 1.3) * 0.004 * heroH122;',
+      '  float along122 = dot(position - aFlameBase, aFlameDir);',
+      '  p122 += aFlameDir * (along122 * (lenS122 - 1.0));', // длина языка от базы глаза
+      '  float bend122 = aFlameT * aFlameT;',
+      '  p122.x += sin(uTime * 11.0 + ph122 * 0.7 + aFlameT * 7.0) * 0.016 * bend122;', // изгиб кончика
+      '  p122.z += cos(uTime * 9.0 + ph122 * 0.6 + aFlameT * 6.0) * 0.011 * bend122;',
+      '  #ifdef USE_INSTANCING',
+      '    vec4 wp122 = modelMatrix * instanceMatrix * vec4(p122, 1.0);',
+      '  #else',
+      '    vec4 wp122 = modelMatrix * vec4(p122, 1.0);',
+      '  #endif',
+      '  vNorm122 = normalize(mat3(modelMatrix) * normal);',
+      '  vec4 mv122 = viewMatrix * wp122;',
+      '  vView122 = -mv122.xyz;',
+      '  gl_Position = projectionMatrix * mv122;',
+      '}'
+    ].join('\n');
+    const flameFrag122 = [
+      'uniform float uTime; uniform float uKick; uniform float uFlameIntensity;',
+      'varying float vT122; varying float vFlick122; varying vec3 vNorm122; varying vec3 vView122;',
+      'void main(){',
+      '  float core122 = pow(clamp(1.0 - vT122, 0.0, 1.0), 1.35);',
+      '  vec3 col122 = mix(vec3(1.0, 0.82, 0.38), vec3(1.0, 0.42, 0.07), smoothstep(0.0, 0.55, vT122));',
+      '  col122 = mix(col122, vec3(0.85, 0.10, 0.02), smoothstep(0.5, 1.0, vT122));',
+      '  float soft122 = pow(abs(dot(normalize(vNorm122), normalize(vView122))), 0.65);',
+      '  float a122 = core122 * (0.35 + 0.65 * soft122) * clamp(vFlick122, 0.0, 1.6);',
+      '  gl_FragColor = vec4(col122 * (0.75 + 0.9 * vFlick122), a122);',
+      '  #include <tonemapping_fragment>',
+      '  #include <colorspace_fragment>',
+      '}'
+    ].join('\n');
+    flameMat122 = new THREE.ShaderMaterial({ uniforms: { uTime: U122.uTime, uKick: U122.uKick, uSnare: U122.uSnare, uFlameIntensity: U122.uFlameIntensity }, vertexShader: flameVert122, fragmentShader: flameFrag122, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide });
+    flameMesh = new THREE.Mesh(mergedFlame122, flameMat122);
+    flameMesh.renderOrder = 9; flameMesh.frustumCulled = false; flameMesh.name = 'heroEyeFlames';
+    flameGeoCrowd122 = mergedFlame122.clone();
+  } catch (e) { flameMesh = null; flameMat122 = null; flameGeoCrowd122 = null; }
+
   // ---------- ТЛЕЮЩИЕ ИСКРЫ: 20 точек 0.015м от плеч/черепа вверх ----------
   let emberPts = null, emberMat122 = null;
   try {
@@ -2856,6 +3058,8 @@ function buildHeroSkeleton122(hp) {
   group.name = 'heroSkeletonGroup';
   group.add(mesh);
   if (signMesh) group.add(signMesh);
+  if (flameMesh) group.add(flameMesh);
+  if (flagGroup122) group.add(flagGroup122);
   if (emberPts) group.add(emberPts);
   if (shadowMesh) group.add(shadowMesh);
   if (reflectMesh) group.add(reflectMesh);
@@ -2863,7 +3067,7 @@ function buildHeroSkeleton122(hp) {
   const bb = geo.boundingBox;
   return {
     group, mesh, signMesh, embers: emberPts, emberMat: emberMat122, shadowMesh, reflectMesh,
-    material: boneMat122, signMaterial: signMat122, uniforms: U122, boneMaps: heroBoneMaps122, // v6 PBR
+    material: boneMat122, signMaterial: signMat122, uniforms: U122, boneMaps: heroBoneMaps122, flameMesh, flameMat: flameMat122, flameGeoCrowd: flameGeoCrowd122, flagGroup: flagGroup122, flagClothMat: flagClothMat122, // v6 PBR
     info: {
       tris: tris122,
       height: bb ? +((bb.max.y - bb.min.y)).toFixed(3) : 0, // v7: bbox без скейла (поднятая кисть выше анатомической высоты)
@@ -4872,7 +5076,8 @@ function buildHeroSkeleton122(hp) {
       }
     })();
     try { // патч122 v3: heroSkeleton на фронт-ряду у красной дорожки — инспекционная точка перед батч-инстансингом в толпу
-      heroSkeleton122 = buildHeroSkeleton122({ makeCanvas, canvasTex });
+      const flagTex122 = new THREE.TextureLoader().load('media/posolosop/posoloson_backdrop.png'); flagTex122.colorSpace = THREE.SRGBColorSpace; flagTex122.anisotropy = 8; // v7.5 флаг владельца (как flagTex93)
+      heroSkeleton122 = buildHeroSkeleton122({ makeCanvas, canvasTex, flagTexture: flagTex122 });
       const frontRowZ122 = 160.15;
       heroSkeleton122.group.position.set(axisX + 1.6, 0, frontRowZ122);
       heroSkeleton122.group.rotation.y = 0; // лицом к сцене (+Z)
@@ -5002,6 +5207,17 @@ function buildHeroSkeleton122(hp) {
           signCrowd122.renderOrder = 6; signCrowd122.name = 'heroSignCrowd122';
           cityGroup.add(signCrowd122);
         }
+        try { // v7.4: языки пламени из глаз на всех инстансах толпы (тот же instanceMatrix + seed)
+          if (heroSkeleton122.flameGeoCrowd && heroSkeleton122.flameMat) {
+            const flameGeoCrowd122 = heroSkeleton122.flameGeoCrowd.clone();
+            flameGeoCrowd122.setAttribute('aSeed', new THREE.InstancedBufferAttribute(seedArr122, 1));
+            const flameCrowd122 = new THREE.InstancedMesh(flameGeoCrowd122, heroSkeleton122.flameMat, persons.length);
+            flameCrowd122.instanceMatrix = ghostMesh.instanceMatrix;
+            flameCrowd122.frustumCulled = false; flameCrowd122.castShadow = false; flameCrowd122.receiveShadow = false;
+            flameCrowd122.renderOrder = 7; flameCrowd122.name = 'heroEyeFlameCrowd122';
+            cityGroup.add(flameCrowd122);
+          }
+        } catch (e) {}
         ghostMesh.visible = false;
         window.__heroCrowd122 = { count: persons.length, lodTris: Math.round(lodGeo122.index.count / 3), lodVerts: lodGeo122.attributes.position.count };
         window.__heroCrowdMesh122 = heroCrowd122;
@@ -7189,6 +7405,7 @@ function updateClubLights(t) { // патч47: клубный свет в бит 
       updateBeatAudio(dt); // патч38: анализатор битов в каждый кадр
       updateCrowd();
       renderFrame();
+      if (!loop._ldHidden) { loop._ldHidden = true; try { const ld = document.getElementById('gal-loader'); if (ld) ld.classList.add('done'); window.__galReady = true; } catch (e) {} } // патч122 v7.7: лоадер снят после первого кадра
     }
   }
 
@@ -7435,6 +7652,7 @@ function updateClubLights(t) { // патч47: клубный свет в бит 
       console.error('WebGL/Three.js недоступен, показан fallback:', err);
       const n = document.getElementById('gal-nogl');
       if (n) n.hidden = false;
+      const ld2 = document.getElementById('gal-loader'); if (ld2) ld2.classList.add('done');
     });
   }
   let tries = 0;
