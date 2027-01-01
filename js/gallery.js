@@ -650,14 +650,14 @@
       roughness: roughness, metalness: metalness, envMapIntensity: envInt, side: THREE.DoubleSide,
     });
     m.onBeforeCompile = sh => {
-sh.uniforms.uMapLight = { value: surfLight }; sh.uniforms.stagePositions=concertRig().positions;sh.uniforms.stageFire=concertRig().jets;
+sh.uniforms.uMapLight = { value: surfLight }; sh.uniforms.stagePositions=concertRig().positions;sh.uniforms.stageFire=concertRig().jets; sh.uniforms.floorA=touringRig().a;sh.uniforms.floorB=touringRig().b;sh.uniforms.floorPhase=touringRig().floorPhase;
       sh.vertexShader = 'varying vec3 vStonePos; attribute float aZone;\nattribute float aCity;\nvarying float vZone;\nvarying float vCity;\nvarying float vWorldY;\n' + sh.vertexShader.replace(
         '#include <begin_vertex>', '#include <begin_vertex>\n vStonePos=transformed; vZone = aZone;\n vCity = aCity;\n vWorldY = transformed.y;');
-sh.fragmentShader = 'uniform vec4 stagePositions,stageFire; varying vec3 vStonePos; float hallBlend=0.,hallRough=0.; uniform sampler2D uMapLight;\nvarying float vZone;\nvarying float vCity;\nvarying float vWorldY;\nfloat gFloorMask = 0.0; float wetStone = 0.0;\n' + sh.fragmentShader.replace(
+sh.fragmentShader = 'uniform vec3 floorA,floorB;uniform float floorPhase;uniform vec4 stagePositions,stageFire; varying vec3 vStonePos; float hallBlend=0.,hallRough=0.; uniform sampler2D uMapLight;\nvarying float vZone;\nvarying float vCity;\nvarying float vWorldY;\nfloat gFloorMask = 0.0; float wetStone = 0.0;\n' + sh.fragmentShader.replace(
         '#include <map_fragment>',
         "#ifdef USE_MAP\n vec4 darkS = texture2D( map, vMapUv );\n vec4 lightS = texture2D( uMapLight, vMapUv );\n vec4 baseS = mix( darkS, lightS, vZone );\n float floorMask = 1.0 - smoothstep(0.05, 0.7, vWorldY);\n gFloorMask = floorMask;\n vec2 patchUV = mat2(0.8,0.6,-0.6,0.8)*vMapUv;\n float pools = texture2D(map, patchUV*0.43).r + 0.38*texture2D(map,patchUV*1.72).r;\n wetStone = floorMask * smoothstep(0.02,0.22,pools) * max(vCity,1.0-vZone);\n vec3 cityCol = baseS.rgb * vec3(0.40, 0.46, 0.55);\n cityCol = mix(cityCol, vec3(0.05, 0.055, 0.065) * (0.7 + 0.6 * lightS.g), floorMask * 0.85);\n vec3 caveStone=mix(baseS.rgb,cityCol,vCity)*(1.0-.18*wetStone);\n hallBlend=smoothstep(.002,.13,vCity);\n vec2 tile=vStonePos.xz*vec2(.64,.95);\n tile.x+=.5*mod(floor(tile.y),2.);\n vec2 edgeDist=abs(fract(tile)-.5);\n float border=.5-max(edgeDist.x,edgeDist.y);\n float aa=max(.001,fwidth(border));\n float grout=1.-smoothstep(.002-aa,.007+aa,border);\n float block=fract(sin(dot(floor(tile),vec2(57.13,71.79)))*2173.26);\n vec3 fine=texture2D(uMapLight,vMapUv*4.8).rgb;\n float grain=clamp(.45+(fine.r-.42)*1.1+(lightS.g-.4)*.68+darkS.r*.81,.04,1.);\n vec3 graphite=mix(vec3(.006,.008,.012),vec3(.051,.059,.071),grain);\n graphite*=.72+.44*block;\n graphite*=1.-.72*grout;\n graphite+=vec3(.013)*exp(-border*64.)*(1.-grout);\n vec3 wall=mix(vec3(.007,.009,.014),vec3(.048,.055,.068),grain);\n diffuseColor.rgb*=mix(caveStone,mix(wall,graphite,floorMask),hallBlend);\n hallRough=mix(.88,.81-.31*grain+.15*grout,floorMask);\n#endif").replace(
         '#include <roughnessmap_fragment>',
-"#include <roughnessmap_fragment>\n roughnessFactor=mix(roughnessFactor,mix(.39,.155,wetStone),max(vCity,(1.-vZone)*.9)*gFloorMask); roughnessFactor=mix(roughnessFactor,hallRough,hallBlend);").replace("#include <opaque_fragment>","if(hallBlend>.01){vec4 dx=stagePositions-vec4(vStonePos.x);vec4 weights=1./(1.+dx*dx*1.35+.095*pow(abs(vStonePos.z-90.1),2.));float spill=dot(weights,stageFire*stageFire);outgoingLight+=vec3(.16,.038,.006)*spill*gFloorMask*(1.-.75*hallRough)*hallBlend;} float hallPeak=max(max(outgoingLight.r,outgoingLight.g),outgoingLight.b); outgoingLight*=mix(1.,.84/(1.+5.6*hallPeak),hallBlend);\n#include <opaque_fragment>");
+"#include <roughnessmap_fragment>\n roughnessFactor=mix(roughnessFactor,mix(.39,.155,wetStone),max(vCity,(1.-vZone)*.9)*gFloorMask); roughnessFactor=mix(roughnessFactor,hallRough,hallBlend);").replace("#include <opaque_fragment>","if(hallBlend>.01){vec4 dx=stagePositions-vec4(vStonePos.x);vec4 weights=1./(1.+dx*dx*1.35+.095*pow(abs(vStonePos.z-90.1),2.));float spill=dot(weights,stageFire*stageFire);outgoingLight+=vec3(.16,.038,.006)*spill*gFloorMask*(1.-.75*hallRough)*hallBlend;} if(gFloorMask>.1 && vStonePos.z>71. && vStonePos.z<90.){ vec2 p=vStonePos.xz-vec2(stagePositions.x+7.65,80.8); float r=length(p),t=floorPhase*.081; vec2 z=p*.19; float f=0.; for(int i=0;i<4;i++){ z=mat2(.8,.6,-.6,.8)*z; z=abs(z)*1.71-vec2(.82+.24*sin(t),.67+.26*cos(t*.81)); f+=sin(z.x*2.+t)*cos(z.y*2.-t)*(.5/(1.+float(i))); } float vein=.5+.5*cos(f*10.+r*1.72-t*3.1); float shape=smoothstep(.71,.99,vein)*.64+.24*vein; float edge=(1.-smoothstep(6.,12.,r))*smoothstep(71.,75.,vStonePos.z)*(1.-smoothstep(86.,90.,vStonePos.z)); float cycle=mod(floorPhase,32.); float lift=smoothstep(0.,20.,cycle)*(1.-smoothstep(26.,32.,cycle)); vec3 silk=mix(floorA,floorB,.5+.5*sin(f*4.+t+r*.4)); outgoingLight+=silk*edge*(.012+shape*(.074+.15*lift))*(1.-hallRough*.64); }float hallPeak=max(max(outgoingLight.r,outgoingLight.g),outgoingLight.b); outgoingLight*=mix(1.,.84/(1.+5.6*hallPeak),hallBlend);\n#include <opaque_fragment>");
       m.userData.shader = sh;
     };
     m.customProgramCacheKey = () => 'basalt-tiles-v2';
@@ -1759,7 +1759,7 @@ sh.fragmentShader = 'uniform vec4 stagePositions,stageFire; varying vec3 vStoneP
               col += vec3(0.5, 0.58, 0.7) * pow(max(dot(vDir, mDir), 0.0), 160.0) * 0.16 * nightF + vec3(0.30, 0.36, 0.48) * pow(max(dot(vDir, mDir), 0.0), 8.0) * 0.035 * nightF;
             }
           }
-          gl_FragColor = vec4(col, 1.0);
+col=mix(col,vec3(.004,.006,.013),smoothstep(70.,78.,cameraPosition.z)*(1.-smoothstep(101.,114.,cameraPosition.z)));gl_FragColor=vec4(col,1.);
         }`,
       side: THREE.BackSide, depthWrite: false,
     });
@@ -3336,8 +3336,8 @@ function buildHeroSkeleton122(hp) {
       ctx.lineWidth=.5+random();ctx.strokeStyle='rgba(43,38,0,0.42)';ctx.stroke();
     }
     const map=new THREE.CanvasTexture(cv);map.wrapS=map.wrapT=THREE.RepeatWrapping;
-const material=new THREE.ShaderMaterial({uniforms:{stageFire:concertRig().jets,stagePositions:concertRig().positions,filmTime:{value:0},patina:{value:map},pulse:{value:0},fire:{value:0}},side:THREE.DoubleSide,
-vertexShader:"attribute float mineral;\nvarying vec3 vLocal,vSurface,vNormalW,vPoint;\nvarying float vBone;\nvoid main(){\n  vec4 wp=modelMatrix*instanceMatrix*vec4(position,1.);\n  vPoint=wp.xyz;\n  vLocal=position;vSurface=normal;\n  vNormalW=normalize(mat3(modelMatrix)*mat3(instanceMatrix)*normal);\n  vBone=mineral;\n  gl_Position=projectionMatrix*viewMatrix*wp;\n}",fragmentShader:"uniform sampler2D patina;\nuniform vec4 stagePositions,stageFire; uniform float pulse, fire, filmTime;\nvarying vec3 vLocal,vSurface,vNormalW,vPoint;\nvarying float vBone;\nvoid main(){\n  vec3 n=normalize(vNormalW)*(gl_FrontFacing?1.:-1.);\n  vec3 viewDir=normalize(cameraPosition-vPoint);\n  vec3 weights=pow(abs(vSurface),vec3(3.));\n  weights/=max(dot(weights,vec3(1.)),.001);\n  vec3 q=vLocal*5.2;\n  vec3 detail=texture2D(patina,q.xy).rgb*weights.z+texture2D(patina,q.yz).rgb*weights.x+texture2D(patina,q.zx).rgb*weights.y;\n  vec3 alabaster=mix(vec3(.255,.205,.152),vec3(.80,.78,.70),detail.r);\n  alabaster*=mix(.48,1.05,detail.g);\n  float occlusion=clamp(vBone,0.,1.15);\n  float facing=max(dot(n,viewDir),0.);\n  float rim=pow(1.-facing,3.);\n  vec3 key=normalize(vec3(-.48,.88,-.36));\n  vec3 back=normalize(vec3(.32,.54,.91));\n  float a=max(dot(n,key),0.),b=max(dot(n,back),0.);\n  vec3 cold=vec3(.48,.66,1.);\n  vec3 hot=vec3(1.,.21,.055);\n  float stage=.55+.47*pulse+.24*fire;\n  vec3 indirect=mix(vec3(.045,.033,.036),vec3(.225,.247,.305),clamp(.5+.5*n.y,0.,1.));\n  alabaster*=.88+.20*detail.g;vec3 c=alabaster*occlusion*(indirect+cold*a*.64+hot*b*stage*.41);\n  c+=occlusion*(.22*cold*pow(max(dot(n,normalize(key+viewDir)),0.),20.)+rim*(.30*cold+.37*hot*b*stage));\n  for(int i=0;i<4;i++){vec3 ray=vec3(stagePositions[i],2.7,90.1)-vPoint;float lux=stageFire[i]*stageFire[i]*26./(5.+dot(ray,ray));c+=occlusion*vec3(1.,.276,.043)*lux*(alabaster*max(0.,dot(n,normalize(ray)))+.26*rim);} if(vBone<0.)c=vec3(1.,.14,.012)*(1.6+pulse*1.35)+vec3(1.,.65,.21)*pow(facing,4.);\n  float dist=length(cameraPosition-vPoint); c*=mix(1.,.51,smoothstep(3.,11.,abs(vPoint.x-1.1)));\n  c=mix(c,vec3(.035,.025,.032),.42*smoothstep(9.,31.,dist));\n  gl_FragColor=vec4(c,1.);\n  #include <tonemapping_fragment>\n  #include <colorspace_fragment>\n float dust=fract(52.982*fract(dot(gl_FragCoord.xy+floor(filmTime*22.)*vec2(3.1,7.7),vec2(.06711056,.00583715))))-.5;\n gl_FragColor.rgb+=vec3(dust*.046)*smoothstep(.012,.19,max(gl_FragColor.r,gl_FragColor.b));\n}"});
+const material=new THREE.ShaderMaterial({uniforms:{aura:{value:new THREE.Vector4()},strikePoint:{value:new THREE.Vector3()},tourA:touringRig().a,tourB:touringRig().b,stageFire:concertRig().jets,stagePositions:concertRig().positions,filmTime:{value:0},patina:{value:map},pulse:{value:0},fire:{value:0}},side:THREE.DoubleSide,
+vertexShader:"attribute float mineral;\nvarying vec3 vLocal,vSurface,vNormalW,vPoint;\nvarying float vBone;\nvoid main(){\n  vec4 wp=modelMatrix*instanceMatrix*vec4(position,1.);\n  vPoint=wp.xyz;\n  vLocal=position;vSurface=normal;\n  vNormalW=normalize(mat3(modelMatrix)*mat3(instanceMatrix)*normal);\n  vBone=mineral;\n  gl_Position=projectionMatrix*viewMatrix*wp;\n}",fragmentShader:"uniform sampler2D patina;\nuniform vec4 stagePositions,stageFire; uniform vec4 aura;uniform vec3 strikePoint;uniform vec3 tourA,tourB;uniform float pulse, fire, filmTime;\nvarying vec3 vLocal,vSurface,vNormalW,vPoint;\nvarying float vBone;\nvoid main(){\n  vec3 n=normalize(vNormalW)*(gl_FrontFacing?1.:-1.);\n  vec3 viewDir=normalize(cameraPosition-vPoint);\n  vec3 weights=pow(abs(vSurface),vec3(3.));\n  weights/=max(dot(weights,vec3(1.)),.001);\n  vec3 q=vLocal*5.2;\n  vec3 detail=texture2D(patina,q.xy).rgb*weights.z+texture2D(patina,q.yz).rgb*weights.x+texture2D(patina,q.zx).rgb*weights.y;\n  vec3 alabaster=mix(vec3(.255,.205,.152),vec3(.80,.78,.70),detail.r);\n  alabaster*=mix(.48,1.05,detail.g);\n  float occlusion=clamp(vBone,0.,1.15);\n  float facing=max(dot(n,viewDir),0.);\n  float rim=pow(1.-facing,3.);\n  vec3 key=normalize(vec3(-.48,.88,-.36));\n  vec3 back=normalize(vec3(.32,.54,.91));\n  float a=max(dot(n,key),0.),b=max(dot(n,back),0.);\n  vec3 cold=mix(vec3(.48,.66,1.),tourA,.50);\n  vec3 hot=mix(vec3(1.,.21,.055),tourB,.80);\n  float stage=.55+.47*pulse+.24*fire;\n  vec3 indirect=mix(vec3(.045,.033,.036),vec3(.225,.247,.305),clamp(.5+.5*n.y,0.,1.));\n  alabaster*=.88+.20*detail.g;vec3 c=alabaster*occlusion*(indirect+cold*a*.64+hot*b*stage*.41);\n  c+=occlusion*(.22*cold*pow(max(dot(n,normalize(key+viewDir)),0.),20.)+rim*(.30*cold+.37*hot*b*stage));\n  for(int i=0;i<4;i++){vec3 ray=vec3(stagePositions[i],2.7,90.1)-vPoint;float lux=stageFire[i]*stageFire[i]*26./(5.+dot(ray,ray));c+=occlusion*vec3(1.,.276,.043)*lux*(alabaster*max(0.,dot(n,normalize(ray)))+.26*rim);} if(vBone<0.)c=vec3(1.,.14,.012)*(1.6+pulse*1.35)+vec3(1.,.65,.21)*pow(facing,4.);\n  float dist=length(cameraPosition-vPoint); c*=mix(1.,.51,smoothstep(3.,11.,abs(vPoint.x-1.1)));\n  c=mix(c,vec3(.035,.025,.032),.42*smoothstep(9.,31.,dist));\n  float ringDistance=abs(length(vPoint.xz-aura.xy)-3.23); c+=mix(tourA,vec3(.11,.87,1.),.61)*aura.z*(.18+.78*rim)*exp(-1.18*ringDistance); c+=vec3(.48,.75,1.)*aura.w*2.7/(1.+dot(vPoint-strikePoint,vPoint-strikePoint)); gl_FragColor=vec4(c,1.);\n  #include <tonemapping_fragment>\n  #include <colorspace_fragment>\n float dust=fract(52.982*fract(dot(gl_FragCoord.xy+floor(filmTime*22.)*vec2(3.1,7.7),vec2(.06711056,.00583715))))-.5;\n gl_FragColor.rgb+=vec3(dust*.046)*smoothstep(.012,.19,max(gl_FragColor.r,gl_FragColor.b));\n}"});
     const levels=[];
     for(let level=0;level<3;level++){
       const meshes={};
@@ -3352,13 +3352,104 @@ vertexShader:"attribute float mineral;\nvarying vec3 vLocal,vSurface,vNormalW,vP
     if(glowMesh)glowMesh.visible=false;
     const stats={count:crowdPersons.length,visible:0,levels:[0,0,0]};
     window.__heroCrowd122=stats;
-    return {levels,material,stats};
+return {levels,material,stats,spirit:spiritCircle()};
   }
 
+function spiritCircle(){
+    const root=new THREE.Group(),cx=sectionAt(160).cx,cz=80.8;
+    cityGroup.add(root);
+    const coat=new THREE.Group(),crown=new THREE.Group();
+    root.add(coat,crown);coat.matrixAutoUpdate=crown.matrixAutoUpdate=false;
+    const gold=new THREE.MeshStandardMaterial({color:0xb88642,metalness:.65,roughness:.34,emissive:0x45261a});
+    const robe=new THREE.MeshStandardMaterial({color:0x2a132e,roughness:.75,side:THREE.DoubleSide});
+    const jade=new THREE.MeshStandardMaterial({color:0x69f5e1,emissive:0x116c71});
+    function wear(obj,geo,mat,x,y,z,rz=0){
+      const o=new THREE.Mesh(geo,mat);o.position.set(x,y,z);o.rotation.z=rz;obj.add(o);return o;
+    }
+    wear(coat,new THREE.CylinderGeometry(.206,.146,.18,22,1,true),robe,0,.305,0);
+    wear(coat,new THREE.CylinderGeometry(.139,.225,.33,24,1,true),robe,0,-.17,0);
+    for(const y of [.39,.232,-.014,-.32])wear(coat,new THREE.TorusGeometry(y>.3?.207:y<-.2?.223:.151,.009,8,36),gold,0,y,0).rotation.x=Math.PI/2;
+    for(const side of [-1,1]){
+      wear(coat,new THREE.SphereGeometry(.104,16,10),gold,side*.18,.36,0).scale.set(1,.54,1);
+      const points=[[.066,.15,0],[.15,.236,0],[.211,.375,-.035],[.195,.484,-.06]].map(([x,y,z])=>new THREE.Vector3(x*side,y,z));
+      wear(crown,new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points),14,.016,8),gold,0,0,0);
+      for(let j=0;j<4;j++)wear(crown,new THREE.ConeGeometry(.033,.26+.036*j,8),j%2?jade:robe,side*(.04+.04*j),.245+.02*j,-.08,-side*(.16+.17*j)).scale.z=.39;
+    }
+    wear(crown,new THREE.CylinderGeometry(.119,.123,.039,32),gold,0,.138,0);
+    wear(crown,new THREE.OctahedronGeometry(.042),jade,0,.149,.123);
+    wear(coat,new THREE.OctahedronGeometry(.054),jade,0,.265,.182);
+    const cv=makeCanvas(128,128),c=cv.getContext('2d'),g=c.createRadialGradient(64,64,0,64,64,64);
+    g.addColorStop(0,'white');g.addColorStop(.24,'rgba(255,255,255,.52)');g.addColorStop(1,'rgba(255,255,255,0)');c.fillStyle=g;c.fillRect(0,0,128,128);
+    const soft=new THREE.CanvasTexture(cv);
+    const N=32,pos=new THREE.BufferAttribute(new Float32Array(54*N*3),3),color=new THREE.BufferAttribute(new Float32Array(54*N*3),3);
+    const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',pos);geometry.setAttribute('color',color);
+    const dust=new THREE.Points(geometry,new THREE.PointsMaterial({map:soft,size:.185,transparent:true,vertexColors:true,depthWrite:false,blending:THREE.AdditiveBlending}));
+    dust.frustumCulled=false;root.add(dust);
+    const storm=new THREE.Group();root.add(storm);
+    const vapor=new THREE.SpriteMaterial({map:soft,color:0x627399,transparent:true,depthWrite:false,opacity:.2});
+    for(let i=0;i<17;i++){
+      const cloud=new THREE.Sprite(vapor),a=i*2.4;
+      cloud.position.set(cx+Math.sin(a)*2.6,6.6+.47*Math.cos(i),cz+Math.cos(a)*2.6);cloud.scale.set(5,2.1,1);storm.add(cloud);
+    }
+    const rainPos=new THREE.BufferAttribute(new Float32Array(230*6),3),rainGeo=new THREE.BufferGeometry();
+    rainGeo.setAttribute('position',rainPos);
+    const rain=new THREE.LineSegments(rainGeo,new THREE.LineBasicMaterial({color:0x8dbfee,transparent:true,opacity:.23,depthWrite:false,blending:THREE.AdditiveBlending}));
+    rain.frustumCulled=false;storm.add(rain);
+    const flash=new THREE.MeshBasicMaterial({color:0xe2faff,transparent:true,depthWrite:false,blending:THREE.AdditiveBlending});
+    const bolt=new THREE.Group();storm.add(bolt);
+    const halo=new THREE.Sprite(new THREE.SpriteMaterial({map:soft,transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,color:0x66ccff}));
+    halo.scale.setScalar(3.4);bolt.add(halo);
+    const seed=Math.floor(Math.random()*177);
+    let last=-1,chosen=0,charge=0,cycle=0,light=0,lastTime=-5;
+    const target=new THREE.Vector3(),tint=new THREE.Color();
+    return {coat,crown,begin(t,g,mat){
+      cycle=g.phase%32;const turn=Math.floor(g.phase/32);
+      charge=sstep(0,20,cycle)*(1-sstep(26,32,cycle));
+      const b=cycle-24;
+      light=sstep(-.12,.08,b)*(1-sstep(.12,1.3,b));
+      if(turn!==last){last=turn;chosen=(seed+turn*7+Math.floor(4*Math.sin(turn*73)))%18;}
+      const rainStrength=sstep(17,23,cycle)*(1-sstep(25,31,cycle));
+      storm.visible=rainStrength>.01;vapor.opacity=.27*rainStrength;rain.material.opacity=.26*rainStrength;
+      if(storm.visible)for(let i=0;i<230;i++){
+        const a=i*2.4,r=4*Math.sqrt((i+.5)/230),x=cx+r*Math.cos(a),z=cz+r*Math.sin(a),y=6.5*((i*.618+t*(.92+.19*Math.sin(i)))%1);
+        rainPos.setXYZ(2*i,x,y,z);rainPos.setXYZ(2*i+1,x+.023,y+.19,z);rainPos.needsUpdate=true;
+      }
+      bolt.visible=light>.001;flash.opacity=light;halo.material.opacity=light;
+      this.charge=charge;this.light=light;this.chosen=chosen;
+      const n=chosen*Math.PI/9+g.phase*Math.PI/24;
+      target.set(cx+3.23*Math.sin(n),1.6,cz+3.23*Math.cos(n));
+      if(bolt.visible){
+        bolt.position.copy(target);
+        if(bolt.userData.turn!==turn){
+          bolt.userData.turn=turn;
+          for(const o of bolt.children.slice(1)){bolt.remove(o);o.geometry.dispose();}
+          const path=[];
+          for(let j=0;j<=18;j++)path.push(new THREE.Vector3(j?.38*(Math.random()-.5):0,j*.295,j?.46*(Math.random()-.5):0));
+          const strike=(points,w)=>bolt.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points),44,w,6),flash));
+          strike(path,.023);
+          for(const j of [6,11,15])strike([path[j],path[j].clone().add(new THREE.Vector3(.29,-.32,.15)),path[j].clone().add(new THREE.Vector3(.22,-.58,.04)),path[j].clone().add(new THREE.Vector3(.71,-1.03,-.23))],.009);
+        }
+      }
+      mat.uniforms.aura.value.set(cx,cz,charge,light);
+      mat.uniforms.strikePoint.value.copy(target);
+      tint.copy(touringRig().a.value).lerp(touringRig().b.value,.25).lerp(jade.color,.41);
+      this.reset=Math.abs(lastTime-t)>.28;this.lag=1-Math.exp(-Math.max(0,t-lastTime)*49);lastTime=t;
+      pos.needsUpdate=color.needsUpdate=true;
+    },trace(k,m){
+      const v=m.elements;
+      let x=v[12],y=v[13],z=v[14];
+      for(let i=0;i<N;i++){
+        const index=k*N+i,amp=(.06+charge*.79)*(1-i/N)**2*(k>=36?.41:1);
+        if(!this.reset&&i){x=lerp(pos.getX(index),x,this.lag*.68);y=lerp(pos.getY(index),y,this.lag*.68);z=lerp(pos.getZ(index),z,this.lag*.68);}
+        pos.setXYZ(index,x,y,z);color.setXYZ(index,amp*tint.r,amp*tint.g,amp*tint.b);
+      }
+    }};
+  }
   function poseAudience(t){
     if(!audienceRig)return;
     const {levels,material}=audienceRig,g=groove;
-    const state=poseAudience.pool||(poseAudience.pool={
+const spirit=audienceRig.spirit;spirit.begin(t,g,material);
+const state=poseAudience.pool||(poseAudience.pool={
       m:Array.from({length:16},()=>new THREE.Matrix4()),e:new THREE.Euler(),
       v:Array.from({length:10},()=>new THREE.Vector3()), q:new THREE.Quaternion(),up:new THREE.Vector3(0,1,0),
       one:new THREE.Vector3(1,1,1),local:new THREE.Matrix4(),dir:new THREE.Vector3(),cam:new THREE.Vector3()
@@ -3419,7 +3510,10 @@ vertexShader:"attribute float mineral;\nvarying vec3 vLocal,vSurface,vNormalW,vP
       let brace=0,shock=0;
       const ring=p.pit===1,solo=p.pit===2,fight=p.pit===3;
       const theta=p.lane*turnStep+orbit;
-      const dance=g.phase%16,flip=envelope(dance,2,4,11.8,14);
+const dance=(g.phase+32)%32,flip=envelope(dance,2,4,10,12);
+      const struck=ring&&p.lane===spirit.chosen?spirit.light:0;
+      const chant=.5+.5*Math.cos(g.phase*Math.PI*.5-theta*2);
+      const channel=sstep(12,21,dance)*(1-sstep(25,31,dance));
       let punch=0;
       scatter=flight=shard=0;
       if(ring){
@@ -3454,12 +3548,12 @@ vertexShader:"attribute float mineral;\nvarying vec3 vLocal,vSurface,vNormalW,vP
       const counter=Math.sin(ph*.5+p.ph);
       const push=(.3+.7*mood)*music*(.38+.62*(.5+.5*Math.sin(ph*.25+p.ph)));
       const weight=(.039*waveLR*music+.015*counter)*energy;
-      const yaw=ring?theta+Math.PI:fight?p.ry:solo?Math.PI+g.phase*Math.PI*.5+Math.PI*2*sstep(4,11.8,dance)*4:p.ry+energy*(.21*slow*mood+.11*counter+.12*Math.sin(ph*.5+i)*music)-bank*.19*echo;
-      root.makeRotationY(yaw).scale(axis.set(p.sXZ,p.sY,p.sXZ)).setPosition(px,jump,pz);
+const yaw=ring?theta+Math.PI:fight?p.ry:solo?Math.PI+Math.PI*2*(sstep(0,12,dance)*6)+.38*Math.sin(clock*.25):p.ry+energy*(.21*slow*mood+.11*counter+.12*Math.sin(ph*.5+i)*music)-bank*.19*echo;
+root.makeRotationY(yaw).scale(axis.set(p.sXZ,p.sY,p.sXZ)).setPosition(px,jump+.28*struck,pz);
       const y=ring?.875+.028*Math.cos(beat):.925-.047*hold-.076*brace-.067*run-(.057+.058*s)*grooveHit-.014*(1+counter);
       if(solo){
         const roll=Math.PI*flip;
-        const height=.91*Math.max(0,Math.cos(roll))+.75*Math.max(0,-Math.cos(roll))+.55*Math.sin(roll)+.035;
+const height=.91*Math.max(0,Math.cos(roll))+.75*Math.max(0,-Math.cos(roll))+.55*Math.sin(roll)+.035-.085*channel*(1-chant);
         joint(pelvis,root,0,height,0,0,0,roll);
       }else joint(pelvis,root,ring?0:weight,y,0,ring?0:.03,0,ring?0:-.055*waveLR*music);
       put('hips',pelvis);
@@ -3486,14 +3580,16 @@ vertexShader:"attribute float mineral;\nvarying vec3 vLocal,vSurface,vNormalW,vP
         joint(foot,root,ankle.x,ankle.y,ankle.z,0,side*.15);put('foot',foot);
       }
       const torso=leanRun+.075+grooveHit*(style===2?.32:.16)+.055*counter;
-      if(ring||solo){joint(chest,pelvis,0,.16,0);put('chest',chest);}else{      joint(chest,pelvis,0,.16,0,torso,.17*waveLR*music,-.084*waveLR*music);put('chest',chest);}
+if(ring||solo){joint(chest,pelvis,0,.16,0,ring?.19*(1-chant)-struck*.46:-.12*channel,.19*Math.sin(theta+clock*.45)*(ring?1:0),0);put('chest',chest);}else{      joint(chest,pelvis,0,.16,0,torso,.17*waveLR*music,-.084*waveLR*music);put('chest',chest);} if(solo){spirit.coat.matrix.copy(chest);spirit.coat.matrixWorldNeedsUpdate=true;}
       const look=(s-.5)*.8+.41*Math.sin(ph*.27+p.ph)+(style===3?.47*counter:0);
-      joint(head,chest,0,.463,-.036,-.17+.24*music*Math.cos(beat-.66)+.055*counter,look,.085*counter);put('skull',head);
+joint(head,chest,0,.463,-.036,-.17-.52*struck+.24*music*Math.cos(beat-.66)+.055*counter,look,.085*counter);put('skull',head);
+      if(solo){spirit.crown.matrix.copy(head);spirit.crown.matrixWorldNeedsUpdate=true;spirit.crown.visible=flip<.22;}
+      if(ring)spirit.trace(36+p.lane,head);
       joint(turn,head,0,.08,0,.045+.20*push*peak+.12*g.clap);
       joint(jaw,turn,0,-.08,0);put('jaw',jaw);
       for(let side=-1;side<=1;side+=2){
         const holding=side<0&&(carrier||poster);
-        if((solo&&flip>.9)||ring||(!p.pit && style===5 && !carrier && !poster)){
+if((solo&&flip>.9)||(!p.pit && style===5 && !carrier && !poster)){
           const open=(1-Math.pow(.5+.5*Math.cos(beat),3))*music;
           hip.set(side*.201,.373,0);
           if(solo)ankle.set(side*(.409+.045*Math.cos(clock)),.216,.143);
@@ -3540,11 +3636,16 @@ vertexShader:"attribute float mineral;\nvarying vec3 vLocal,vSurface,vNormalW,vP
           }
         }
         lift=Math.min(.79,lift);
-        if(solo){lift=.75+.2*Math.sin(clock+side);forward=lerp(2.2,.22,flip);flex=.82+.48*flip;}
+if(solo){lift=.61+.34*chant;forward=lerp(2.18,.18,Math.max(channel,flip));flex=.67+.32*chant;}
+        if(ring){
+          const sweep=.5+.5*Math.sin(clock*.5-theta*2+side*.47);
+          lift=.28+.58*sweep;forward=lerp(2.42,.09,clamp(.65*chant+.31*channel+.15*sweep+struck,0,1));
+          flex=.38+1.09*(1-sweep);
+        }
         if(fight){const strike=side<0?punch:0;lift=.16;forward=2.24-.67*strike;flex=1.89-1.77*strike;}
         joint(upper,chest,side*.201,.373,0,forward,0,-side*lift);put('upper',upper);
         joint(lower,upper,0,.298,0,-flex*.50,0,side*flex*.87);put('lower',lower);
-        joint(hand,lower,0,.259,0,.19*Math.sin(beat-.35),side*.16,side*.1*counter);
+joint(hand,lower,0,.259,0,.19*Math.sin(beat-.35),side*.16,side*.1*counter); if(ring)spirit.trace(2*p.lane+(side>0?1:0),hand);
         put(holding || style===1?'grasp':(style===3 || (side>0 && style===0))?'horns':'hand',hand);
         if(!holding)continue;
         grip.set(0,.058,.022).applyMatrix4(hand);
@@ -4148,10 +4249,10 @@ vertexShader:"attribute float mineral;\nvarying vec3 vLocal,vSurface,vNormalW,vP
       fbox(S, 16.8, 0.05, 0.04, 0, 1.07, -4.28, new THREE.MeshStandardMaterial({ color: 0x1a0505, emissive: 0xff3a12, emissiveIntensity: 1.4, roughness: 0.4, metalness: 0.2 })); // патч91: recessed crimson LED-трим по верхней кромке
       for (let vi91 = 0; vi91 < 8; vi91++) fbox(S, 0.55, 0.16, 0.03, -7 + vi91 * 2, 0.28, -4.28, deckMat); // патч91: вент-решётки сабвуферов по фронту
       ledScreenMat91 = new THREE.ShaderMaterial({ // патч96: арт оживает внутри себя — радиальный панч эмблемы, curl-феррофлюид по краям, fwidth-рим; ноль внешних оверлеев, пик <=1.45
-        uniforms: { uTex: { value: screenTex }, uArtworkMap: { value: screenTex }, uTime: { value: 0 }, uKick: { value: 0 }, uMid: { value: 0 }, uSnare: { value: 0 } },
+uniforms: { tourA:touringRig().a,tourB:touringRig().b,tourLevel:touringRig().screen, uTex: { value: screenTex }, uArtworkMap: { value: screenTex }, uTime: { value: 0 }, uKick: { value: 0 }, uMid: { value: 0 }, uSnare: { value: 0 } },
         vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
         fragmentShader: `
-          uniform sampler2D uTex; uniform sampler2D uArtworkMap; uniform float uTime, uKick, uMid, uSnare;
+uniform vec3 tourA,tourB;uniform float tourLevel;uniform sampler2D uTex; uniform sampler2D uArtworkMap; uniform float uTime, uKick, uMid, uSnare;
           varying vec2 vUv;
           float hash92(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
           float vnoise(vec2 p){ vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
@@ -4185,7 +4286,10 @@ vertexShader:"attribute float mineral;\nvarying vec3 vLocal,vSurface,vNormalW,vP
             float resolved=1.0-smoothstep(0.22,0.64,max(footprint.x,footprint.y));
             float diode=1.0-smoothstep(0.22,0.49,length(fract(grid)-0.5));
             col *= 1.0+resolved*(diode-0.42)*0.20;
-            gl_FragColor = vec4(col, 1.0);
+vec3 ink=mix(tourA,tourB,smoothstep(.15,.85,vUv.x));
+          float intensity=max(col.r,max(col.g,col.b));
+          col=mix(col,ink*intensity,.86)*tourLevel;
+          gl_FragColor=vec4(col,1.0);
             #include <tonemapping_fragment>
             #include <colorspace_fragment>
           }`,
@@ -4215,11 +4319,11 @@ vertexShader:"attribute float mineral;\nvarying vec3 vLocal,vSurface,vNormalW,vP
         headG91.rotation.order = 'YXZ';
         const can = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.19, 0.42, 10), canMat);
         can.rotation.x = 0.9; headG91.add(can);
-        const lens = new THREE.Mesh(new THREE.CircleGeometry(0.13, 10), lensMat);
+const lens = new THREE.Mesh(new THREE.CircleGeometry(0.13, 10), lensMat.clone()); headG91.userData.lens=lens.material;
         lens.position.set(0, -0.13, -0.18); lens.rotation.x = -0.9; lens.rotation.y = Math.PI; headG91.add(lens);
         const beamGeo91 = new THREE.ConeGeometry(1.15, 15, 18, 1, true);
         beamGeo91.translate(0, -7.5, 0); // апекс в приборе, луч локально -Y; группа наклоняет его к собору
-        const beam91 = new THREE.Mesh(beamGeo91, coneMat);
+const beam91=new THREE.Mesh(beamGeo91,coneMat.clone());headG91.userData.tourBeam=beam91;
         beam91.renderOrder = 8;
         headG91.add(beam91);
         S.add(headG91);
@@ -4866,7 +4970,13 @@ cityGroup.add(perfRimLight); cityGroup.add(perfRimLight.target);
         const angle=Math.atan2(-xx,zz),sideMix=sstep(.54,1.06,Math.abs(angle));
         uvPortrait.setX(i,.5+(angle*(1-sideMix*.16))/(Math.PI*2));
       }
-      uvPortrait.needsUpdate=true;
+uvPortrait.needsUpdate=true;
+      const voiceOpen=performerGrp.userData.voiceOpen={value:0};
+      head.material.onBeforeCompile=shader=>{
+        shader.uniforms.voiceOpen=voiceOpen;
+        shader.vertexShader='uniform float voiceOpen;\n'+shader.vertexShader.replace('#include <begin_vertex>',"#include <begin_vertex>\n float jawMask=(1.-smoothstep(.255,.342,uv.y))*smoothstep(.02,.09,position.z);transformed.y-=.012*voiceOpen*jawMask;transformed.z-=.003*voiceOpen*jawMask;");
+        shader.fragmentShader='uniform float voiceOpen;\n'+shader.fragmentShader.replace('#include <map_fragment>',"vec2 lip=vMapUv-vec2(.495,.324);\n        float shape=max(0.,1.-pow(abs(lip.x)/.041,2.));\n        float gap=.022*voiceOpen*shape;\n        vec2 faceUV=vMapUv;\n        faceUV.y-=gap*clamp(lip.y/.006,-1.,1.)*(1.-smoothstep(.021,.071,abs(lip.y)));\n        vec3 portraitColor=texture2D(map,faceUV).rgb;\n        float aperture=smoothstep(.001,.005,gap)*(1.-smoothstep(gap-.003,gap+.003,abs(lip.y)));\n        vec3 oral=mix(vec3(.026,.004,.006),vec3(.39,.29,.215),smoothstep(.005,.009,lip.y)*voiceOpen);\n        vec3 skinTone=mix(portraitColor,oral,aperture);\n        diffuseColor.rgb*=skinTone;").replace('#include <emissivemap_fragment>','totalEmissiveRadiance*=skinTone;');
+      };
       const shadePortrait=[];
       for(let i=0;i<posPortrait.count;i++){
         const angle=Math.atan2(-posPortrait.getX(i),posPortrait.getZ(i));
@@ -5270,7 +5380,7 @@ const filmTime=performerGrp.userData.filmTime={value:0};
         soulPoints = new THREE.Points(sGeo, soulMat);
         soulPoints.frustumCulled = false;
         soulPoints.renderOrder = 6;
-        cityGroup.add(soulPoints);
+soulPoints.visible=false;
         // патч48: вертикальные билборд-плашки пламени удалены — над головами только редкие точечные искры soulPoints
         try { // патч86: пиротехника по ТЗ — ровно 4 сопла по фронту подиума (z=stageFrontZ+0.35), 15с цикл + резкие дымовые струи
           const jAxisX = sectionAt(160).cx || 0; // ось сцены
@@ -5804,10 +5914,71 @@ function concertRig(){
     return concertRig.state={jets:{value:new THREE.Vector4()},haze:{value:new THREE.Vector4()},positions:{value:positions},lights:[],
       score:[1,4,8,2,2,8,4,1,5,0,10,0,3,12,3,12,1,2,4,8,5,10,3,12,0,0,0,0,15,0,15,0]};
   }
+function touringRig(){
+    const rig=concertRig();
+    if(rig.design)return rig.design;
+    const palette=[
+      [0x6593ff,0xd4e7ff,.27,.15,.02],
+      [0x985aff,0xff3f60,.62,.48,.36],
+      [0x33daca,0xe7fbff,.86,.75,.54],
+      [0x446abb,0xffc28e,.16,.085,0],
+      [0xff2844,0xff963a,.93,.87,1],
+      [0xffce88,0xe9f7ff,1,.95,.89]
+    ].map(([a,b,screen,beam,fire])=>({a:new THREE.Color(a),b:new THREE.Color(b),screen,beam,fire}));
+    return rig.design={floorPhase:{value:0},palette,a:{value:new THREE.Color()},b:{value:new THREE.Color()},screen:{value:.3},power:0,fire:0,idx:0,down:new THREE.Vector3(0,-1,0),aim:new THREE.Vector3()};
+  }
+  function directShow(g){
+    const R=touringRig(),p=g.phase;
+    const audio=typeof stageAudio!=='undefined'?stageAudio:null;
+    const live=audio&&!audio.paused&&isFinite(audio.duration)&&audio.duration>1;
+    R.floorPhase.value=p;const track=live?stageIdx:0;
+    const progress=live?Math.min(.99999,audio.currentTime/audio.duration):((p%192)+192)%192/192;
+    const cuts=[0,.10,.31,.50,.61,.86,1];
+    let section=0;while(section<5&&progress>=cuts[section+1])section++;
+    const order=track%2?[0,2,1,3,4,5]:[0,1,2,3,4,5];
+    const idx=order[section],prev=order[Math.max(0,section-1)];
+    const f=sstep(0,live?Math.min(.025,1.7/audio.duration):.012,(progress-cuts[section]));
+    const A=R.palette[prev],B=R.palette[idx];
+    R.a.value.copy(A.a).lerp(B.a,f);R.b.value.copy(A.b).lerp(B.b,f);
+    R.idx=idx;R.screen.value=lerp(A.screen,B.screen,f)*(.92+.08*g.kick);
+    R.power=lerp(A.beam,B.beam,f);R.fire=lerp(A.fire,B.fire,f);
+    const tail=1-sstep(.974,1,progress);
+    R.fire*=tail;R.power*=.28+.72*tail;
+    const slow=p*Math.PI/8,hit=.5+.5*Math.cos(p*Math.PI*2);
+    if(movingHeads91)for(let i=0;i<movingHeads91.length;i++){
+      const head=movingHeads91[i],side=i<4?-1:1,k=i%4,u=k/3;
+      const beam=head.userData.tourBeam;if(!beam)continue;
+      let x=side*(1.9+u*7),z=-5-u*2;
+      if(idx===1){x=side*(1+u*8)+Math.sin(slow+k*.35)*4;z=-8-u*5;}
+      if(idx===2){x=-side*(2+u*7);z=-8-4*Math.cos(slow+k*.48);}
+      if(idx===3){x=side*(2.5+u*.85);z=-2+u;}
+      if(idx===4){x=side*(2+u*10)*Math.cos(slow*.5);z=-12+5*Math.sin(slow+k*.38);}
+      if(idx===5){x=side*(2+u*11);z=-10-u*6+3*Math.sin(slow);}
+      const aim=R.aim.set(x,.12,z).sub(head.position);
+      const dist=aim.length();aim.normalize();
+      const blend=1-Math.exp(-Math.min(.12,Math.max(.001,(g.time??0)-(head.userData.lastTime??-1)))*5);
+      head.userData.lastTime=g.time;
+      if(!head.userData.shaft)head.userData.shaft=aim.clone();
+      const shaft=head.userData.shaft.lerp(aim,blend).normalize();
+      head.quaternion.setFromUnitVectors(R.down,shaft);
+      beam.scale.y=lerp(beam.scale.y,dist/15,blend);
+      const gain=.62+.38*Math.cos(slow*2+k*1.16+side);
+      const mat=beam.material.uniforms;
+      mat.uColor.value.copy((side>0)!==(k%2===0)?R.a.value:R.b.value);
+      mat.uOpacity.value=R.power*(.055+.16*gain+.05*hit);
+      head.userData.lens.color.copy(mat.uColor.value).multiplyScalar(1+gain*2);
+    }
+    if(typeof clubLights!=='undefined'){
+      clubLights.spots.forEach((s,i)=>{s.color.copy(i%2?R.b.value:R.a.value);s.intensity=(s.userData.base||100)*(.48+R.power*(.65+.37*hit));});
+      clubLights.mats.forEach(({mat,base})=>{if(mat.uniforms?.uColor){mat.uniforms.uColor.value.copy(R.a.value);mat.uniforms.uOpacity.value=base*(.4+R.power);}});
+    }
+    if(perfRimLight)perfRimLight.color.copy(R.b.value);
+    return R;
+  }
   function conductFire(g){
     const rig=concertRig(),phase=g.phase+64,beat=Math.floor(phase),u=phase-beat;
     const j=rig.jets.value,h=rig.haze.value;
-    const level=.76+.24*Math.min(1,g.kick+.38*g.drive);
+const look=directShow(g),level=(.76+.24*Math.min(1,g.kick+.38*g.drive))*look.fire;
     for(let i=0;i<4;i++){
       const mask=1<<i;
       let flame=0,mist=.17;
@@ -5855,25 +6026,28 @@ smoke:concertRig().haze.value.x,
     const ud = performerGrp.userData || (performerGrp.userData = {});
     if(ud.filmTime)ud.filmTime.value=t;
     const dt = ud.lastT === undefined ? 0.016 : Math.min(0.05, Math.max(0.001, t - ud.lastT)); ud.lastT = t;
-    const kick=cues.hit, snr=groove.clap, mid=(beatMid||0)*cues.drive;
+const activeAudio=typeof stageAudio!=='undefined'&&stageAudio&&!stageAudio.paused;
+    const power=Math.max(.56,cues.drive,activeAudio?.9:0);
+    const kick=Math.max(cues.hit,power*(.5+.5*Math.cos(cues.phase*6.283185))**3),snr=groove.clap,mid=(beatMid||0)*power;
+    const pBeat=cues.phase,cycle=pBeat%32;
+    const syllable=.5+.5*Math.sin(pBeat*13.4+.85*Math.sin(pBeat*4.3));
+    const voice=groove.vocal!==undefined&&groove.time-groove.live<.3?groove.vocal:(activeAudio||cues.drive>.3)?.15+.72*syllable:0;
+    if(ud.voiceOpen)ud.voiceOpen.value=lerp(ud.voiceOpen.value,voice,1-Math.exp(-dt*(voice>ud.voiceOpen.value?36:20)));
     const damp50 = (a, b, l) => a + (b - a) * (1 - Math.exp(-l * dt));
     ud.dropF = damp50(ud.dropF || 0, kick > 0.65 ? 1 : 0, 5); // дроп: выход к авансцене
     const stepK = 0; // патч72: боковых перескоков на снейр больше нет — стоит на месте и качает, ходит только по вейпоинтам сцены
     // [2] Stage Position Controller (патч70): roaming ограничен границами подиума
     // [2] Stage Position (патч72): стоит и качает на месте; раз в несколько секунд проходит в другую часть сцены, встаёт, потом — на другую сторону
-    if (ud.wpT72 === undefined) { ud.wpT72 = 5; ud.wpX72 = 0; ud.wpZ72 = 0; }
-    if (ud.xSm === undefined) ud.xSm = performerBaseX;
-    if (ud.zSm === undefined) ud.zSm = 93.2;
-    ud.wpT72 -= dt;
-    if (ud.wpT72 <= 0 && Math.abs(ud.xSm - performerBaseX - ud.wpX72) < 0.3 && Math.abs(ud.zSm - 93.2 - ud.wpZ72) < 0.3) {
-      const side72 = ud.wpX72 <= 0 ? 1 : -1;
-      ud.wpX72 = side72 * (1.3 + Math.random() * 1.8);
-      ud.wpZ72 = (Math.random() * 2 - 1) * 0.9;
-      ud.stepDir = ud.wpX72 >= ud.xSm - performerBaseX ? 1 : -1;
-      ud.wpT72 = 6 + Math.random() * 4;
-    }
-    ud.xSm += Math.max(-0.85 * dt, Math.min(0.85 * dt, (performerBaseX + ud.wpX72 - ud.xSm) * dt * 4));
-    ud.zSm += Math.max(-0.55 * dt, Math.min(0.55 * dt, (93.2 + ud.wpZ72 - ud.zSm) * dt * 4));
+if(ud.xSm===undefined){ud.xSm=performerBaseX;ud.zSm=93.2;}
+    const focus=touringRig().idx;
+    const stride=focus===3?.38:focus===0?.73:1;
+    const path=[0,2.25,2.4,.15,-2.36,-2.12,-.36,1.12,0];
+    const section=Math.floor(cycle/4);
+    const targetX=performerBaseX+stride*lerp(path[section],path[section+1],sstep(.08,.89,cycle/4-section));
+    const targetZ=92.76+.74*Math.cos(pBeat*Math.PI/8)+.22*Math.sin(pBeat*Math.PI/4);
+    ud.stepDir=Math.sign(targetX-ud.xSm);
+    ud.xSm+=clamp((targetX-ud.xSm)*dt*7,-dt*1.65,dt*1.65);
+    ud.zSm+=clamp((targetZ-ud.zSm)*dt*7,-dt*.92,dt*.92);
     ud.xSm = Math.max(performerBaseX - 3.5, Math.min(performerBaseX + 3.5, ud.xSm)); // патч72: предел X ±3.5 м сохранён
     ud.zSm = Math.max(90.25, Math.min(97.15, ud.zSm)); // патч72: мировые границы Z сохранены
     performerGrp.position.x = ud.xSm;
@@ -5896,7 +6070,7 @@ smoke:concertRig().haze.value.x,
       const yawOff60 = Math.max(-0.61, Math.min(0.61, Math.atan2(Math.sin(yawMove58 - yawCrowd58), Math.cos(yawMove58 - yawCrowd58)))); // патч60: жёсткий кламп ±35° от зала, кратчайшая дуга — без кручения через ±π
       performerGrp.rotation.y = yawCrowd58 + yawOff60 * (ud.moveW58 || 0);
     } else performerGrp.rotation.y = Math.PI + faceTurn * 0.7 + (ud.dropF || 0) * Math.sin(t * 0.9) * 0.12;
-    const breath=Math.sin(t*1.65), sway=cues.sway;
+const breath=Math.sin(t*1.65),sway=power*Math.sin(pBeat*Math.PI+.45);
     performerGrp.rotation.z=.012*sway;
     performerGrp.rotation.x=.022+.012*kick;
     if(performerTorsoM) performerTorsoM.scale.set(1+.009*breath,1,1+.018*breath);
@@ -5908,8 +6082,8 @@ smoke:concertRig().haze.value.x,
     if (ud.upperG) { // патч68: Full-Body Groove — пивот талии: pitch на uKick, yaw корпуса по направлению шага и на фланг снейра
       ud.headSm68 = damp50(ud.headSm68 || 0, ud.spdSm > 0.12 ? Math.atan2(vel58x, -vel58z) : (ud.headSm68 || 0), 4);
       const walkYaw68 = (ud.spdSm > 0.12 ? Math.max(-0.38, Math.min(0.38, ud.headSm68)) * Math.min(1, ud.spdSm / 0.7) : 0);
-      ud.torsoYaw68=damp50(ud.torsoYaw68||0,walkYaw68+.115*sway+.12*cues.shoulder,12);
-      ud.upperG.rotation.set(.035+.104*ud.kickSm68+.014*breath-(ud.moveBlend92||0)*.10,
+ud.torsoYaw68=damp50(ud.torsoYaw68||0,walkYaw68+.16*sway+.19*kick,12);
+ud.upperG.rotation.set(.035+.154*ud.kickSm68+.014*breath-(ud.moveBlend92||0)*.10,
         Math.max(-.38,Math.min(.38,ud.torsoYaw68)),.055*sway+.026*cues.shoulder);
     }
     // [4] Locomotion (патч70)
@@ -5917,7 +6091,7 @@ smoke:concertRig().haze.value.x,
       const L1_92 = 0.45, L2_92 = 0.49, LT_92 = 0.94, HS_92 = 0.037; // патч92: точные длины: бедро hip-knee, голень knee-shoeпивот, высота подошвы
       ud.moveBlend92 = damp50(ud.moveBlend92 || 0, (ud.dist92 || 0) > 0.0005 ? 1 : 0, 8); // патч92: вес ходьбы по ТЗ (dist>0.0005 -> 1)
       const mb92 = ud.moveBlend92 || 0;
-      const A_92 = 0.09 * mb92; // патч92: полуамплитуда шага; ТЗ thetaMax=0.48 (A=0.434) давала q=1.83 аудита92 — колено пробивало полу куртки; кэп 0.09 держит q<=0.95 при нулевом слипе (фаза от пути при любой амплитуде)
+const A_92 = 0.172 * mb92; // патч92: полуамплитуда шага; ТЗ thetaMax=0.48 (A=0.434) давала q=1.83 аудита92 — колено пробивало полу куртки; кэп 0.09 держит q<=0.95 при нулевом слипе (фаза от пути при любой амплитуде)
       if ((ud.dist92 || 0) > 0 && A_92 > 0.005) ud.gaitPhase92 = (ud.gaitPhase92 || 0) + ((ud.dist92 || 0) / (2 * A_92)) * Math.PI; // патч92: stride-lock: шаг = 2*A м пути рута на пол-цикла
       const ph92 = ud.gaitPhase92 || 0;
       const yaw92 = performerGrp.rotation.y, cosY92 = Math.cos(yaw92), sinY92 = Math.sin(yaw92);
@@ -5936,7 +6110,7 @@ smoke:concertRig().haze.value.x,
         const sd92 = li92 === 0 ? -1 : 1;
         const phL92 = ph92 + (sd92 > 0 ? 0 : Math.PI);
         const offX92 = -Math.cos(phL92) * A_92 * ldx92, offZ92 = -Math.cos(phL92) * A_92 * ldz92;
-        const lift92 = Math.pow(Math.max(0, Math.sin(phL92)), 1.4) * 0.030 * mb92; // патч92: подъём стопы в swing (кэп containment вместо 0.16 ТЗ)
+const lift92 = Math.pow(Math.max(0, Math.sin(phL92)), 1.4) * 0.074 * mb92; // патч92: подъём стопы в swing (кэп containment вместо 0.16 ТЗ)
         let toe92 = 0;
         if (Math.sin(phL92) <= 0) { const tt92 = ((phL92 % (2 * Math.PI)) - Math.PI) / Math.PI; const toeSs92 = Math.max(0, Math.min(1, (tt92 - 0.62) / 0.38)); toe92 = toeSs92 * toeSs92 * (3 - 2 * toeSs92) * 0.45 * mb92 * (0.35 + 0.65 * Math.abs(ldz92)); } // патч92: toe-off в конце stance, вес по fore-составляющей
         const footX92 = sd92 * 0.10 + offX92, footZ92 = offZ92, footY92 = HS_92 + lift92 + 0.15 * Math.sin(toe92);
@@ -5962,14 +6136,17 @@ smoke:concertRig().haze.value.x,
       performerArms.l.sh.rotation.set(-1.2418 + mid * 0.04 * Math.sin(t * 9.0), -0.1334, 0.2133); // патч110: IK113 — разворот кисти на pi вокруг вала, локоть на 45мм ниже и наружу; было патч102: плечо под фронтальный grip (IK-аудит103, в клампе патча71); было патч84 (-1.15,-0.02,-0.05) // патч84: поза по силуэту image-309 (FK-аудит84) // патч71: анатомич. левое плечо опущено вдоль корпуса (FK зеркально, капсюль у левого угла рта)
       performerArms.l.el.rotation.set(-2.6025 + mid * 0.06 * Math.sin(t * 7.3 + 1.0), -0.9005, -0.3909); // патч110: IK113 (локоть ниже); было патч102: локоть под фронтальный grip (IK-аудит103) // патч101: запястье на grip-точке вала (IK-аудит101, в клампе патча71) // патч84: предплечье вертикально, локоть внизу // патч82: доводка elY/elZ под утопленное плечо // патч71: локоть прижат, предплечье поднято — микрофон сбоку/снизу от рта (~35°)
       if (performerArms.l.hand) performerArms.l.hand.rotation.set(-1.5976, 2.3458, -0.9011); // патч102: база кисти (IK113: кисть развёрнута, сгиб запястья 31гр вместо 145гр; AIK-аудит103; grip-фрейм строится от вала — позиция ладони точна независимо от этой базы)
-      const right=performerArms.r, energy=cues.drive, reach=cues.accent*energy;
-      right.sh.rotation.set(-.42-.73*energy-.15*reach+.67*cues.shoulder+.04*breath,
-        -.12*energy-.11*sway,-.17-.26*reach-.08*sway);
-      right.el.rotation.set(-.69-.39*energy+.57*cues.elbow,0,-.07-.09*reach);
-      if(right.hand) right.hand.rotation.set(-.19-.26*energy+.81*cues.wrist,Math.PI,.15*sway);
+const right=performerArms.r;
+      const beatCurve=offset=>.5+.5*Math.cos(2*Math.PI*(pBeat-offset));
+      const lift=power*(1-beatCurve(-.045)**1.5);
+      const reach=sstep(.5,.93,.5+.5*Math.cos((pBeat-6)*Math.PI/4));
+      const high=sstep(.3,.88,.5+.5*Math.cos((pBeat-12)*Math.PI/8))*power;
+      right.sh.rotation.set(-.56-1.08*lift-.67*high-.18*reach+.03*breath,-.11+.13*sway,-.28-.62*reach-.17*sway);
+      right.el.rotation.set(-.48-.76*power*(1-beatCurve(.03)**1.8)+.27*reach,.12*sway,-.1-.18*reach);
+      if(right.hand)right.hand.rotation.set(-.52+.99*beatCurve(.09)**2,Math.PI,.28*sway);
       { const cl71 = (v, a, b) => Math.max(a, Math.min(b, v)); // патч71: Joint Constraints — плечо/локоть/запястье в анатомических пределах
         performerArms.l.sh.rotation.set(cl71(performerArms.l.sh.rotation.x, -1.45, 0.3), cl71(performerArms.l.sh.rotation.y, -0.8, 0.8), cl71(performerArms.l.sh.rotation.z, -1.2, 1.2));
-        performerArms.r.sh.rotation.set(cl71(performerArms.r.sh.rotation.x, -1.6, 0.3), cl71(performerArms.r.sh.rotation.y, -0.9, 0.9), cl71(performerArms.r.sh.rotation.z, -1.3, 1.3));
+performerArms.r.sh.rotation.set(cl71(performerArms.r.sh.rotation.x, -2.52, 0.3), cl71(performerArms.r.sh.rotation.y, -0.9, 0.9), cl71(performerArms.r.sh.rotation.z, -1.3, 1.3));
         performerArms.l.el.rotation.set(cl71(performerArms.l.el.rotation.x, -2.7, -0.1), cl71(performerArms.l.el.rotation.y, -1.1, 0.9), cl71(performerArms.l.el.rotation.z, -0.8, 0.8)); // патч110: клампы под IK113
         performerArms.r.el.rotation.set(cl71(performerArms.r.el.rotation.x, -1.6, 0.2), cl71(performerArms.r.el.rotation.y, -0.9, 0.9), cl71(performerArms.r.el.rotation.z, -0.8, 0.8));
         if (performerArms.l.hand) performerArms.l.hand.rotation.set(cl71(performerArms.l.hand.rotation.x, -1.75, 0.6), performerArms.l.hand.rotation.y, cl71(performerArms.l.hand.rotation.z, -1.05, 0.9)); // патч110: клампы запястья расширены под IK113, y сохранён (был занулён)
@@ -6322,7 +6499,7 @@ function updateCrowd() {
 if (flameNozzleMat) flameNozzleMat.emissiveIntensity=.042;
         if (flameGlowMat) flameGlowMat.opacity = 0.10 + fEnvB * 0.42; // огненные блики на мокром асфальте у сопел
         if (runnerMatRef) runnerMatRef.emissiveIntensity = fEnvB * 0.09; // патч50+86: факелы на сцене — ковёр подсвечен у её кромки, в бит
-        if (movingHeads91) movingHeads91.forEach((h91, i91) => { h91.rotation.y = Math.sin(t * 0.35 + i91 * 1.7) * 0.85; h91.rotation.x = -2.0 + Math.sin(t * 0.5 + i91 * 2.3) * 0.28; }); // патч91: moving-heads пан/тилт к собору; пульс конусов — clubLights по uKick/uSnare
+// Pan and tilt follow directShow.
         if (ledScreenMat91) { ledScreenMat91.uniforms.uTime.value = t; ledScreenMat91.uniforms.uKick.value = cues.hit; ledScreenMat91.uniforms.uMid.value = beatMid; ledScreenMat91.uniforms.uSnare.value = beatSnare; } // патч91: LED-экран в бит
         if (flagMat93) { flagMat93.uniforms.uTime.value = t; flagMat93.uniforms.uKick.value = groove.kick; flagMat93.uniforms.uMid.value = beatMid; flagMat93.uniforms.uSnare.value = groove.clap; flagMat93.uniforms.uFlame.value = flameEnvGlobal; } // патч93: флаги в бит
       } catch (e) { /* факелы не критичны */ }
@@ -7250,7 +7427,10 @@ function updateBeatAudio(dt) {
         if (gateKick > 0.55 && beatPrevGate <= 0.55 && elapsed - beatLastCountT > 0.18) { beatCounter += 1; beatLastCountT = elapsed; }
         beatPrevGate = gateKick;
         beatMid += (Math.min(1, beatAvg(data, sr, 300, 2500) * 1.15) - beatMid) * 0.3;
-        haveSignal = rawKick > 0.18 || rawSnare > 0.12;
+haveSignal = rawKick > 0.18 || rawSnare > 0.12;
+      const band=.7*beatAvg(data,sr,350,1250)+.3*beatAvg(data,sr,1250,3400);
+      groove.vocalMean=lerp(groove.vocalMean??band,band,1-Math.exp(-dt*3));
+      groove.vocal=clamp((band-groove.vocalMean)*5.6+band*.59,0,1);
       }
       followDrums(dt, data ? beatAvg(data,sr,35,135) : 0, beatSnare, haveSignal);
       if (!haveSignal) {
@@ -7298,7 +7478,7 @@ function updateBeatAudio(dt) {
     uniform vec2 uVel;
     varying vec2 vUv;
     float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-    vec3 aces(vec3 x){ return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
+vec3 aces(vec3 x){ x=clamp(x,vec3(0.),vec3(32.));return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
     vec3 toSRGB(vec3 c){ return mix(c * 12.92, 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
     void main(){
       vec2 uv = vUv;
@@ -7556,9 +7736,9 @@ function updateBeatAudio(dt) {
     buildArchitecture();
     buildMembranes();
     buildShafts();
-    buildParticles();
+// Legacy particle lettering disabled across the route.
     buildExhibits3D(maxAniso);
-    buildDistortion(maxAniso);
+// Legacy distortion point field disabled.
     buildCity(maxAniso);
     buildPost();
     freePos = curve.getPointAt(clamp(scrollS / curveLen, 0, 1));
@@ -7815,31 +7995,7 @@ function updateBeatAudio(dt) {
   }
 function updateClubLights(t) { // патч47: клубный свет в бит — вспышки спотов/лучей и перелив цвета
     try {
-      const k = beatBass || 0, sn = beatSnare || 0;
-      const strobe = (beatCounter % 8 === 0 && k > 0.5) ? 1 : 0; // вспышка каждую 8-ю долю
-      const hue = (t * 0.045 + beatCounter * 0.008) % 1;
-      if (!_clubCol) { try { _clubCol = new THREE.Color(); } catch (e2) { _clubCol = null; } } // патч47: THREE уже загружен к кадрам
-      const hasCol = !!(_clubCol && _clubCol.setHSL);
-      if (hasCol) _clubCol.setHSL(hue, 0.85, 0.58);
-      clubLights.spots.forEach(sp => {
-        sp.intensity = (sp.userData.base || 150) * (1 + k * 1.4 + sn * 0.6 + strobe * 1.1);
-        if (hasCol && sp.color) {
-          if (!sp.userData.baseCol) sp.userData.baseCol = sp.color.clone();
-          sp.color.copy(sp.userData.baseCol).lerp(_clubCol, (sp.userData.clubMix || 0.45) * (0.6 + 0.4 * k));
-        }
-      });
-      clubLights.points.forEach(pl => { pl.intensity = (pl.userData.base || 55) * (1 + k * 0.9 + sn * 0.4 + strobe * 0.8); });
-      clubLights.mats.forEach(en => {
-        const op58 = Math.min(en.base * (1 + k * 2.0 + sn * 0.7 + strobe * 1.6), en.base * 4.2, 0.12); // патч58: жёсткий кап 0.12
-        en.mat.opacity = op58;
-        if (en.mat.uniforms && en.mat.uniforms.uOpacity) en.mat.uniforms.uOpacity.value = op58; // патч58: шейдерные конусы/лучи
-        if (hasCol && en.mat.color) {
-          if (!en.mat.userData) en.mat.userData = {};
-          if (!en.mat.userData.baseCol) en.mat.userData.baseCol = en.mat.color.clone();
-          en.mat.color.copy(en.mat.userData.baseCol).lerp(_clubCol, en.mix * (0.55 + 0.45 * k));
-        }
-      });
-      clubLights.beams.forEach(bm => { bm.mesh.rotation.z = bm.base + Math.sin(t * 0.45 + bm.ph) * 0.055 + Math.sin(t * 1.7 + bm.ph * 2.0) * 0.02 * (0.4 + k); });
+// The cue director updates fixtures once per frame in conductFire.
     } catch (e) { /* клубный свет не критичен */ }
   }
   function updateAtmosphere() {
