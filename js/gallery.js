@@ -650,14 +650,14 @@
       roughness: roughness, metalness: metalness, envMapIntensity: envInt, side: THREE.DoubleSide,
     });
     m.onBeforeCompile = sh => {
-      sh.uniforms.uMapLight = { value: surfLight };
+sh.uniforms.uMapLight = { value: surfLight }; sh.uniforms.stagePositions=concertRig().positions;sh.uniforms.stageFire=concertRig().jets;
       sh.vertexShader = 'varying vec3 vStonePos; attribute float aZone;\nattribute float aCity;\nvarying float vZone;\nvarying float vCity;\nvarying float vWorldY;\n' + sh.vertexShader.replace(
         '#include <begin_vertex>', '#include <begin_vertex>\n vStonePos=transformed; vZone = aZone;\n vCity = aCity;\n vWorldY = transformed.y;');
-      sh.fragmentShader = 'varying vec3 vStonePos; float hallBlend=0.,hallRough=0.; uniform sampler2D uMapLight;\nvarying float vZone;\nvarying float vCity;\nvarying float vWorldY;\nfloat gFloorMask = 0.0; float wetStone = 0.0;\n' + sh.fragmentShader.replace(
+sh.fragmentShader = 'uniform vec4 stagePositions,stageFire; varying vec3 vStonePos; float hallBlend=0.,hallRough=0.; uniform sampler2D uMapLight;\nvarying float vZone;\nvarying float vCity;\nvarying float vWorldY;\nfloat gFloorMask = 0.0; float wetStone = 0.0;\n' + sh.fragmentShader.replace(
         '#include <map_fragment>',
         "#ifdef USE_MAP\n vec4 darkS = texture2D( map, vMapUv );\n vec4 lightS = texture2D( uMapLight, vMapUv );\n vec4 baseS = mix( darkS, lightS, vZone );\n float floorMask = 1.0 - smoothstep(0.05, 0.7, vWorldY);\n gFloorMask = floorMask;\n vec2 patchUV = mat2(0.8,0.6,-0.6,0.8)*vMapUv;\n float pools = texture2D(map, patchUV*0.43).r + 0.38*texture2D(map,patchUV*1.72).r;\n wetStone = floorMask * smoothstep(0.02,0.22,pools) * max(vCity,1.0-vZone);\n vec3 cityCol = baseS.rgb * vec3(0.40, 0.46, 0.55);\n cityCol = mix(cityCol, vec3(0.05, 0.055, 0.065) * (0.7 + 0.6 * lightS.g), floorMask * 0.85);\n vec3 caveStone=mix(baseS.rgb,cityCol,vCity)*(1.0-.18*wetStone);\n hallBlend=smoothstep(.002,.13,vCity);\n vec2 tile=vStonePos.xz*vec2(.64,.95);\n tile.x+=.5*mod(floor(tile.y),2.);\n vec2 edgeDist=abs(fract(tile)-.5);\n float border=.5-max(edgeDist.x,edgeDist.y);\n float aa=max(.001,fwidth(border));\n float grout=1.-smoothstep(.002-aa,.007+aa,border);\n float block=fract(sin(dot(floor(tile),vec2(57.13,71.79)))*2173.26);\n vec3 fine=texture2D(uMapLight,vMapUv*4.8).rgb;\n float grain=clamp(.45+(fine.r-.42)*1.1+(lightS.g-.4)*.68+darkS.r*.81,.04,1.);\n vec3 graphite=mix(vec3(.006,.008,.012),vec3(.051,.059,.071),grain);\n graphite*=.72+.44*block;\n graphite*=1.-.72*grout;\n graphite+=vec3(.013)*exp(-border*64.)*(1.-grout);\n vec3 wall=mix(vec3(.007,.009,.014),vec3(.048,.055,.068),grain);\n diffuseColor.rgb*=mix(caveStone,mix(wall,graphite,floorMask),hallBlend);\n hallRough=mix(.88,.81-.31*grain+.15*grout,floorMask);\n#endif").replace(
         '#include <roughnessmap_fragment>',
-        "#include <roughnessmap_fragment>\n roughnessFactor=mix(roughnessFactor,mix(.39,.155,wetStone),max(vCity,(1.-vZone)*.9)*gFloorMask); roughnessFactor=mix(roughnessFactor,hallRough,hallBlend);").replace("#include <opaque_fragment>","float hallPeak=max(max(outgoingLight.r,outgoingLight.g),outgoingLight.b); outgoingLight*=mix(1.,.84/(1.+5.6*hallPeak),hallBlend);\n#include <opaque_fragment>");
+"#include <roughnessmap_fragment>\n roughnessFactor=mix(roughnessFactor,mix(.39,.155,wetStone),max(vCity,(1.-vZone)*.9)*gFloorMask); roughnessFactor=mix(roughnessFactor,hallRough,hallBlend);").replace("#include <opaque_fragment>","if(hallBlend>.01){vec4 dx=stagePositions-vec4(vStonePos.x);vec4 weights=1./(1.+dx*dx*1.35+.095*pow(abs(vStonePos.z-90.1),2.));float spill=dot(weights,stageFire*stageFire);outgoingLight+=vec3(.16,.038,.006)*spill*gFloorMask*(1.-.75*hallRough)*hallBlend;} float hallPeak=max(max(outgoingLight.r,outgoingLight.g),outgoingLight.b); outgoingLight*=mix(1.,.84/(1.+5.6*hallPeak),hallBlend);\n#include <opaque_fragment>");
       m.userData.shader = sh;
     };
     m.customProgramCacheKey = () => 'basalt-tiles-v2';
@@ -3336,8 +3336,8 @@ function buildHeroSkeleton122(hp) {
       ctx.lineWidth=.5+random();ctx.strokeStyle='rgba(43,38,0,0.42)';ctx.stroke();
     }
     const map=new THREE.CanvasTexture(cv);map.wrapS=map.wrapT=THREE.RepeatWrapping;
-    const material=new THREE.ShaderMaterial({uniforms:{filmTime:{value:0},patina:{value:map},pulse:{value:0},fire:{value:0}},side:THREE.DoubleSide,
-      vertexShader:"attribute float mineral;\nvarying vec3 vLocal,vSurface,vNormalW,vPoint;\nvarying float vBone;\nvoid main(){\n  vec4 wp=modelMatrix*instanceMatrix*vec4(position,1.);\n  vPoint=wp.xyz;\n  vLocal=position;vSurface=normal;\n  vNormalW=normalize(mat3(modelMatrix)*mat3(instanceMatrix)*normal);\n  vBone=mineral;\n  gl_Position=projectionMatrix*viewMatrix*wp;\n}",fragmentShader:"uniform sampler2D patina;\nuniform float pulse, fire, filmTime;\nvarying vec3 vLocal,vSurface,vNormalW,vPoint;\nvarying float vBone;\nvoid main(){\n  vec3 n=normalize(vNormalW)*(gl_FrontFacing?1.:-1.);\n  vec3 viewDir=normalize(cameraPosition-vPoint);\n  vec3 weights=pow(abs(vSurface),vec3(3.));\n  weights/=max(dot(weights,vec3(1.)),.001);\n  vec3 q=vLocal*5.2;\n  vec3 detail=texture2D(patina,q.xy).rgb*weights.z+texture2D(patina,q.yz).rgb*weights.x+texture2D(patina,q.zx).rgb*weights.y;\n  vec3 alabaster=mix(vec3(.255,.205,.152),vec3(.80,.78,.70),detail.r);\n  alabaster*=mix(.48,1.05,detail.g);\n  float occlusion=clamp(vBone,0.,1.15);\n  float facing=max(dot(n,viewDir),0.);\n  float rim=pow(1.-facing,3.);\n  vec3 key=normalize(vec3(-.48,.88,-.36));\n  vec3 back=normalize(vec3(.32,.54,.91));\n  float a=max(dot(n,key),0.),b=max(dot(n,back),0.);\n  vec3 cold=vec3(.48,.66,1.);\n  vec3 hot=vec3(1.,.21,.055);\n  float stage=.55+.47*pulse+.24*fire;\n  vec3 indirect=mix(vec3(.045,.033,.036),vec3(.225,.247,.305),clamp(.5+.5*n.y,0.,1.));\n  alabaster*=.88+.20*detail.g;vec3 c=alabaster*occlusion*(indirect+cold*a*.64+hot*b*stage*.80);\n  c+=occlusion*(.22*cold*pow(max(dot(n,normalize(key+viewDir)),0.),20.)+rim*(.30*cold+.76*hot*b*stage));\n  if(vBone<0.)c=vec3(1.,.14,.012)*(1.6+pulse*1.35)+vec3(1.,.65,.21)*pow(facing,4.);\n  float dist=length(cameraPosition-vPoint); c*=mix(1.,.51,smoothstep(3.,11.,abs(vPoint.x-1.1)));\n  c=mix(c,vec3(.035,.025,.032),.42*smoothstep(9.,31.,dist));\n  gl_FragColor=vec4(c,1.);\n  #include <tonemapping_fragment>\n  #include <colorspace_fragment>\n float dust=fract(52.982*fract(dot(gl_FragCoord.xy+floor(filmTime*22.)*vec2(3.1,7.7),vec2(.06711056,.00583715))))-.5;\n gl_FragColor.rgb+=vec3(dust*.046)*smoothstep(.012,.19,max(gl_FragColor.r,gl_FragColor.b));\n}"});
+const material=new THREE.ShaderMaterial({uniforms:{stageFire:concertRig().jets,stagePositions:concertRig().positions,filmTime:{value:0},patina:{value:map},pulse:{value:0},fire:{value:0}},side:THREE.DoubleSide,
+vertexShader:"attribute float mineral;\nvarying vec3 vLocal,vSurface,vNormalW,vPoint;\nvarying float vBone;\nvoid main(){\n  vec4 wp=modelMatrix*instanceMatrix*vec4(position,1.);\n  vPoint=wp.xyz;\n  vLocal=position;vSurface=normal;\n  vNormalW=normalize(mat3(modelMatrix)*mat3(instanceMatrix)*normal);\n  vBone=mineral;\n  gl_Position=projectionMatrix*viewMatrix*wp;\n}",fragmentShader:"uniform sampler2D patina;\nuniform vec4 stagePositions,stageFire; uniform float pulse, fire, filmTime;\nvarying vec3 vLocal,vSurface,vNormalW,vPoint;\nvarying float vBone;\nvoid main(){\n  vec3 n=normalize(vNormalW)*(gl_FrontFacing?1.:-1.);\n  vec3 viewDir=normalize(cameraPosition-vPoint);\n  vec3 weights=pow(abs(vSurface),vec3(3.));\n  weights/=max(dot(weights,vec3(1.)),.001);\n  vec3 q=vLocal*5.2;\n  vec3 detail=texture2D(patina,q.xy).rgb*weights.z+texture2D(patina,q.yz).rgb*weights.x+texture2D(patina,q.zx).rgb*weights.y;\n  vec3 alabaster=mix(vec3(.255,.205,.152),vec3(.80,.78,.70),detail.r);\n  alabaster*=mix(.48,1.05,detail.g);\n  float occlusion=clamp(vBone,0.,1.15);\n  float facing=max(dot(n,viewDir),0.);\n  float rim=pow(1.-facing,3.);\n  vec3 key=normalize(vec3(-.48,.88,-.36));\n  vec3 back=normalize(vec3(.32,.54,.91));\n  float a=max(dot(n,key),0.),b=max(dot(n,back),0.);\n  vec3 cold=vec3(.48,.66,1.);\n  vec3 hot=vec3(1.,.21,.055);\n  float stage=.55+.47*pulse+.24*fire;\n  vec3 indirect=mix(vec3(.045,.033,.036),vec3(.225,.247,.305),clamp(.5+.5*n.y,0.,1.));\n  alabaster*=.88+.20*detail.g;vec3 c=alabaster*occlusion*(indirect+cold*a*.64+hot*b*stage*.41);\n  c+=occlusion*(.22*cold*pow(max(dot(n,normalize(key+viewDir)),0.),20.)+rim*(.30*cold+.37*hot*b*stage));\n  for(int i=0;i<4;i++){vec3 ray=vec3(stagePositions[i],2.7,90.1)-vPoint;float lux=stageFire[i]*stageFire[i]*26./(5.+dot(ray,ray));c+=occlusion*vec3(1.,.276,.043)*lux*(alabaster*max(0.,dot(n,normalize(ray)))+.26*rim);} if(vBone<0.)c=vec3(1.,.14,.012)*(1.6+pulse*1.35)+vec3(1.,.65,.21)*pow(facing,4.);\n  float dist=length(cameraPosition-vPoint); c*=mix(1.,.51,smoothstep(3.,11.,abs(vPoint.x-1.1)));\n  c=mix(c,vec3(.035,.025,.032),.42*smoothstep(9.,31.,dist));\n  gl_FragColor=vec4(c,1.);\n  #include <tonemapping_fragment>\n  #include <colorspace_fragment>\n float dust=fract(52.982*fract(dot(gl_FragCoord.xy+floor(filmTime*22.)*vec2(3.1,7.7),vec2(.06711056,.00583715))))-.5;\n gl_FragColor.rgb+=vec3(dust*.046)*smoothstep(.012,.19,max(gl_FragColor.r,gl_FragColor.b));\n}"});
     const levels=[];
     for(let level=0;level<3;level++){
       const meshes={};
@@ -4295,8 +4295,16 @@ function buildHeroSkeleton122(hp) {
         cityGroup.add(pad); return pad;
       });
       perfRimLight = new THREE.SpotLight(0xff6a30, 170, 46, 0.46, 0.65, 1.6); // патч50: Rim Light артиста (контровой оранжево-красный сзади-сверху)
-      perfRimLight.position.set(axisX, 9.6, 173.5);
-      cityGroup.add(perfRimLight); cityGroup.add(perfRimLight.target);
+perfRimLight.position.set(axisX,7.3,99.5);
+cityGroup.add(perfRimLight); cityGroup.add(perfRimLight.target);
+      const rigFire=concertRig();rigFire.lights.length=0;
+      for(let s=0;s<2;s++){
+        const spill=new THREE.PointLight(0xff792e,0,13,2);
+        cityGroup.add(spill);rigFire.lights.push(spill);
+      }
+      const faceKey=new THREE.SpotLight(0xffe6ce,62,11,.59,.78,2);
+      faceKey.position.set(axisX-2.6,5.6,89.6);faceKey.target=performerHead||performerGrp;
+      cityGroup.add(faceKey);performerGrp.userData.faceKey=faceKey;
       const sculptGeo = (geo, fn) => {
         try {
           const pa = geo.attributes && geo.attributes.position;
@@ -5277,7 +5285,7 @@ const filmTime=performerGrp.userData.filmTime={value:0};
             nozParts.push({ geo: new THREE.CylinderGeometry(0.075, 0.095, 0.20, 7), x: jp[0], y: 1.37, z: jp[2] });
             nozParts.push({ geo: new THREE.CylinderGeometry(0.045, 0.045, 0.06, 7), x: jp[0], y: 1.48, z: jp[2] });
           });
-          flameNozzleMat = new THREE.MeshStandardMaterial({ color: 0x1a1c1e, roughness: 0.45, metalness: 0.8, emissive: 0xff5a1a, emissiveIntensity: 0.35 });
+flameNozzleMat = new THREE.MeshStandardMaterial({ color: 0x1a1c1e, roughness: 0.45, metalness: 0.8, emissive: 0xff5a1a, emissiveIntensity: 0.04 });
           const nozMesh = new THREE.Mesh(mergeParts(nozParts), flameNozzleMat);
           nozMesh.castShadow = true; nozMesh.frustumCulled = false;
           cityGroup.add(nozMesh);
@@ -5296,28 +5304,28 @@ const filmTime=performerGrp.userData.filmTime={value:0};
           fGeo.setAttribute('aRandom', mkFA(fRnd, 3));
           fGeo.setAttribute('aJetIndex', mkFA(fIdx, 1));
           flamePtsMat = new THREE.ShaderMaterial({
-            uniforms: { uTime: { value: 0 }, uKick: { value: 0 }, uSnare: { value: 0 }, uRealBeat: { value: 0 }, uScale: { value: 800 }, uCamPos: { value: new THREE.Vector3() } },
+uniforms: { jetLevels:concertRig().jets, plumeLevels:concertRig().haze, uTime: { value: 0 }, uKick: { value: 0 }, uSnare: { value: 0 }, uRealBeat: { value: 0 }, uScale: { value: 800 }, uCamPos: { value: new THREE.Vector3() } },
             vertexShader: `
               attribute vec3 aJetPos; attribute vec3 aRandom; attribute float aLifeOffset; attribute float aJetIndex;
-              uniform float uTime, uKick, uSnare, uRealBeat, uScale; uniform vec3 uCamPos;
+uniform vec4 jetLevels,plumeLevels; uniform float uTime, uKick, uSnare, uRealBeat, uScale; uniform vec3 uCamPos;
               varying float vProgress; varying float vIntensity; varying vec3 vRand; varying float vFade;
               void main(){
-          float inten = 0.012 + 0.988*uKick;
-          float jetH = 0.28 + 0.22*uRealBeat + (5.6+1.9*uSnare)*uKick;
+float jet=jetLevels[int(aJetIndex)]; float inten=smoothstep(.02,.84,jet);
+float jetH=.19+jet*7.35;
           jetH *= 0.96 + 0.04*sin(13.0*uTime+aJetIndex*3.1);
                 float progress = fract(uTime * 2.2 + aLifeOffset);
                 float y = pow(progress, 0.65) * jetH;
                 float swirlDir = aRandom.z > 0.5 ? 1.0 : -1.0;
                 float ang = aRandom.x * 6.28318 + uTime * (1.5 + aRandom.y * 3.0) * swirlDir;
                 float rad = 0.20 + pow(progress, 1.35) * 1.05 * (0.55 + 0.45 * sin(uTime * 15.0 + aRandom.x * 6.28 + progress * 9.0)); // патч88: пламя шире
-          rad = max(rad, 0.01)*aRandom.y*(0.36+0.64*sqrt(uKick));
+rad = max(rad, 0.01)*aRandom.y*(0.36+0.64*sqrt(jet));
                 vec3 p = aJetPos + vec3(cos(ang) * rad, y, sin(ang) * rad);
-                p.x += progress * progress * 0.08 * sin(uTime * 0.7 + aJetIndex * 1.3);
+p.x += progress * (.21*sin(uTime*6.4+progress*7.+aJetIndex)+.085*sin(uTime*11.+progress*13.));
                 vec4 mv = modelViewMatrix * vec4(p, 1.0);
                 float dist = max(0.4, -mv.z);
                 float camd = length((modelMatrix * vec4(p, 1.0)).xyz - uCamPos); // патч87: дистанция в мировых координатах (локальная p ломалась при сдвинутом родителе)
                 vFade = 1.0 - smoothstep(60.0, 95.0, camd);
-                float sz = mix(0.30, 0.07, progress) * (0.7 + 0.6 * aRandom.z); // патч88: спрайты крупнее — струя шире и плотнее
+float sz = mix(0.36, 0.115, progress) * (0.7 + 0.6 * aRandom.z); // патч88: спрайты крупнее — струя шире и плотнее
                 float intenFade = smoothstep(0.0, 0.10, inten);
                 gl_PointSize = clamp(sz * uScale / dist * intenFade, 0.0, 150.0); // патч88: потолок размера спрайта поднят
                 vProgress = progress; vIntensity = inten * intenFade; vRand = aRandom;
@@ -5356,12 +5364,12 @@ const filmTime=performerGrp.userData.filmTime={value:0};
                 float nn = 0.5 + 0.5 * snoise(np * 1.7); // патч86: 2D simplex-турбулентность
                 float body = 1.0 - smoothstep(0.30, 1.0, d + (nn - 0.5) * 0.55);
                 if (body <= 0.001) discard;
-                vec3 colCore = vec3(1.9, 1.45, 0.72); // бело-золотое ядро — выше порога блума
-                vec3 colMid = vec3(1.5, 0.48, 0.06); // vivid orange
+vec3 colCore = vec3(1.65, .56, .048); // бело-золотое ядро — выше порога блума
+vec3 colMid = vec3(1.62, .205, .009); // vivid orange
                 vec3 colTip = vec3(0.36, 0.04, 0.02); // багровая дымная вершина
                 vec3 col = mix(colMid, colTip, smoothstep(0.25, 0.95, vProgress));
                 col = mix(colCore, col, smoothstep(0.02, 0.22, vProgress));
-                float alpha = 0.42 * body * (1.0 - smoothstep(0.62, 1.0, vProgress)) * vIntensity * vFade;
+float alpha = 0.22 * body * (1.0 - smoothstep(0.62, 1.0, vProgress)) * vIntensity * vFade;
                 gl_FragColor = vec4(col * 1.4, alpha);
                 #include <tonemapping_fragment>
                 #include <colorspace_fragment>
@@ -5396,13 +5404,13 @@ const filmTime=performerGrp.userData.filmTime={value:0};
             sGeo.setAttribute('aRandom', mkFA(sRnd, 3));
             sGeo.setAttribute('aJetIndex', mkFA(sIdx, 1));
             smokePtsMat = new THREE.ShaderMaterial({
-              uniforms: { uTime: { value: 0 }, uKick: { value: 0 }, uSnare: { value: 0 }, uRealBeat: { value: 0 }, uScale: { value: 800 }, uCamPos: { value: new THREE.Vector3() } },
+uniforms: { jetLevels:concertRig().jets, plumeLevels:concertRig().haze, uTime: { value: 0 }, uKick: { value: 0 }, uSnare: { value: 0 }, uRealBeat: { value: 0 }, uScale: { value: 800 }, uCamPos: { value: new THREE.Vector3() } },
               vertexShader: `
                 attribute vec3 aJetPos; attribute vec3 aRandom; attribute float aLifeOffset; attribute float aJetIndex;
-                uniform float uTime, uKick, uSnare, uRealBeat, uScale; uniform vec3 uCamPos;
+uniform vec4 jetLevels,plumeLevels; uniform float uTime, uKick, uSnare, uRealBeat, uScale; uniform vec3 uCamPos;
                 varying float vProgress; varying float vIntensity; varying vec3 vRand; varying float vFade;
                 void main(){
-          float inten = uKick * 0.72;
+float jet=jetLevels[int(aJetIndex)]; float inten=plumeLevels[int(aJetIndex)]*.74;
           float jetH = 4.4 + uRealBeat + 1.65*uSnare;
                   float progress = fract(uTime * 0.49 + aLifeOffset);
                   float y = pow(progress, 0.55) * jetH;
@@ -5417,7 +5425,7 @@ const filmTime=performerGrp.userData.filmTime={value:0};
                   float sz = mix(0.23, 1.25, pow(progress, 0.8)) * (0.7 + 0.6 * aRandom.z); // спрайты растут с высотой — облако
                   float intenFade = smoothstep(0.0, 0.08, inten);
                   gl_PointSize = clamp(sz * uScale / dist * intenFade, 0.0, 180.0);
-                  vProgress = progress; vIntensity = inten * intenFade; vRand = aRandom;
+vProgress = progress; vIntensity = inten * intenFade; vRand = vec3(aRandom.xy,jet);
                   gl_Position = projectionMatrix * mv;
                 }`,
               fragmentShader: `
@@ -5453,7 +5461,7 @@ const filmTime=performerGrp.userData.filmTime={value:0};
                   float nn = 0.5 + 0.5 * snoise(np * 1.5);
                   float body = 1.0 - smoothstep(0.25, 1.0, d + (nn - 0.5) * 0.45);
                   if (body <= 0.001) discard;
-                  vec3 col = mix(vec3(0.62, 0.68, 0.76), vec3(0.30, 0.33, 0.38), smoothstep(0.15, 0.95, vProgress)); // бело-сизое ядро -> серый хвост
+vec3 col=mix(vec3(.58,.68,.83),vec3(.28,.29,.39),smoothstep(.15,.95,vProgress)); col+=vec3(.85,.25,.035)*vRand.z*(1.-vProgress);
                   float alpha = body * (1.0 - smoothstep(0.55, 1.0, vProgress)) * vIntensity * vFade * 0.15;
                   gl_FragColor = vec4(col, alpha);
                   #include <tonemapping_fragment>
@@ -5789,6 +5797,41 @@ const filmTime=performerGrp.userData.filmTime={value:0};
     updateCrowd(0);
   }
   /* исполнитель на сцене: ходит по подиуму, читает в микрофон, качает рукой в такт */
+function concertRig(){
+    if(concertRig.state)return concertRig.state;
+    const axis=sectionAt(160).cx;
+    const positions=new THREE.Vector4(axis-7.65,axis+7.65,axis-4.25,axis+4.25);
+    return concertRig.state={jets:{value:new THREE.Vector4()},haze:{value:new THREE.Vector4()},positions:{value:positions},lights:[],
+      score:[1,4,8,2,2,8,4,1,5,0,10,0,3,12,3,12,1,2,4,8,5,10,3,12,0,0,0,0,15,0,15,0]};
+  }
+  function conductFire(g){
+    const rig=concertRig(),phase=g.phase+64,beat=Math.floor(phase),u=phase-beat;
+    const j=rig.jets.value,h=rig.haze.value;
+    const level=.76+.24*Math.min(1,g.kick+.38*g.drive);
+    for(let i=0;i<4;i++){
+      const mask=1<<i;
+      let flame=0,mist=.17;
+      for(let k=0;k<4;k++){
+        const at=(beat-k)%32,dt=u+k;
+        if(!(rig.score[at]&mask))continue;
+        const full=at>=28;
+        const lift=sstep(-.075,.115,dt)*(1-sstep(full?.53:.23,full?1.63:1.04,dt));
+        flame=Math.max(flame,lift*(full?1:at<8?.72:.87));
+        mist=Math.max(mist,.18+.76*sstep(.17,.81,dt)*(1-sstep(1.1,3.8,dt)));
+      }
+      const next=rig.score[(beat+1)%32];
+      if(next&mask)flame=Math.max(flame,.35*sstep(.925,1,u));
+      j.setComponent(i,.047+.953*level*flame);
+      h.setComponent(i,Math.max(mist,.89*sstep(24,25.5,beat%32+u)*(1-sstep(26.5,28,beat%32+u))));
+    }
+    const peak=Math.max(j.x,j.y,j.z,j.w);
+    for(let s=0;s<rig.lights.length;s++){
+      const light=rig.lights[s],outer=j.getComponent(s),inner=j.getComponent(s+2);
+      light.position.set((rig.positions.value.getComponent(s)*outer+rig.positions.value.getComponent(s+2)*inner)/(inner+outer),1.8+1.6*Math.max(inner,outer),90.1);
+      light.intensity=48*(outer*outer+inner*inner);
+    }
+    return peak;
+  }
   function stageCues(g) {
     const age=(g.time??0)-g.last, phase=g.phase, pi=Math.PI;
     const drive=g.drive*Math.exp(-4*Math.max(0,age-1.22*g.period));
@@ -5796,9 +5839,9 @@ const filmTime=performerGrp.userData.filmTime={value:0};
     const accent=0.5+0.5*Math.cos(pi*phase/2);
     const strength=.78+.22*accent;
     const hit=Math.max(g.kick,drive*pulse(0)**3*0.86);
-    const fire=Math.min(1,.21+.055*Math.sin(phase*Math.PI)**2+.74*strength*Math.max(g.kick,drive*pulse(0)**3));
+const fire=conductFire(g);
     return {drive,phase,accent,hit,fire,
-      smoke:.36+.29*accent+.35*drive*pulse(.26),
+smoke:concertRig().haze.value.x,
       sway:drive*Math.sin(pi*phase+.45),
       shoulder:drive*pulse(-.035)**1.35,
       elbow:drive*pulse(.025)**1.7,
@@ -5971,7 +6014,9 @@ const filmTime=performerGrp.userData.filmTime={value:0};
     performerGrp.rotation.x = Math.max(-0.05, Math.min(0.35, performerGrp.rotation.x));
     performerGrp.rotation.z = Math.max(-0.12, Math.min(0.12, performerGrp.rotation.z));
     if (perfRimLight) { // патч50: контровой свет усиливается залпами факелов и киком
-      perfRimLight.intensity = 150 + (flameEnvGlobal || 0) * 340 + kick * 140;
+perfRimLight.intensity=52+125*(flameEnvGlobal||0)+kick*22;
+      const keyLamp=performerGrp.userData.faceKey;
+      if(keyLamp&&performerHead){keyLamp.target=performerHead;keyLamp.position.x=performerGrp.position.x-2.6;}
       if (perfRimLight.target && perfRimLight.target.position) perfRimLight.target.position.set(performerGrp.position.x, performerGrp.position.y + 1.25, performerGrp.position.z);
     }
     if (perfGlbHolder57 && perfGlbOn57) { // патч57: GLB без костей — корпус качается целиком в бит (позиция/роуминг группы прежние)
@@ -6274,7 +6319,7 @@ function updateCrowd() {
           if (camera && camera.position && smokePtsMat.uniforms.uCamPos.value && smokePtsMat.uniforms.uCamPos.value.copy) smokePtsMat.uniforms.uCamPos.value.copy(camera.position);
           if (camera && renderer && THREE.MathUtils && THREE.MathUtils.degToRad) { const dbhS86 = renderer.domElement.height || window.innerHeight; smokePtsMat.uniforms.uScale.value = dbhS86 / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5))); }
         }
-        if (flameNozzleMat) flameNozzleMat.emissiveIntensity = 0.30 + fEnvB * 2.2 + Math.sin(t * 13.0) * 0.06; // тлеющий пилот в простое + вспышка сопла
+if (flameNozzleMat) flameNozzleMat.emissiveIntensity=.042;
         if (flameGlowMat) flameGlowMat.opacity = 0.10 + fEnvB * 0.42; // огненные блики на мокром асфальте у сопел
         if (runnerMatRef) runnerMatRef.emissiveIntensity = fEnvB * 0.09; // патч50+86: факелы на сцене — ковёр подсвечен у её кромки, в бит
         if (movingHeads91) movingHeads91.forEach((h91, i91) => { h91.rotation.y = Math.sin(t * 0.35 + i91 * 1.7) * 0.85; h91.rotation.x = -2.0 + Math.sin(t * 0.5 + i91 * 2.3) * 0.28; }); // патч91: moving-heads пан/тилт к собору; пульс конусов — clubLights по uKick/uSnare
