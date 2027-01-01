@@ -1542,7 +1542,7 @@
       if (n > 1.0 - vDissolve*0.82) discard;
       float fogF = smoothstep(uFogNear, uFogFar, vDepth);
       vec3 col = mix(uColor, uFogColor, fogF*0.85);
-      float alpha = a * uAlpha * vFade * (1.0 - vDissolve*0.35) * (1.0 - fogF*0.55);
+      float alpha = a * .42 * uAlpha * vFade * (1.0 - vDissolve*0.35) * (1.0 - fogF*0.55);
       gl_FragColor = vec4(col, alpha);
     }`;
   const gauss = () => (srand() + srand() + srand() - 1.5) / 1.5; // ≈ [-1,1], колоколообразно
@@ -1606,7 +1606,7 @@
         uFogNear: { value: 16 }, uFogFar: { value: 95 }, uAlpha: { value: 0.8 },
         uCenters: { value: distVecs },
       },
-      transparent: true, depthWrite: false, depthTest: true,
+      blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, depthTest: true,
     });
     distObj = new THREE.Points(distGeo, distMat);
     distObj.frustumCulled = false;
@@ -3384,7 +3384,19 @@ function buildHeroSkeleton122(hp) {
     const mode=(bar%3+3)%3;
     const envelope=(x,a,b,c,d)=>sstep(a,b,x)*(1-sstep(c,d,x));
     const hold=envelope(cue,12,15,17,19);
-    function put(name,matrix){const mesh=group[name];mesh.setMatrixAt(mesh.count++,matrix);}
+    const spinMat=state.spinMat||(state.spinMat=new THREE.Matrix4());
+    const turnStep=Math.PI/9, orbit=g.phase*Math.PI/24;
+    let scatter=0,flight=0,hitSide=0,shard=0;
+    function put(name,matrix){
+      const mesh=group[name];
+      if(scatter<.001){mesh.setMatrixAt(mesh.count++,matrix);return;}
+      const n=++shard,phi=n*2.39996,seed=.5+.5*Math.sin(n*17.23);
+      spinMat.makeRotationFromEuler(e.set(scatter*phi,flight*4,scatter*(1+seed*3)));
+      piece.multiplyMatrices(spinMat,matrix);
+      const m=matrix.elements;
+      piece.setPosition(m[12]+hitSide*scatter*(.33+.56*seed),lerp(m[13],.13+.2*seed,scatter)+flight*(.85+1.57*seed),m[14]+scatter*.67*Math.sin(phi));
+      mesh.setMatrixAt(mesh.count++,piece);
+    }
     function joint(out,parent,x,y,z,rx=0,ry=0,rz=0){
       local.makeRotationFromEuler(e.set(rx,ry,rz,'YXZ')).setPosition(x,y,z);
       return out.multiplyMatrices(parent,local);
@@ -3405,29 +3417,24 @@ function buildHeroSkeleton122(hp) {
       const salute=envelope(cue-2*depth,25,26.8,27.7,29.9);
       const cheer=Math.max(call,echo,salute*.75);
       let brace=0,shock=0;
-      if(p.pit){
-        const lane=p.lane,rank=p.theta;
-        const delay=mode===0?.12*Math.abs(lane-3.5):mode===1?.105*(7-lane):.105*lane;
-        const beatLocal=cue-delay;
-        const enter=sstep(16.65+.08*rank,20,beatLocal);
-        const recoil=sstep(20,20.68,beatLocal);
-        const away=sstep(20.8,25.9+.3*rank,beatLocal);
-        const stepBack=envelope(cue,12.4,15.2,16.3,17.65)*.21;
-        const impact=.285+rank*1.04+.095*Math.sin(lane*9+rank*4)*Math.min(1,rank);
-        const target=lerp(distance,impact,enter)+.49*recoil;
-        px=pitCenter+bank*(lerp(target,distance,away)+stepBack);
-        const stride=enter-away;
-        pz+=bank*.135*stride;
-        run=Math.sin(Math.PI*enter)+.66*Math.sin(Math.PI*away);
-        walkCycle=(enter*3.1+away*3.4)*Math.PI*2+p.ph;
-        brace=envelope(beatLocal,15.1,18.9,20.1,22.8);
-        shock=envelope(beatLocal,19.98,20.34,20.45,21.48);
-        leanRun=.21*run+.17*brace-.39*shock;
-        pitTurn=-bank*1.57*envelope(cue,9.3,14,24.3,29.4)+.44*brace;
-        if(crowdAO){
-          piece.makeRotationX(-Math.PI/2).scale(axis.set(.87,.87,1)).setPosition(px,.009,pz);
-          crowdAO.setMatrixAt(p.aoIdx,piece);crowdAO.instanceMatrix.needsUpdate=true;
-        }
+      const ring=p.pit===1,solo=p.pit===2,fight=p.pit===3;
+      const theta=p.lane*turnStep+orbit;
+      const dance=g.phase%16,flip=envelope(dance,2,4,11.8,14);
+      let punch=0;
+      scatter=flight=shard=0;
+      if(ring){
+        px=pitCenter+3.23*Math.sin(theta);pz=80.8+3.23*Math.cos(theta);
+        walkCycle=clock;run=.61;
+      }else if(fight){
+        const b=(g.phase+4*p.lane)%12;
+        hitSide=Math.sign(p.x-pitCenter-7.15);
+        const victim=Math.floor((g.phase+4*p.lane)/12)%2?1:-1;
+        const jab=envelope(b,.2,1,1.14,1.85)+envelope(b,2,2.65,2.84,3.55);
+        const hook=envelope(b,4.1,5,5.25,6.35);
+        punch=hitSide===victim?jab:hook;
+        px-=hitSide*(.34*punch+.17*envelope(b,1,4,5.4,7));
+        if(hitSide===victim){scatter=envelope(b,5,5.64,7.65,9.4);const f=clamp((b-5)/2.12,0,1);flight=4*f*(1-f);}
+        leanRun=.22*punch;
       }
       const dx=px-eye.x,dz=pz-eye.z,dist=Math.hypot(dx,dz);
       const alongView=dx*direction.x+dz*direction.z;
@@ -3439,7 +3446,7 @@ function buildHeroSkeleton122(hp) {
       if(p.rigLevel!==undefined&&Math.abs(dist-(level===2||p.rigLevel===2?(mobileLite?2.1:4.7):(mobileLite?6:11)))<.24)level=p.rigLevel;
       p.rigLevel=level; group=levels[level];
       const slow=Math.sin(t*.73+p.ph*2),mood=.5+.5*Math.sin(t*(.36+.19*s)+i*4.74);
-      const ph=clock-(.035*(88-p.z)+.28*s)+slow*.36+p.ph*.23,beat=ph*2;
+      const ph=clock-(.035*(88-p.z)+.28*s)+slow*.36+p.ph*.23,beat=ring?clock*2:ph*2;
       const energy=(.21+.46*mood+.32*cheer)*(1-.83*hold);
       const jump=!p.pit&&i%4===0?.146*echo*Math.pow(.5-.5*Math.cos(beat),2):0;
       const waveLR=Math.sin(ph), peak=.5+.5*Math.cos(beat-.25);
@@ -3447,13 +3454,29 @@ function buildHeroSkeleton122(hp) {
       const counter=Math.sin(ph*.5+p.ph);
       const push=(.3+.7*mood)*music*(.38+.62*(.5+.5*Math.sin(ph*.25+p.ph)));
       const weight=(.039*waveLR*music+.015*counter)*energy;
-      const yaw=p.ry+pitTurn+energy*(.21*slow*mood+.11*counter+.11*Math.sin(ph*.5+i)*music)-bank*.19*echo;
-      root.makeRotationY(yaw).scale(axis.set(p.sXZ,p.sY,p.sXZ)).setPosition(px,(p.baseY||0)+jump,pz);
-      const y=.925-.047*hold-.076*brace-.067*run-(.057+.058*s)*grooveHit-.014*(1+counter);
-      joint(pelvis,root,weight,y,0,.03,0,-.055*waveLR*music);put('hips',pelvis);
+      const yaw=ring?theta+Math.PI:fight?p.ry:solo?Math.PI+g.phase*Math.PI*.5+Math.PI*2*sstep(4,11.8,dance)*4:p.ry+energy*(.21*slow*mood+.11*counter+.12*Math.sin(ph*.5+i)*music)-bank*.19*echo;
+      root.makeRotationY(yaw).scale(axis.set(p.sXZ,p.sY,p.sXZ)).setPosition(px,jump,pz);
+      const y=ring?.875+.028*Math.cos(beat):.925-.047*hold-.076*brace-.067*run-(.057+.058*s)*grooveHit-.014*(1+counter);
+      if(solo){
+        const roll=Math.PI*flip;
+        const height=.91*Math.max(0,Math.cos(roll))+.75*Math.max(0,-Math.cos(roll))+.55*Math.sin(roll)+.035;
+        joint(pelvis,root,0,height,0,0,0,roll);
+      }else joint(pelvis,root,ring?0:weight,y,0,ring?0:.03,0,ring?0:-.055*waveLR*music);
+      put('hips',pelvis);
       for(let side=-1;side<=1;side+=2){
+        if(solo){
+          const split=flip*(.54+.42*Math.cos(clock*1.5))+.17;
+          joint(upper,pelvis,side*.096,0,0,Math.PI+side*.32*Math.sin(clock),0,side*split);put('thigh',upper);
+          joint(lower,upper,0,.441,0,.5+.47*Math.sin(clock*1.5+side),0,0);put('shin',lower);
+          joint(foot,lower,0,.451,0,Math.PI,side*.22,0);put('foot',foot);continue;
+        }
+        if(ring){
+          hip.set(side*.096,y,0);
+          ankle.set(side*.183+.138*side*Math.sin(walkCycle),.073+.115*Math.max(0,side*Math.cos(walkCycle)),side*.07);
+        }else{
         hip.set(.096*side,0,0).applyAxisAngle(axis.set(0,0,1),-.055*waveLR*music);hip.x+=weight;hip.y+=y;
         ankle.set(side*(.174+.045*s),.073+.165*run*Math.max(0,side*Math.cos(walkCycle)),side*(.052*Math.sin(i)+.33*run*Math.sin(walkCycle)));
+        }
         axis.subVectors(ankle,hip);const length=axis.length();axis.normalize();
         const along=(length*length+.441*.441-.451*.451)/(2*length);
         mid.copy(hip).addScaledVector(axis,along);
@@ -3463,18 +3486,19 @@ function buildHeroSkeleton122(hp) {
         joint(foot,root,ankle.x,ankle.y,ankle.z,0,side*.15);put('foot',foot);
       }
       const torso=leanRun+.075+grooveHit*(style===2?.32:.16)+.055*counter;
-      joint(chest,pelvis,0,.16,0,torso,.17*waveLR*music,-.084*waveLR*music);put('chest',chest);
+      if(ring||solo){joint(chest,pelvis,0,.16,0);put('chest',chest);}else{      joint(chest,pelvis,0,.16,0,torso,.17*waveLR*music,-.084*waveLR*music);put('chest',chest);}
       const look=(s-.5)*.8+.41*Math.sin(ph*.27+p.ph)+(style===3?.47*counter:0);
       joint(head,chest,0,.463,-.036,-.17+.24*music*Math.cos(beat-.66)+.055*counter,look,.085*counter);put('skull',head);
       joint(turn,head,0,.08,0,.045+.20*push*peak+.12*g.clap);
       joint(jaw,turn,0,-.08,0);put('jaw',jaw);
       for(let side=-1;side<=1;side+=2){
         const holding=side<0&&(carrier||poster);
-        if(!p.pit && style===5 && !carrier && !poster){
-          // Solve a two-link chain from the shoulder to the palm. Hands touch on the downbeat.
+        if((solo&&flip>.9)||ring||(!p.pit && style===5 && !carrier && !poster)){
           const open=(1-Math.pow(.5+.5*Math.cos(beat),3))*music;
           hip.set(side*.201,.373,0);
-          ankle.set(side*(.021+.293*open),.522+.054*counter,.371-.12*open);
+          if(solo)ankle.set(side*(.409+.045*Math.cos(clock)),.216,.143);
+          else if(ring)ankle.set(side*3.23*Math.sin(turnStep)*.5,.276+.087*Math.sin(clock+theta-side*turnStep*.5),3.23*(1-Math.cos(turnStep))*.5);
+          else ankle.set(side*(.021+.293*open),.522+.054*counter,.371-.12*open);
           axis.subVectors(ankle,hip);
           const length=axis.length(),along=(length*length+.298*.298-.259*.259)/(2*length);
           axis.normalize();bend.set(side*.85,-1,.12);bend.addScaledVector(axis,-bend.dot(axis)).normalize();
@@ -3483,7 +3507,7 @@ function buildHeroSkeleton122(hp) {
           local.compose(hip,q,state.one);upper.multiplyMatrices(chest,local);put('upper',upper);
           dir.subVectors(ankle,mid).normalize();q.setFromUnitVectors(state.up,dir);
           local.compose(mid,q,state.one);lower.multiplyMatrices(chest,local);put('lower',lower);
-          joint(hand,chest,ankle.x,ankle.y,ankle.z,.17,-side*1.57,side*.08);put('hand',hand);continue;
+          joint(hand,chest,ankle.x,ankle.y,ankle.z,solo?Math.PI/2:.17,-side*1.57,side*.08);put(ring?'grasp':'hand',hand);continue;
         }
         const swing=side*waveLR;
         let lift=.25+.42*(1-push),forward=.20+.18*counter,flex=.22+.4*(1-peak);
@@ -3516,6 +3540,8 @@ function buildHeroSkeleton122(hp) {
           }
         }
         lift=Math.min(.79,lift);
+        if(solo){lift=.75+.2*Math.sin(clock+side);forward=lerp(2.2,.22,flip);flex=.82+.48*flip;}
+        if(fight){const strike=side<0?punch:0;lift=.16;forward=2.24-.67*strike;flex=1.89-1.77*strike;}
         joint(upper,chest,side*.201,.373,0,forward,0,-side*lift);put('upper',upper);
         joint(lower,upper,0,.298,0,-flex*.50,0,side*flex*.87);put('lower',lower);
         joint(hand,lower,0,.259,0,.19*Math.sin(beat-.35),side*.16,side*.1*counter);
@@ -4982,28 +5008,25 @@ const filmTime=performerGrp.userData.filmTime={value:0};
       const isMob = window.innerWidth < 760 || (navigator.userAgent && /Mobi|Android/i.test(navigator.userAgent));
       const persons = [];
       { // v7.11: толпа только перед сценой — ровно 120 слотов равномерной сеткой, центр без прохода; ряды вдоль дорожки (фаны у ковра) и городские ходоки убраны по заказу владельца
-        // Staggered spectators around two facing blocks.
-        function addFan(x,z,ry,pit=0,lane=0,theta=0,radius=0){
-          persons.push({x,z,ry,pit,lane,theta,radius,sY:.88+srand()*.16,sXZ:.82+srand()*.115,
-            v:pit?0:Math.floor(srand()*4),ph:srand()*6.28,sp:.8+srand()*.7,baseY:0});
+        // Full audience with reserved dance and fight spaces.
+        function fan(x,z,ry,pit=0,lane=0){
+          persons.push({x,z,ry,pit,lane,sY:pit?1:.88+srand()*.16,sXZ:pit?1:.82+srand()*.115,v:pit?0:Math.floor(srand()*4),ph:srand()*6.28,sp:.8+srand()*.7,baseY:0});
         }
         for(let row=0;row<16;row++){
           const z=87.15-row*.92,sec=sectionAt(z);
-          for(const side of [-1,1]){
-            const edge=sec.hw-.64+(sec.cx-axisX)*side;
-            for(let d=.58+(row%2)*.49;d<edge;d+=1.00){
-              if((Math.abs(z-80.8)<5.25 && d<6.45) || d<1.17)continue;
-              addFan(axisX+side*d+(srand()-.5)*.22,z+(srand()-.5)*.255,
-                -side*Math.atan2(d,93.2-z)*.53+(srand()-.5)*.18);
-            }
+          for(let k=-15;k<=15;k++){
+            const x=axisX+k*1.025+(row%2)*.49+(srand()-.5)*.135,zz=z+(srand()-.5)*.14;
+            if(Math.abs(x-sec.cx)>sec.hw-.62||Math.hypot(x-axisX,zz-80.8)<4.16)continue;
+            if(Math.abs(x-axisX-7.15)<2.13&&Math.abs(zz-82.6)<2.94)continue;
+            fan(x,zz,Math.atan2(axisX-x,93.2-z)*.61+(srand()-.5)*.26);
           }
         }
-        for(let rank=0;rank<4;rank++){
-          for(let lane=0;lane<8;lane++)for(const side of [-1,1]){
-            const d=2.24+rank*1.015+.032*(lane-3.5)**2+.114*Math.sin(lane*13+rank*7)+.043*Math.cos(side*lane+rank);
-            addFan(axisX+side*d,80.8+(lane-3.5)*1.17+.124*Math.cos(rank*5+lane),-side*.16,side,lane,rank,d);
-          }
+        for(let j=0;j<18;j++){
+          const a=j*Math.PI/9;
+          fan(axisX+3.23*Math.sin(a),80.8+3.23*Math.cos(a),a+Math.PI,1,j);
         }
+        fan(axisX,80.8,Math.PI,2);
+        for(let j=0;j<3;j++)for(const side of [-1,1])fan(axisX+7.15+side*.85,80.9+j*1.7,-side*Math.PI/2,3,j);
 
       }
       // патч90: stageExclusionBox по ТЗ — вся сцена (подиум+боковые крылья/динамики+фермы+экранный блок), expand 1.2 м; толпа внутри — за барьер
@@ -5380,18 +5403,18 @@ const filmTime=performerGrp.userData.filmTime={value:0};
                 varying float vProgress; varying float vIntensity; varying vec3 vRand; varying float vFade;
                 void main(){
           float inten = uKick * 0.72;
-          float jetH = 3.2 + uRealBeat + 0.55*uSnare;
-                  float progress = fract(uTime * 0.9 + aLifeOffset);
+          float jetH = 4.4 + uRealBeat + 1.65*uSnare;
+                  float progress = fract(uTime * 0.49 + aLifeOffset);
                   float y = pow(progress, 0.55) * jetH;
                   float ang = aRandom.x * 6.28318 + uTime * (0.6 + aRandom.y * 1.2) * (aRandom.z > 0.5 ? 1.0 : -1.0);
                   float rad = (0.05 + pow(progress, 1.25) * 0.85) * (0.3 + 0.7 * aRandom.y); // старт узко и резко, дальше биллоу шире
                   vec3 p = aJetPos + vec3(cos(ang) * rad, y, sin(ang) * rad);
-                  p.x += progress * progress * 0.25 * sin(uTime * 0.5 + aJetIndex * 1.3);
+                  p.x += (mod(aJetIndex,2.0)<0.5?-1.0:1.0)*(0.72+progress*1.35); p.x += progress * progress * 0.25 * sin(uTime * 0.5 + aJetIndex * 1.3);
                   vec4 mv = modelViewMatrix * vec4(p, 1.0);
                   float dist = max(0.4, -mv.z);
                   float camd = length((modelMatrix * vec4(p, 1.0)).xyz - uCamPos); // патч87: дистанция в мировых координатах (локальная p ломалась при сдвинутом родителе)
                   vFade = 1.0 - smoothstep(55.0, 90.0, camd);
-                  float sz = mix(0.10, 0.60, pow(progress, 0.8)) * (0.7 + 0.6 * aRandom.z); // спрайты растут с высотой — облако
+                  float sz = mix(0.23, 1.25, pow(progress, 0.8)) * (0.7 + 0.6 * aRandom.z); // спрайты растут с высотой — облако
                   float intenFade = smoothstep(0.0, 0.08, inten);
                   gl_PointSize = clamp(sz * uScale / dist * intenFade, 0.0, 180.0);
                   vProgress = progress; vIntensity = inten * intenFade; vRand = aRandom;
@@ -5431,7 +5454,7 @@ const filmTime=performerGrp.userData.filmTime={value:0};
                   float body = 1.0 - smoothstep(0.25, 1.0, d + (nn - 0.5) * 0.45);
                   if (body <= 0.001) discard;
                   vec3 col = mix(vec3(0.62, 0.68, 0.76), vec3(0.30, 0.33, 0.38), smoothstep(0.15, 0.95, vProgress)); // бело-сизое ядро -> серый хвост
-                  float alpha = body * (1.0 - smoothstep(0.55, 1.0, vProgress)) * vIntensity * vFade * 0.20;
+                  float alpha = body * (1.0 - smoothstep(0.55, 1.0, vProgress)) * vIntensity * vFade * 0.15;
                   gl_FragColor = vec4(col, alpha);
                   #include <tonemapping_fragment>
                   #include <colorspace_fragment>
@@ -5759,7 +5782,7 @@ const filmTime=performerGrp.userData.filmTime={value:0};
         });
         aoMeshC.instanceMatrix.needsUpdate = true;
         aoMeshC.renderOrder = 1;
-        cityGroup.add(aoMeshC); aoMeshC.visible = true; // v7.17: контактные AO-тени толпы включены // патч32: AO-пятна скрыты в пользу световых пятен
+        aoMeshC.visible=false;crowdAO=null;
       }
     })();
     audienceRig=buildAudienceRig();
@@ -5773,9 +5796,9 @@ const filmTime=performerGrp.userData.filmTime={value:0};
     const accent=0.5+0.5*Math.cos(pi*phase/2);
     const strength=.78+.22*accent;
     const hit=Math.max(g.kick,drive*pulse(0)**3*0.86);
-    const fire=Math.min(1,strength*Math.max(g.kick,drive*pulse(0)**6));
+    const fire=Math.min(1,.21+.055*Math.sin(phase*Math.PI)**2+.74*strength*Math.max(g.kick,drive*pulse(0)**3));
     return {drive,phase,accent,hit,fire,
-      smoke:drive*(.25+.75*pulse(.26)),
+      smoke:.36+.29*accent+.35*drive*pulse(.26),
       sway:drive*Math.sin(pi*phase+.45),
       shoulder:drive*pulse(-.035)**1.35,
       elbow:drive*pulse(.025)**1.7,
@@ -7252,7 +7275,7 @@ function updateBeatAudio(dt) {
         mcol += texture2D(tDiffuse, uv - stepUv*2.0).rgb;
         mcol += texture2D(tDiffuse, uv + stepUv*3.2).rgb;
         mcol += texture2D(tDiffuse, uv - stepUv*3.2).rgb;
-        col = mix(col, mcol / 7.0, clamp(blurAmt / 0.014, 0.0, 1.0) * 0.32);
+        col = mix(col, mcol / 7.0, clamp(blurAmt / 0.014, 0.0, 1.0) * 0.08);
       }
       // Spiral HDR highlight filter. Soft threshold per tap avoids cross-shaped ghosts.
       vec2 px = 1.0 / max(uRes,vec2(1.0));
@@ -7457,8 +7480,8 @@ function updateBeatAudio(dt) {
     keyLight.shadow.camera.left = -16; keyLight.shadow.camera.right = 16;
     keyLight.shadow.camera.top = 16; keyLight.shadow.camera.bottom = -16;
     keyLight.shadow.camera.near = 1; keyLight.shadow.camera.far = 60;
-    keyLight.shadow.bias = -0.00015; // v7.20: острее контакт теней
-    keyLight.shadow.normalBias = 0.015; // v7.20
+    keyLight.shadow.bias = -0.00032; // v7.20: острее контакт теней
+    keyLight.shadow.normalBias = 0.035; // v7.20
     keyLight.shadow.radius = 4;
     scene.add(keyLight); scene.add(keyLight.target);
     headLight = new THREE.SpotLight(0xffc4a3, 55, 46, 0.52, 0.55, 1.5);
