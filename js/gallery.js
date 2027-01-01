@@ -3311,42 +3311,6 @@ function buildHeroSkeleton122(hp) {
   }
 
   let audienceRig=null;
-  function makeRites(){
-    const center=sectionAt(160).cx;
-    const ring=new THREE.Mesh(new THREE.PlaneGeometry(12.4,12.4),new THREE.ShaderMaterial({
-      uniforms:{time:{value:0},kick:{value:0}},transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,
-      vertexShader:`varying vec2 v;void main(){v=(uv-.5)*12.4;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
-      fragmentShader:`varying vec2 v;uniform float time,kick;
-      float ink(float d){return 1.-smoothstep(.006,.014+fwidth(d),abs(d));}
-      void main(){
-        float r=length(v),a=atan(v.y,v.x)+time*.14;
-        float star=r*cos(mod(a+0.6283185,1.256637)-.6283185);
-        float glyph=ink(star-3.31)*.4+ink(r-4.39)+ink(r-5.46)+.45*ink(r-5.61);
-        float w=fract(a*10.185916)-.5;
-        float rune=ink(abs(w)*.45-abs(r-4.91)*.55)*step(abs(r-4.91),.27);
-        float light=(.15+.12*kick)*glyph+.16*rune+.05*exp(-6.*abs(r-5.46));
-        gl_FragColor=vec4(mix(vec3(.29,.09,1.),vec3(1.,.11,.025),.5+.5*sin(a*3.))*light,1.);
-      }`
-    }));
-    ring.rotation.x=-Math.PI/2;ring.position.set(center,.017,80.8);cityGroup.add(ring);
-    const geo=new THREE.BufferGeometry(),pos=new THREE.BufferAttribute(new Float32Array(64*32*3),3),col=new THREE.BufferAttribute(new Float32Array(64*32*3),3);
-    geo.setAttribute('position',pos);geo.setAttribute('color',col);
-    const sparks=new THREE.Points(geo,new THREE.ShaderMaterial({
-      transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,vertexColors:true,
-      vertexShader:`varying vec3 c;void main(){c=color;vec4 p=modelViewMatrix*vec4(position,1.);gl_Position=projectionMatrix*p;gl_PointSize=clamp(48./max(.3,-p.z),1.,21.);}`,
-      fragmentShader:`varying vec3 c;void main(){float d=length(gl_PointCoord-.5);gl_FragColor=vec4(c,exp(-19.*d*d));}`
-    }));sparks.frustumCulled=false;cityGroup.add(sparks);
-    return {begin(t,g){ring.material.uniforms.time.value=t;ring.material.uniforms.kick.value=g.kick;pos.needsUpdate=col.needsUpdate=true;},
-      mark(p,x,z,burst,flight,home,b){
-        const start=(p.lane*2+(p.pit>0?1:0))*32;
-        for(let j=0;j<32;j++){
-          const u=(j/32+b*.61+30)%1,a=j*2.4+b*p.pit*5,r=(.17+.59*u)*burst;
-          const power=burst*(1-u)*2.35;
-          pos.setXYZ(start+j,x+r*Math.cos(a),.04+u*(1.9+flight*1.6),z+r*Math.sin(a));
-          col.setXYZ(start+j,power*(1-.63*home),power*(.24+.32*u),power*(.09+home));
-        }
-      }};
-  }
   function buildAudienceRig(){
     const cv=makeCanvas(512,512),ctx=cv.getContext('2d'),im=ctx.createImageData(512,512);
     let seed=127;
@@ -3373,7 +3337,7 @@ function buildHeroSkeleton122(hp) {
     }
     const map=new THREE.CanvasTexture(cv);map.wrapS=map.wrapT=THREE.RepeatWrapping;
     const material=new THREE.ShaderMaterial({uniforms:{filmTime:{value:0},patina:{value:map},pulse:{value:0},fire:{value:0}},side:THREE.DoubleSide,
-      vertexShader:"attribute float mineral;\nvarying vec3 vLocal,vSurface,vNormalW,vPoint;\nvarying float vBone;\nvoid main(){\n  vec4 wp=modelMatrix*instanceMatrix*vec4(position,1.);\n  vPoint=wp.xyz;\n  vLocal=position;vSurface=normal;\n  vNormalW=normalize(mat3(modelMatrix)*mat3(instanceMatrix)*normal);\n  vBone=mineral;\n  gl_Position=projectionMatrix*viewMatrix*wp;\n}",fragmentShader:"uniform sampler2D patina;\nuniform float pulse, fire, filmTime;\nvarying vec3 vLocal,vSurface,vNormalW,vPoint;\nvarying float vBone;\nvoid main(){\n  vec3 n=normalize(vNormalW)*(gl_FrontFacing?1.:-1.);\n  vec3 viewDir=normalize(cameraPosition-vPoint);\n  vec3 weights=pow(abs(vSurface),vec3(3.));\n  weights/=max(dot(weights,vec3(1.)),.001);\n  vec3 q=vLocal*5.2;\n  vec3 detail=texture2D(patina,q.xy).rgb*weights.z+texture2D(patina,q.yz).rgb*weights.x+texture2D(patina,q.zx).rgb*weights.y;\n  vec3 alabaster=mix(vec3(.255,.205,.152),vec3(.80,.78,.70),detail.r);\n  alabaster*=mix(.48,1.05,detail.g);\n  float occlusion=clamp(vBone,0.,1.15);\n  float facing=max(dot(n,viewDir),0.);\n  float rim=pow(1.-facing,3.);\n  vec3 key=normalize(vec3(-.48,.88,-.36));\n  vec3 back=normalize(vec3(.32,.54,.91));\n  float a=max(dot(n,key),0.),b=max(dot(n,back),0.);\n  vec3 cold=vec3(.48,.66,1.);\n  vec3 hot=vec3(1.,.21,.055);\n  float stage=.55+.47*pulse+.24*fire;\n  vec3 indirect=mix(vec3(.045,.033,.036),vec3(.225,.247,.305),clamp(.5+.5*n.y,0.,1.));\n  alabaster*=.88+.20*detail.g;vec3 c=alabaster*occlusion*(indirect+cold*a*.91+hot*b*stage*.80);\n  c+=occlusion*(.22*cold*pow(max(dot(n,normalize(key+viewDir)),0.),20.)+rim*(.30*cold+.76*hot*b*stage));\n  if(vBone<0.)c=vec3(1.,.14,.012)*(1.6+pulse*1.35)+vec3(1.,.65,.21)*pow(facing,4.);\n  float dist=length(cameraPosition-vPoint);\n  c=mix(c,vec3(.035,.025,.032),.42*smoothstep(9.,31.,dist));\n  gl_FragColor=vec4(c,1.);\n  #include <tonemapping_fragment>\n  #include <colorspace_fragment>\n float dust=fract(52.982*fract(dot(gl_FragCoord.xy+floor(filmTime*22.)*vec2(3.1,7.7),vec2(.06711056,.00583715))))-.5;\n gl_FragColor.rgb+=vec3(dust*.046)*smoothstep(.012,.19,max(gl_FragColor.r,gl_FragColor.b));\n}"});
+      vertexShader:"attribute float mineral;\nvarying vec3 vLocal,vSurface,vNormalW,vPoint;\nvarying float vBone;\nvoid main(){\n  vec4 wp=modelMatrix*instanceMatrix*vec4(position,1.);\n  vPoint=wp.xyz;\n  vLocal=position;vSurface=normal;\n  vNormalW=normalize(mat3(modelMatrix)*mat3(instanceMatrix)*normal);\n  vBone=mineral;\n  gl_Position=projectionMatrix*viewMatrix*wp;\n}",fragmentShader:"uniform sampler2D patina;\nuniform float pulse, fire, filmTime;\nvarying vec3 vLocal,vSurface,vNormalW,vPoint;\nvarying float vBone;\nvoid main(){\n  vec3 n=normalize(vNormalW)*(gl_FrontFacing?1.:-1.);\n  vec3 viewDir=normalize(cameraPosition-vPoint);\n  vec3 weights=pow(abs(vSurface),vec3(3.));\n  weights/=max(dot(weights,vec3(1.)),.001);\n  vec3 q=vLocal*5.2;\n  vec3 detail=texture2D(patina,q.xy).rgb*weights.z+texture2D(patina,q.yz).rgb*weights.x+texture2D(patina,q.zx).rgb*weights.y;\n  vec3 alabaster=mix(vec3(.255,.205,.152),vec3(.80,.78,.70),detail.r);\n  alabaster*=mix(.48,1.05,detail.g);\n  float occlusion=clamp(vBone,0.,1.15);\n  float facing=max(dot(n,viewDir),0.);\n  float rim=pow(1.-facing,3.);\n  vec3 key=normalize(vec3(-.48,.88,-.36));\n  vec3 back=normalize(vec3(.32,.54,.91));\n  float a=max(dot(n,key),0.),b=max(dot(n,back),0.);\n  vec3 cold=vec3(.48,.66,1.);\n  vec3 hot=vec3(1.,.21,.055);\n  float stage=.55+.47*pulse+.24*fire;\n  vec3 indirect=mix(vec3(.045,.033,.036),vec3(.225,.247,.305),clamp(.5+.5*n.y,0.,1.));\n  alabaster*=.88+.20*detail.g;vec3 c=alabaster*occlusion*(indirect+cold*a*.64+hot*b*stage*.80);\n  c+=occlusion*(.22*cold*pow(max(dot(n,normalize(key+viewDir)),0.),20.)+rim*(.30*cold+.76*hot*b*stage));\n  if(vBone<0.)c=vec3(1.,.14,.012)*(1.6+pulse*1.35)+vec3(1.,.65,.21)*pow(facing,4.);\n  float dist=length(cameraPosition-vPoint); c*=mix(1.,.51,smoothstep(3.,11.,abs(vPoint.x-1.1)));\n  c=mix(c,vec3(.035,.025,.032),.42*smoothstep(9.,31.,dist));\n  gl_FragColor=vec4(c,1.);\n  #include <tonemapping_fragment>\n  #include <colorspace_fragment>\n float dust=fract(52.982*fract(dot(gl_FragCoord.xy+floor(filmTime*22.)*vec2(3.1,7.7),vec2(.06711056,.00583715))))-.5;\n gl_FragColor.rgb+=vec3(dust*.046)*smoothstep(.012,.19,max(gl_FragColor.r,gl_FragColor.b));\n}"});
     const levels=[];
     for(let level=0;level<3;level++){
       const meshes={};
@@ -3388,7 +3352,7 @@ function buildHeroSkeleton122(hp) {
     if(glowMesh)glowMesh.visible=false;
     const stats={count:crowdPersons.length,visible:0,levels:[0,0,0]};
     window.__heroCrowd122=stats;
-    return {levels,material,stats,rites:makeRites()};
+    return {levels,material,stats};
   }
 
   function poseAudience(t){
@@ -3414,25 +3378,13 @@ function buildHeroSkeleton122(hp) {
     const clock=g.phase*Math.PI;
     let group;
     const pitCenter=sectionAt(160).cx;
-    const spinM=state.spinM||(state.spinM=new THREE.Matrix4());
     const piece=state.piece||(state.piece=new THREE.Matrix4());
-    const rites=audienceRig.rites; if(rites)rites.begin(t,g);let vortex=0,twist=0,assemblyBeat=0;let burst=0,flight=0,partIndex=0,impactSide=0,laneSeed=0;
-    function put(name,matrix){
-      const mesh=group[name];
-      if(burst>0){
-        const id=++partIndex+laneSeed*37;
-        const seed=Math.sin(id*77.39)*.5+.5;
-        const merge=1-sstep(5.52+clamp(matrix.elements[13],0,1.8)*.21,6.18+clamp(matrix.elements[13],0,1.8)*.21,assemblyBeat);const dissolve=assemblyBeat>=5.52?merge:burst;const turnAngle=dissolve*(1.9+seed*3.1);
-        spinM.makeRotationFromEuler(e.set(turnAngle,turnAngle*Math.cos(id),turnAngle*.62));
-        piece.multiplyMatrices(spinM,matrix);
-        const m=matrix.elements;
-        const radius=(.22+1.33*seed)*(1-.68*vortex),dx=radius*Math.sin(twist+id),dz=radius*Math.cos(twist+id);
-        const partY=.12+.21*seed+vortex*(.36+1.55*seed);
-        const y=lerp(m[13],partY,dissolve)+flight*(1.16+1.62*seed);
-        piece.setPosition(m[12]+dissolve*dx,Math.max(.09,y),m[14]+dissolve*dz);
-        mesh.setMatrixAt(mesh.count++,piece);
-      }else mesh.setMatrixAt(mesh.count++,matrix);
-    }
+    // 32 beats: call, reply, held breath, shoulder check, release.
+    const bar=Math.floor(g.phase/32),cue=g.phase-bar*32;
+    const mode=(bar%3+3)%3;
+    const envelope=(x,a,b,c,d)=>sstep(a,b,x)*(1-sstep(c,d,x));
+    const hold=envelope(cue,12,15,17,19);
+    function put(name,matrix){const mesh=group[name];mesh.setMatrixAt(mesh.count++,matrix);}
     function joint(out,parent,x,y,z,rx=0,ry=0,rz=0){
       local.makeRotationFromEuler(e.set(rx,ry,rz,'YXZ')).setPosition(x,y,z);
       return out.multiplyMatrices(parent,local);
@@ -3444,32 +3396,34 @@ function buildHeroSkeleton122(hp) {
     for(let i=0;i<crowdPersons.length;i++){
       const p=crowdPersons[i],s=(i*.61803398875)%1,phrase=(g.phase+s*6)/(6+i%7),style=(!p.pit&&i%7===5)?5:(i+Math.floor(phrase)*3)%5;
       let px=p.x,pz=p.z,run=0,leanRun=0,walkCycle=0,pitTurn=0;
-      burst=0;flight=0;partIndex=0;
+      const bank=Math.sign(p.x-pitCenter),depth=clamp((p.z-75)/12,0,1);
+      const distance=Math.abs(p.x-pitCenter);
+      const response=cue-(bank===(mode===1?1:-1)?0:4)-1.9*depth;
+      const call=envelope(response,0,.98,1.66,3.8);
+      const surge=cue-20-.32*distance-.25*depth;
+      const echo=envelope(surge,0,.62,1.18,3.75);
+      const salute=envelope(cue-2*depth,25,26.8,27.7,29.9);
+      const cheer=Math.max(call,echo,salute*.75);
+      let brace=0,shock=0;
       if(p.pit){
-        const n=p.lane, period=7+(n*7%5),offset=(n*13+Math.floor(n/3))%period;
-        const round=Math.floor((g.phase+offset)/period);
-        const chance=k=>.5+.5*Math.sin(n*65.237+round*33.851+k*78.23);
-        const delay=(period>8?Math.floor(chance(1)*2.8):0);
-        const b=g.phase+offset-period*round-delay;
-        const dash=sstep(.2+chance(3)*.51,2.96,b);
-        const home=sstep(3.8,5.51,b);
-        const travel=dash*(1-home), side=p.pit,angle=p.theta;
-        const offsetHit=(chance(4)-.5)*4.7;
-        const bendPath=Math.sin(Math.PI*travel)*(.26+.68*chance(5))*side*Math.cos(round+n);
-        const lateral=offsetHit*travel+bendPath;
-        const radial=side*lerp(p.radius,.23,travel);
-        px=pitCenter+radial*Math.sin(angle)+lateral*Math.cos(angle);
-        pz=80.8+radial*Math.cos(angle)-lateral*Math.sin(angle);
-        run=Math.sin(Math.PI*dash);
-        leanRun=.36*run+.24*sstep(2.35,2.9,b)*(1-sstep(3,3.55,b));
-        walkCycle=b*Math.PI*(2.5+.92*chance(8));
-        pitTurn=-side*Math.atan2(offsetHit,p.radius)*run;
-        impactSide=side;laneSeed=n*2+(side>0?1:0)+round*73;
-        const air=clamp((b-3)/1.82,0,1);
-        burst=(1-(1-air)**3)*(1-sstep(5.52,6.58,b));
-        flight=4*air*(1-air);
-        assemblyBeat=b;vortex=home;twist=angle+side*(b-3)*3.9;
-        if(rites)rites.mark(p,px,pz,burst,flight,home,b);
+        const lane=p.lane,rank=p.theta;
+        const delay=mode===0?.12*Math.abs(lane-3.5):mode===1?.105*(7-lane):.105*lane;
+        const beatLocal=cue-delay;
+        const enter=sstep(16.65+.08*rank,20,beatLocal);
+        const recoil=sstep(20,20.68,beatLocal);
+        const away=sstep(20.8,25.9+.3*rank,beatLocal);
+        const stepBack=envelope(cue,12.4,15.2,16.3,17.65)*.21;
+        const impact=.285+rank*1.04+.095*Math.sin(lane*9+rank*4)*Math.min(1,rank);
+        const target=lerp(distance,impact,enter)+.49*recoil;
+        px=pitCenter+bank*(lerp(target,distance,away)+stepBack);
+        const stride=enter-away;
+        pz+=bank*.135*stride;
+        run=Math.sin(Math.PI*enter)+.66*Math.sin(Math.PI*away);
+        walkCycle=(enter*3.1+away*3.4)*Math.PI*2+p.ph;
+        brace=envelope(beatLocal,15.1,18.9,20.1,22.8);
+        shock=envelope(beatLocal,19.98,20.34,20.45,21.48);
+        leanRun=.21*run+.17*brace-.39*shock;
+        pitTurn=-bank*1.57*envelope(cue,9.3,14,24.3,29.4)+.44*brace;
         if(crowdAO){
           piece.makeRotationX(-Math.PI/2).scale(axis.set(.87,.87,1)).setPosition(px,.009,pz);
           crowdAO.setMatrixAt(p.aoIdx,piece);crowdAO.instanceMatrix.needsUpdate=true;
@@ -3486,15 +3440,16 @@ function buildHeroSkeleton122(hp) {
       p.rigLevel=level; group=levels[level];
       const slow=Math.sin(t*.73+p.ph*2),mood=.5+.5*Math.sin(t*(.36+.19*s)+i*4.74);
       const ph=clock-(.035*(88-p.z)+.28*s)+slow*.36+p.ph*.23,beat=ph*2;
-      const jump=!p.pit&&mood>.62?.235*sstep(.62,.95,mood)*Math.pow(.5-.5*Math.cos(beat),2):0;
+      const energy=(.21+.46*mood+.32*cheer)*(1-.83*hold);
+      const jump=!p.pit&&i%4===0?.146*echo*Math.pow(.5-.5*Math.cos(beat),2):0;
       const waveLR=Math.sin(ph), peak=.5+.5*Math.cos(beat-.25);
-      const grooveHit=music*(.68*peak+.32*g.kick);
+      const grooveHit=energy*music*(.68*peak+.32*g.kick);
       const counter=Math.sin(ph*.5+p.ph);
       const push=(.3+.7*mood)*music*(.38+.62*(.5+.5*Math.sin(ph*.25+p.ph)));
-      const weight=.049*waveLR*music+.013*counter;
-      const yaw=p.ry+pitTurn+.33*slow*mood+.15*counter+.12*Math.sin(ph*.5+i)*music;
+      const weight=(.039*waveLR*music+.015*counter)*energy;
+      const yaw=p.ry+pitTurn+energy*(.21*slow*mood+.11*counter+.11*Math.sin(ph*.5+i)*music)-bank*.19*echo;
       root.makeRotationY(yaw).scale(axis.set(p.sXZ,p.sY,p.sXZ)).setPosition(px,(p.baseY||0)+jump,pz);
-      const y=.925-.073*run-(.057+.058*s)*grooveHit-.014*(1+counter);
+      const y=.925-.047*hold-.076*brace-.067*run-(.057+.058*s)*grooveHit-.014*(1+counter);
       joint(pelvis,root,weight,y,0,.03,0,-.055*waveLR*music);put('hips',pelvis);
       for(let side=-1;side<=1;side+=2){
         hip.set(.096*side,0,0).applyAxisAngle(axis.set(0,0,1),-.055*waveLR*music);hip.x+=weight;hip.y+=y;
@@ -3547,11 +3502,18 @@ function buildHeroSkeleton122(hp) {
           lift=.34+.78*(1-peak);forward=.22+.24*peak;flex=.36+.58*(1-peak);
         }
         // All segments pivot rigidly at the end of their parent bone.
-        if(p.pit&&run>.01){lift=lerp(lift,.39,run);forward=lerp(forward,2.1+side*.75*Math.sin(walkCycle),run);flex=lerp(flex,1.3,run);}
-        else if(!holding&&mood<.3){forward=lerp(2.76,forward,sstep(.06,.3,mood));lift*=.5;}
         if(!holding){
           const change=sstep(0,.067,Math.abs(phrase-Math.round(phrase)));
-          lift=lerp(.24,lift,change);forward=lerp(1.37,forward,change);flex=lerp(.85,flex,change);
+          const active=clamp(.05+.39*mood+(i%6===0?.28:0)+cheer*.94,0,1)*change*(1-.89*hold);
+          lift=lerp(.19,lift,active);
+          forward=lerp(2.94-.32*mood,forward,active);
+          flex=lerp(.45+.44*mood,flex,active);
+          if(p.pit){
+            const drive=Math.max(brace,run);
+            lift=lerp(lift,.23,drive);
+            forward=lerp(forward,2.38+side*.65*run*Math.sin(walkCycle),drive);
+            flex=lerp(flex,1.36,drive);
+          }
         }
         lift=Math.min(.79,lift);
         joint(upper,chest,side*.201,.373,0,forward,0,-side*lift);put('upper',upper);
@@ -5020,28 +4982,26 @@ const filmTime=performerGrp.userData.filmTime={value:0};
       const isMob = window.innerWidth < 760 || (navigator.userAgent && /Mobi|Android/i.test(navigator.userAgent));
       const persons = [];
       { // v7.11: толпа только перед сценой — ровно 120 слотов равномерной сеткой, центр без прохода; ряды вдоль дорожки (фаны у ковра) и городские ходоки убраны по заказу владельца
-        // Two concentric ranks with diametrically opposed partners.
+        // Staggered spectators around two facing blocks.
         function addFan(x,z,ry,pit=0,lane=0,theta=0,radius=0){
           persons.push({x,z,ry,pit,lane,theta,radius,sY:.88+srand()*.16,sXZ:.82+srand()*.115,
             v:pit?0:Math.floor(srand()*4),ph:srand()*6.28,sp:.8+srand()*.7,baseY:0});
         }
-        for(let row=0;row<15;row++){
+        for(let row=0;row<16;row++){
           const z=87.15-row*.92,sec=sectionAt(z);
           for(const side of [-1,1]){
             const edge=sec.hw-.64+(sec.cx-axisX)*side;
-            for(let d=.58+(row%2)*.49;d<edge;d+=1.04){
-              if(Math.hypot(d,z-80.8)<6.31)continue;
-              addFan(axisX+side*d+(srand()-.5)*.064,z+(srand()-.5)*.062,
+            for(let d=.58+(row%2)*.49;d<edge;d+=1.00){
+              if((Math.abs(z-80.8)<5.25 && d<6.45) || d<1.17)continue;
+              addFan(axisX+side*d+(srand()-.5)*.22,z+(srand()-.5)*.255,
                 -side*Math.atan2(d,93.2-z)*.53+(srand()-.5)*.18);
             }
           }
         }
-        for(let rank=0;rank<2;rank++){
-          const count=rank?18:14,radius=rank?5.46:4.39;
-          for(let j=0;j<count;j++)for(const side of [-1,1]){
-            const a=(j+.37*rank)*Math.PI/count;
-            addFan(axisX+side*radius*Math.sin(a),80.8+side*radius*Math.cos(a),
-              a+(side>0?Math.PI:0),side,j+14*rank,a,radius);
+        for(let rank=0;rank<4;rank++){
+          for(let lane=0;lane<8;lane++)for(const side of [-1,1]){
+            const d=2.24+rank*1.015+.032*(lane-3.5)**2+.114*Math.sin(lane*13+rank*7)+.043*Math.cos(side*lane+rank);
+            addFan(axisX+side*d,80.8+(lane-3.5)*1.17+.124*Math.cos(rank*5+lane),-side*.16,side,lane,rank,d);
           }
         }
 
