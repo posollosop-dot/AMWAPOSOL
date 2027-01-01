@@ -650,14 +650,14 @@
       roughness: roughness, metalness: metalness, envMapIntensity: envInt, side: THREE.DoubleSide,
     });
     m.onBeforeCompile = sh => {
-sh.uniforms.uMapLight = { value: surfLight }; sh.uniforms.stagePositions=concertRig().positions;sh.uniforms.stageFire=concertRig().jets; sh.uniforms.floorA=touringRig().a;sh.uniforms.floorB=touringRig().b;sh.uniforms.floorPhase=touringRig().floorPhase;
+sh.uniforms.uMapLight = { value: surfLight }; sh.uniforms.stagePositions=concertRig().positions;sh.uniforms.stageFire=concertRig().jets; sh.uniforms.floorA=touringRig().a;sh.uniforms.floorB=touringRig().b;sh.uniforms.floorPhase=touringRig().floorPhase; sh.uniforms.floorKick=touringRig().floorKick;
       sh.vertexShader = 'varying vec3 vStonePos; attribute float aZone;\nattribute float aCity;\nvarying float vZone;\nvarying float vCity;\nvarying float vWorldY;\n' + sh.vertexShader.replace(
         '#include <begin_vertex>', '#include <begin_vertex>\n vStonePos=transformed; vZone = aZone;\n vCity = aCity;\n vWorldY = transformed.y;');
-sh.fragmentShader = 'uniform vec3 floorA,floorB;uniform float floorPhase;uniform vec4 stagePositions,stageFire; varying vec3 vStonePos; float hallBlend=0.,hallRough=0.; uniform sampler2D uMapLight;\nvarying float vZone;\nvarying float vCity;\nvarying float vWorldY;\nfloat gFloorMask = 0.0; float wetStone = 0.0;\n' + sh.fragmentShader.replace(
+sh.fragmentShader = 'uniform vec3 floorA,floorB;uniform float floorPhase,floorKick;uniform vec4 stagePositions,stageFire; varying vec3 vStonePos; float hallBlend=0.,hallRough=0.; uniform sampler2D uMapLight;\nvarying float vZone;\nvarying float vCity;\nvarying float vWorldY;\nfloat gFloorMask = 0.0; float wetStone = 0.0;\n' + sh.fragmentShader.replace(
         '#include <map_fragment>',
         "#ifdef USE_MAP\n vec4 darkS = texture2D( map, vMapUv );\n vec4 lightS = texture2D( uMapLight, vMapUv );\n vec4 baseS = mix( darkS, lightS, vZone );\n float floorMask = 1.0 - smoothstep(0.05, 0.7, vWorldY);\n gFloorMask = floorMask;\n vec2 patchUV = mat2(0.8,0.6,-0.6,0.8)*vMapUv;\n float pools = texture2D(map, patchUV*0.43).r + 0.38*texture2D(map,patchUV*1.72).r;\n wetStone = floorMask * smoothstep(0.02,0.22,pools) * max(vCity,1.0-vZone);\n vec3 cityCol = baseS.rgb * vec3(0.40, 0.46, 0.55);\n cityCol = mix(cityCol, vec3(0.05, 0.055, 0.065) * (0.7 + 0.6 * lightS.g), floorMask * 0.85);\n vec3 caveStone=mix(baseS.rgb,cityCol,vCity)*(1.0-.18*wetStone);\n hallBlend=smoothstep(.002,.13,vCity);\n vec2 tile=vStonePos.xz*vec2(.64,.95);\n tile.x+=.5*mod(floor(tile.y),2.);\n vec2 edgeDist=abs(fract(tile)-.5);\n float border=.5-max(edgeDist.x,edgeDist.y);\n float aa=max(.001,fwidth(border));\n float grout=1.-smoothstep(.002-aa,.007+aa,border);\n float block=fract(sin(dot(floor(tile),vec2(57.13,71.79)))*2173.26);\n vec3 fine=texture2D(uMapLight,vMapUv*4.8).rgb;\n float grain=clamp(.45+(fine.r-.42)*1.1+(lightS.g-.4)*.68+darkS.r*.81,.04,1.);\n vec3 graphite=mix(vec3(.006,.008,.012),vec3(.051,.059,.071),grain);\n graphite*=.72+.44*block;\n graphite*=1.-.72*grout;\n graphite+=vec3(.013)*exp(-border*64.)*(1.-grout);\n vec3 wall=mix(vec3(.007,.009,.014),vec3(.048,.055,.068),grain);\n diffuseColor.rgb*=mix(caveStone,mix(wall,graphite,floorMask),hallBlend);\n hallRough=mix(.88,.81-.31*grain+.15*grout,floorMask);\n#endif").replace(
         '#include <roughnessmap_fragment>',
-"#include <roughnessmap_fragment>\n roughnessFactor=mix(roughnessFactor,mix(.39,.155,wetStone),max(vCity,(1.-vZone)*.9)*gFloorMask); roughnessFactor=mix(roughnessFactor,hallRough,hallBlend);").replace("#include <opaque_fragment>","if(hallBlend>.01){vec4 dx=stagePositions-vec4(vStonePos.x);vec4 weights=1./(1.+dx*dx*1.35+.095*pow(abs(vStonePos.z-90.1),2.));float spill=dot(weights,stageFire*stageFire);outgoingLight+=vec3(.16,.038,.006)*spill*gFloorMask*(1.-.75*hallRough)*hallBlend;} if(gFloorMask>.1 && vStonePos.z>71. && vStonePos.z<90.){ vec2 p=vStonePos.xz-vec2(stagePositions.x+7.65,80.8); float r=length(p),t=floorPhase*.081; vec2 z=p*.19; float f=0.; for(int i=0;i<4;i++){ z=mat2(.8,.6,-.6,.8)*z; z=abs(z)*1.71-vec2(.82+.24*sin(t),.67+.26*cos(t*.81)); f+=sin(z.x*2.+t)*cos(z.y*2.-t)*(.5/(1.+float(i))); } float vein=.5+.5*cos(f*10.+r*1.72-t*3.1); float shape=smoothstep(.71,.99,vein)*.64+.24*vein; float edge=(1.-smoothstep(6.,12.,r))*smoothstep(71.,75.,vStonePos.z)*(1.-smoothstep(86.,90.,vStonePos.z)); float cycle=mod(floorPhase,32.); float lift=smoothstep(0.,20.,cycle)*(1.-smoothstep(26.,32.,cycle)); vec3 silk=mix(floorA,floorB,.5+.5*sin(f*4.+t+r*.4)); outgoingLight+=silk*edge*(.012+shape*(.074+.15*lift))*(1.-hallRough*.64); }float hallPeak=max(max(outgoingLight.r,outgoingLight.g),outgoingLight.b); outgoingLight*=mix(1.,.84/(1.+5.6*hallPeak),hallBlend);\n#include <opaque_fragment>");
+"#include <roughnessmap_fragment>\n roughnessFactor=mix(roughnessFactor,mix(.39,.155,wetStone),max(vCity,(1.-vZone)*.9)*gFloorMask); roughnessFactor=mix(roughnessFactor,hallRough,hallBlend);").replace("#include <opaque_fragment>","if(hallBlend>.01){vec4 dx=stagePositions-vec4(vStonePos.x);vec4 weights=1./(1.+dx*dx*1.35+.095*pow(abs(vStonePos.z-90.1),2.));float spill=dot(weights,stageFire*stageFire);outgoingLight+=vec3(.16,.038,.006)*spill*gFloorMask*(1.-.75*hallRough)*hallBlend;} float hallPeak=max(max(outgoingLight.r,outgoingLight.g),outgoingLight.b); outgoingLight*=mix(1.,.84/(1.+5.6*hallPeak),hallBlend);\nif(gFloorMask>.01 && vStonePos.z>72. && vStonePos.z<89.8){\n vec2 p=vStonePos.xz-vec2(stagePositions.x+7.65,80.8);\n float t=floorPhase, r=length(p);\n float mask=gFloorMask*smoothstep(72.,72.85,vStonePos.z)*(1.-smoothstep(89.,89.8,vStonePos.z));\n float pulse=max(floorKick,exp(-5.*fract(t)));\n vec2 q=p*.24;\n for(int i=0;i<3;i++){\n   q=abs(mat2(.8,.6,-.6,.8)*q)*1.48-vec2(.82+.21*sin(.29*t),.75+.23*cos(.17*t));\n }\n float drift=sin(3.*q.x+.46*t)*cos(3.*q.y-.32*t);\n float wave=1.65*(8.9-p.y)-1.570796*t+.85*drift;\n float orbit=2.15*r-3.141593*t+1.6*drift;\n float mode=smoothstep(-.64,.64,sin(t*.19635));\n float line=mix(.5+.5*cos(wave),.5+.5*cos(orbit),mode);\n float web=.5+.5*cos(9.*drift+.8*r-.65*t);\n float crest=pow(line,7.);\n vec3 hue=mix(floorA,floorB,.5+.48*sin(.59*r+.65*t+drift*2.+p.x*.31));\n vec2 cell=vStonePos.xz*1.25, fw=fwidth(cell);\n vec2 seam=smoothstep(vec2(.478)-fw,vec2(.5)+fw,abs(fract(cell)-.5));\n float joint=1.-.78*max(seam.x,seam.y)*(1.-smoothstep(.06,.45,max(fw.x,fw.y)));\n vec2 px=cell*16.;\n float dots=1.-smoothstep(.28,.5,length(fract(px)-.5));\n float grid=mix(1.,.51+.79*dots,1.-smoothstep(.19,.62,max(fw.x,fw.y)*16.));\n vec3 radiance=hue*(.087+.16*line+.54*crest+.19*pow(web,5.)) + vec3(.14)*crest*web;\n outgoingLight=mix(outgoingLight,outgoingLight*.34+joint*grid*radiance*(.61+.56*pulse),mask);\n}\n#include <opaque_fragment>");
       m.userData.shader = sh;
     };
     m.customProgramCacheKey = () => 'basalt-tiles-v2';
@@ -4249,10 +4249,10 @@ joint(hand,lower,0,.259,0,.19*Math.sin(beat-.35),side*.16,side*.1*counter); if(r
       fbox(S, 16.8, 0.05, 0.04, 0, 1.07, -4.28, new THREE.MeshStandardMaterial({ color: 0x1a0505, emissive: 0xff3a12, emissiveIntensity: 1.4, roughness: 0.4, metalness: 0.2 })); // патч91: recessed crimson LED-трим по верхней кромке
       for (let vi91 = 0; vi91 < 8; vi91++) fbox(S, 0.55, 0.16, 0.03, -7 + vi91 * 2, 0.28, -4.28, deckMat); // патч91: вент-решётки сабвуферов по фронту
       ledScreenMat91 = new THREE.ShaderMaterial({ // патч96: арт оживает внутри себя — радиальный панч эмблемы, curl-феррофлюид по краям, fwidth-рим; ноль внешних оверлеев, пик <=1.45
-uniforms: { tourA:touringRig().a,tourB:touringRig().b,tourLevel:touringRig().screen, uTex: { value: screenTex }, uArtworkMap: { value: screenTex }, uTime: { value: 0 }, uKick: { value: 0 }, uMid: { value: 0 }, uSnare: { value: 0 } },
+uniforms: { ledPhase:touringRig().floorPhase,tourA:touringRig().a,tourB:touringRig().b,tourLevel:touringRig().screen, uTex: { value: screenTex }, uArtworkMap: { value: screenTex }, uTime: { value: 0 }, uKick: { value: 0 }, uMid: { value: 0 }, uSnare: { value: 0 } },
         vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
         fragmentShader: `
-uniform vec3 tourA,tourB;uniform float tourLevel;uniform sampler2D uTex; uniform sampler2D uArtworkMap; uniform float uTime, uKick, uMid, uSnare;
+uniform float ledPhase;uniform vec3 tourA,tourB;uniform float tourLevel;uniform sampler2D uTex; uniform sampler2D uArtworkMap; uniform float uTime, uKick, uMid, uSnare;
           varying vec2 vUv;
           float hash92(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
           float vnoise(vec2 p){ vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
@@ -4268,7 +4268,7 @@ uniform vec3 tourA,tourB;uniform float tourLevel;uniform sampler2D uTex; uniform
             float centerMask = 1.0 - smoothstep(0.14, 0.34, length((zuv - 0.5) * vec2(1.3, 1.0)));
             float luma0 = lum92(texture2D(uArtworkMap, zuv).rgb);
             float isBlackLiquid = (1.0 - smoothstep(0.05, 0.22, luma0)) * (1.0 - centerMask);
-            vec2 logoUv = (zuv - 0.5) * (1.0 - uKick * 0.14 * centerMask) + 0.5; // патч97: база — зумнутая координата
+                        vec2 logoUv = (zuv - 0.5) * (1.0 - max(uKick,exp(-5.*fract(ledPhase))) * (.08+.105*centerMask)) + 0.5; // патч97: база — зумнутая координата
             float snrGate = smoothstep(0.45, 0.62, uSnare);
             logoUv.x += sin(floor(vUv.y * 28.0) + uTime * 40.0) * 0.004 * uSnare * snrGate * centerMask;
             vec2 fluidOffset = curlN(zuv * 5.0 + vec2(uTime * 0.4, -uTime * 0.3)) * (0.012 + uKick * 0.022) * isBlackLiquid; // патч97
@@ -4288,7 +4288,18 @@ uniform vec3 tourA,tourB;uniform float tourLevel;uniform sampler2D uTex; uniform
             col *= 1.0+resolved*(diode-0.42)*0.20;
 vec3 ink=mix(tourA,tourB,smoothstep(.15,.85,vUv.x));
           float intensity=max(col.r,max(col.g,col.b));
-          col=mix(col,ink*intensity,.86)*tourLevel;
+          
+ float beat=ledPhase;
+ float thump=max(uKick,exp(-5.*fract(beat)));
+ vec2 ledP=(vUv-.5)*vec2(4.4,1.);
+ float sweep=abs(ledP.x)*5.5-beat*1.570796+1.25*sin(ledP.y*7.+beat*.49);
+ float ribbon=pow(.5+.5*cos(sweep),5.);
+ float flare=pow(.5+.5*cos(length(ledP)*9.-beat*3.141593),4.);
+ float wings=smoothstep(.35,1.52,abs(ledP.x));
+ vec3 liveInk=mix(ink,mix(tourB,tourA,.5+.5*sin(sweep*.5)),.6*wings);
+ col=mix(col,liveInk*intensity,.86)*(.35+tourLevel)*(.74+.7*thump+.22*uMid);
+ col+=wings*(liveInk+.08)*(.12+.57*ribbon+.28*flare)*(.32+tourLevel+.52*thump);
+
           gl_FragColor=vec4(col,1.0);
             #include <tonemapping_fragment>
             #include <colorspace_fragment>
@@ -5925,13 +5936,13 @@ function touringRig(){
       [0xff2844,0xff963a,.93,.87,1],
       [0xffce88,0xe9f7ff,1,.95,.89]
     ].map(([a,b,screen,beam,fire])=>({a:new THREE.Color(a),b:new THREE.Color(b),screen,beam,fire}));
-    return rig.design={floorPhase:{value:0},palette,a:{value:new THREE.Color()},b:{value:new THREE.Color()},screen:{value:.3},power:0,fire:0,idx:0,down:new THREE.Vector3(0,-1,0),aim:new THREE.Vector3()};
+        return rig.design={floorKick:{value:0},floorPhase:{value:0},palette,a:{value:new THREE.Color()},b:{value:new THREE.Color()},screen:{value:.3},power:0,fire:0,idx:0,down:new THREE.Vector3(0,-1,0),aim:new THREE.Vector3()};
   }
   function directShow(g){
     const R=touringRig(),p=g.phase;
     const audio=typeof stageAudio!=='undefined'?stageAudio:null;
     const live=audio&&!audio.paused&&isFinite(audio.duration)&&audio.duration>1;
-    R.floorPhase.value=p;const track=live?stageIdx:0;
+    R.floorKick.value=Math.min(1,g.kick);    R.floorPhase.value=p;const track=live?stageIdx:0;
     const progress=live?Math.min(.99999,audio.currentTime/audio.duration):((p%192)+192)%192/192;
     const cuts=[0,.10,.31,.50,.61,.86,1];
     let section=0;while(section<5&&progress>=cuts[section+1])section++;
